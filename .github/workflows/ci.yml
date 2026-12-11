@@ -55,21 +55,54 @@ jobs:
   # End-to-end: spawn the real binaries and drive them over HTTP, WebSocket, a
   # PTY and the TCP relay. The suites skip themselves when the pinned bundle is
   # absent, so this job fetches it and sets ROBOSPACE_E2E_REQUIRED to turn a
-  # skip into a failure.
+  # skip into a failure. The desktop window needs a display, hence Xvfb, and a
+  # Vulkan device, hence mesa's software lavapipe driver.
   e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: install a virtual display and a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb mesa-vulkan-drivers libegl1
       - name: fetch the pinned assets
         run: cargo run -p robospace -- assets fetch rpo
       - name: end-to-end
         env:
           ROBOSPACE_E2E_REQUIRED: "1"
         run: |
-          cargo test -p robospace --test e2e
+          xvfb-run -a cargo test -p robospace --test e2e
           cargo test -p robospace-agent --test e2e
+
+  # Browser-level SPA: Playwright drives Chromium against the real `serve`
+  # process and the built bundle, so the shell, the WebSocket stream and the
+  # command round trip are covered the way a user meets them.
+  spa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: fetch the pinned assets
+        run: cargo run -p robospace -- assets fetch rpo
+      - name: install and build the SPA
+        run: |
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web build
+      - name: install Chromium
+        run: pnpm -C web exec playwright install --with-deps chromium
+      - name: browser end-to-end
+        run: pnpm -C web test:e2e
 
   web:
     runs-on: ubuntu-latest

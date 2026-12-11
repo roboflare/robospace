@@ -232,13 +232,19 @@ cargo test --workspace --features mujoco,ros
 cargo test -p robospace --test e2e
 cargo test -p robospace-agent --test e2e
 pnpm -C web test && pnpm -C web build
+pnpm -C web test:e2e
 ```
 
 The `e2e` suites spawn the compiled binaries: `serve` on an ephemeral port with
 its HTTP and WebSocket API, `sim up` over a PTY and the TCP relay, `record` then
-`replay`, `bench`, `doctor`, and the agent's `--loopback`. They need the pinned
-bundle (`robospace assets fetch rpo`) and skip with a message when it is absent;
-`ROBOSPACE_E2E_REQUIRED=1` makes a missing bundle fail instead, as CI does.
+`replay`, `bench`, `doctor`, the agent's `--loopback`, and the desktop window,
+which renders forty frames and writes a PNG (`ROBOSPACE_GUI_SCREENSHOT`). The
+window test needs a display; headless machines run it under `xvfb-run -a` with
+a software Vulkan driver, as CI does. `web/e2e` then drives Chromium with
+Playwright against the real server and the built bundle. All of them need the
+pinned bundle (`robospace assets fetch rpo`) and skip with a message when it is
+absent; `ROBOSPACE_E2E_REQUIRED=1` makes a missing bundle fail instead, as CI
+does.
 
 ---
 
@@ -449,10 +455,14 @@ cargo test --workspace --features mujoco,ros
 cargo test -p robospace --test e2e
 cargo test -p robospace-agent --test e2e
 pnpm -C web test && pnpm -C web build
+pnpm -C web test:e2e
 ```
 
 `e2e` 测试会启动编译好的二进制：在随机端口上跑 `serve` 并访问它的 HTTP 与
 WebSocket 接口，用 PTY 和 TCP 中继跑 `sim up`，跑 `record` 后 `replay`，以及
-`bench`、`doctor` 和 agent 的 `--loopback`。它们需要已下载的资产包
-（`robospace assets fetch rpo`），缺失时会打印说明并跳过；设置
+`bench`、`doctor`、agent 的 `--loopback`，还有桌面窗口——它渲染 40 帧后写出
+PNG（`ROBOSPACE_GUI_SCREENSHOT`）。窗口测试需要显示环境；无头机器用
+`xvfb-run -a` 加软件 Vulkan 驱动运行，CI 就是这样做的。`web/e2e` 则用
+Playwright 驱动 Chromium，访问真实的服务器和构建好的前端包。它们都需要已下载
+的资产包（`robospace assets fetch rpo`），缺失时会打印说明并跳过；设置
 `ROBOSPACE_E2E_REQUIRED=1` 会把跳过变成失败，CI 就是这样做的。

@@ -73,12 +73,17 @@ struct App {
 
 impl App {
     fn start(args: &[&str]) -> Self {
+        Self::start_with(args, &[])
+    }
+
+    fn start_with(args: &[&str], envs: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().expect("a temporary working directory");
         let mut child = Command::new(binary())
             .args(args)
             .current_dir(dir.path())
             // The tests read machine-readable output; keep the log noise down.
             .env("RUST_LOG", "error")
+            .envs(envs.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -136,7 +141,11 @@ impl App {
 
     /// Wait for the process to exit on its own.
     fn wait(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + RUN;
+        self.wait_within(RUN)
+    }
+
+    fn wait_within(&mut self, timeout: Duration) -> ExitStatus {
+        let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self.child.try_wait().expect("polling the child") {
                 // Collect until the reader threads hang up, so an assertion on
@@ -148,7 +157,7 @@ impl App {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
                 panic!(
-                    "`robospace` did not exit within {RUN:?}\nstdout:\n{}\nstderr:\n{}",
+                    "`robospace` did not exit within {timeout:?}\nstdout:\n{}\nstderr:\n{}",
                     self.stdout_text(),
                     self.stderr_text(),
                 );
@@ -838,4 +847,98 @@ fn a_rejected_command_line_says_what_to_do() {
     assert_eq!(topic.wait().code(), Some(2));
     let errors = topic.stderr_text();
     assert!(errors.contains("topic mode exports no device"), "{errors}");
+}
+
+/// True when a window server is reachable, i.e. the desktop app can open.
+fn display_available() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// The desktop window renders a real frame and exits.
+///
+/// `ROBOSPACE_GUI_SCREENSHOT` asks the app to draw forty frames, read the
+/// window back and close, which is the only way to assert on GPU output without
+/// a pointer or a compositor-specific capture tool. A headless CI runs this
+/// under `xvfb-run` with a software Vulkan driver.
+#[cfg(feature = "gui")]
+#[test]
+fn the_desktop_window_renders_a_frame() {
+    if !require_bundle() {
+        return;
+    }
+    if !display_available() {
+        assert!(
+            std::env::var_os("ROBOSPACE_E2E_REQUIRED").is_none(),
+            "ROBOSPACE_E2E_REQUIRED is set but no DISPLAY or WAYLAND_DISPLAY is available; \
+             run the suite under `xvfb-run -a`"
+        );
+        eprintln!("skipping: the desktop window needs DISPLAY or WAYLAND_DISPLAY");
+        return;
+    }
+
+    let mut app = App::start_with(
+        &[
+            "gui",
+            "--scenario",
+            "stand",
+            "--backend",
+            "kinematic",
+            "--no-ros",
+        ],
+        &[
+            ("ROBOSPACE_GUI_SCREENSHOT", "frame.png"),
+            // The screenshot line is logged at info; the harness sets error.
+            ("RUST_LOG", "info"),
+        ],
+    );
+    let status = app.wait_within(Duration::from_secs(240));
+    assert_eq!(status.code(), Some(0), "{}", app.stderr_text());
+    assert!(
+        app.stderr_text().contains("screenshot written"),
+        "{}",
+        app.stderr_text()
+    );
+
+    let bytes = std::fs::read(app.dir().join("frame.png")).expect("the screenshot file");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes))
+        .read_info()
+        .expect("a PNG header");
+    let mut buffer = vec![0; reader.output_buffer_size().expect("a frame buffer")];
+    let info = reader.next_frame(&mut buffer).expect("a PNG frame");
+    assert_eq!(info.color_type, png::ColorType::Rgba, "8-bit RGBA");
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    let (width, height) = (info.width as usize, info.height as usize);
+    assert!(width >= 800 && height >= 600, "{width}x{height}");
+
+    let pixel = |x: usize, y: usize| {
+        let at = (y * width + x) * 4;
+        (buffer[at], buffer[at + 1], buffer[at + 2])
+    };
+    // A blank or black frame would have a handful of colours; the panels, the
+    // gradient background and the robot produce hundreds.
+    let mut colours = std::collections::HashSet::new();
+    for y in (0..height).step_by(4) {
+        for x in (0..width).step_by(4) {
+            colours.insert(pixel(x, y));
+        }
+    }
+    assert!(colours.len() > 64, "only {} colours", colours.len());
+
+    // The centre of the window is the 3D viewport; the robot is the only bright
+    // object there, so a few hundred light pixels prove it was drawn.
+    let mut bright = 0;
+    for y in (height / 4..3 * height / 4).step_by(2) {
+        for x in (width / 3..2 * width / 3).step_by(2) {
+            let (r, g, b) = pixel(x, y);
+            if r.min(g).min(b) > 120 {
+                bright += 1;
+            }
+        }
+    }
+    assert!(
+        bright > 200,
+        "the viewport is empty ({bright} bright pixels)"
+    );
 }
