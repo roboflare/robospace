@@ -33,7 +33,9 @@ pub use sim::{Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec, TerrainS
 /// removed or its meaning changes; the web client refuses mismatched versions.
 ///
 /// `2`: `Snapshot` gained `odom`.
-pub const SCHEMA_VERSION: u32 = 2;
+/// `3`: `Snapshot` gained `paused` and fault injection went live.
+/// `4`: `Snapshot` gained `error`, so a stopped run can explain itself.
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Number of actuated joints on RPO.
 pub const JOINT_COUNT: usize = 23;

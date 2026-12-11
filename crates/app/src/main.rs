@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -20,6 +22,9 @@ use robospace_core::protocol::{CmdVel, PolicySource};
 use robospace_core::record::{RecordedConfig, Recording, RecordingHeader, RecordingWriter};
 use robospace_core::sim::{self, Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec};
 use robospace_core::{AppConfig, JOINT_COUNT, PdController, SCHEMA_VERSION, Terrain};
+use robospace_server::{
+    AssetIndex, Auth, EngineBuilder, HostOptions, RunRequest, ServerState, SimHost, WebSource,
+};
 
 /// Hardware-in-the-loop simulator for the RoboParty RPO robot.
 #[derive(Parser, Debug)]
@@ -41,7 +46,7 @@ struct Cli {
 enum CliCommand {
     /// Desktop application (egui + wgpu). Not implemented yet (P6).
     Gui,
-    /// Headless engine plus web server. Not implemented yet (P5).
+    /// Headless engine plus web server.
     Serve(ServeArgs),
     /// Scenario runner and simulated hardware bring-up.
     Sim(SimArgs),
@@ -63,17 +68,23 @@ enum CliCommand {
 
 #[derive(Args, Debug)]
 struct ServeArgs {
+    /// Everything `sim run` accepts; `serve` starts the same engine.
+    #[command(flatten)]
+    run: SimRunArgs,
     /// Listen address; anything other than loopback requires --token.
-    #[arg(long, default_value = "127.0.0.1")]
-    host: String,
-    #[arg(long, default_value_t = 8770)]
-    port: u16,
+    #[arg(long, value_name = "ADDR")]
+    host: Option<String>,
+    #[arg(long, value_name = "PORT")]
+    port: Option<u16>,
     /// Bearer token required by HTTP and WebSocket clients.
     #[arg(long)]
     token: Option<String>,
     /// Serve the SPA from this directory instead of the embedded build.
     #[arg(long, value_name = "DIR")]
     web_dir: Option<PathBuf>,
+    /// Snapshot publish rate for the browser, Hz.
+    #[arg(long, default_value_t = 30.0)]
+    publish_hz: f32,
 }
 
 #[derive(Args, Debug)]
@@ -90,12 +101,14 @@ enum SimCommand {
     Up(SimUpArgs),
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 struct SimRunArgs {
     /// Scenario name: stand, policy-stand, walk-straight, walk-turn, walk-omni,
     /// walk-rough, walk-stairs, walk-cmd-step, getup, motion-track, walk-can-drop.
-    #[arg(long, default_value = "stand")]
-    scenario: String,
+    /// Defaults to `stand` for `sim run`/`record` and `walk-straight` for
+    /// `serve`, where a walking robot is what the control pad is for.
+    #[arg(long, value_name = "NAME")]
+    scenario: Option<String>,
     /// Policy spec YAML. Omit to use the official fallback policy.
     #[arg(long, value_name = "YAML")]
     policy: Option<PathBuf>,
@@ -108,9 +121,10 @@ struct SimRunArgs {
     /// Motion clip for beyondmimic/getup, e.g. `wave.npz`.
     #[arg(long, value_name = "NPZ")]
     motion: Option<String>,
-    /// Scenario duration, seconds.
-    #[arg(long, default_value_t = 20.0)]
-    duration: f32,
+    /// Scenario duration, seconds. Defaults to 20 s for `sim run` and
+    /// `record`; `serve` runs until it is stopped.
+    #[arg(long, value_name = "S")]
+    duration: Option<f32>,
     /// Terrain preset; defaults to the scenario's own.
     #[arg(long, value_parser = parse_terrain)]
     terrain: Option<Terrain>,
@@ -300,7 +314,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         CliCommand::Doctor(args) => run_doctor(&cli.config, args, json),
         CliCommand::Assets(args) => run_assets(args, json),
         CliCommand::Gui => not_implemented("gui", "P6", "the egui/wgpu viewport"),
-        CliCommand::Serve(_) => not_implemented("serve", "P5", "the axum server and Vue SPA"),
+        CliCommand::Serve(args) => run_serve(args, &cli.config),
         CliCommand::Sim(args) => run_sim(args, &cli.config, json),
         CliCommand::Bench(args) => run_bench(args, &cli.config, json),
         CliCommand::Record(args) => run_record(args, &cli.config, json),
@@ -330,7 +344,7 @@ struct Prepared {
 
 fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
     let config = AppConfig::load_or_default(config_path.as_deref())?;
-    let prepared = prepare_run(&args, &config)?;
+    let prepared = prepare_run(&args, &config, "stand")?;
     let mut engine = prepared.engine;
 
     let report = sim::scenario::run(&mut engine, &prepared.spec)?;
@@ -350,7 +364,7 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
 
 fn run_record(args: RecordArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
     let config = AppConfig::load_or_default(config_path.as_deref())?;
-    let prepared = prepare_run(&args.run, &config)?;
+    let prepared = prepare_run(&args.run, &config, "stand")?;
     let mut engine = prepared.engine;
 
     let header = RecordingHeader {
@@ -441,8 +455,174 @@ fn run_replay(args: ReplayArgs, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Builds the engine for the web server, including runtime switches.
+struct ServeFactory {
+    base: SimRunArgs,
+    config: AppConfig,
+}
+
+impl EngineBuilder for ServeFactory {
+    fn build(&mut self, request: &RunRequest) -> std::result::Result<Engine, String> {
+        let mut args = self.base.clone();
+        args.scenario = Some(request.scenario.clone());
+        if let Some(terrain) = request.terrain {
+            args.terrain = Some(terrain);
+        }
+        if let Some(spec) = &request.spec {
+            // An explicit spec replaces a `--policy` path, otherwise switching
+            // specs from the UI would keep re-resolving the CLI's policy.
+            args.policy = None;
+            args.spec = Some(spec.clone());
+        }
+        if let Some(index) = request.index {
+            args.index = index;
+        }
+        if let Some(seed) = request.seed {
+            args.seed = Some(seed);
+        }
+
+        let mut config = self.config.clone();
+        if let Some(model) = &request.model {
+            config.policy.model = Some(model.clone());
+        }
+
+        prepare_run(&args, &config, "stand")
+            .map(|prepared| prepared.engine)
+            .map_err(|error| format!("{error:#}"))
+    }
+}
+
+/// `robospace serve`: headless engine plus the web UI.
+fn run_serve(args: ServeArgs, config_path: &Option<PathBuf>) -> Result<ExitCode> {
+    let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let host = args.host.clone().unwrap_or_else(|| config.web.host.clone());
+    let port = args.port.unwrap_or(config.web.port);
+    let token = args.token.clone().or_else(|| config.web.token.clone());
+    robospace_server::auth::validate_listener(&host, token.as_deref())
+        .map_err(|message| anyhow::anyhow!(message))?;
+
+    let layout = AssetLayout::discover();
+    let asset_status = layout.status();
+    let request = RunRequest {
+        scenario: args
+            .run
+            .scenario
+            .clone()
+            .unwrap_or_else(|| "walk-straight".to_string()),
+        terrain: args.run.terrain,
+        spec: args.run.spec.clone(),
+        model: None,
+        index: Some(args.run.index),
+        seed: args.run.seed,
+    };
+
+    let mut factory = ServeFactory {
+        base: args.run.clone(),
+        config: config.clone(),
+    };
+    let engine = factory
+        .build(&request)
+        .map_err(|message| anyhow::anyhow!(message))?;
+    let scene = engine.robot().scene.clone();
+    let backend = engine.backend().to_string();
+    let policy = engine.snapshot().policy.clone();
+    let terrain = engine.snapshot().terrain;
+
+    // Drawable ground for every preset, so switching terrain costs one round
+    // trip rather than a re-parse on every frame.
+    let mut terrains = Vec::new();
+    for terrain in Terrain::ALL {
+        match sim::terrain::resolve(&layout, terrain, None, None) {
+            Ok(spec) => match robospace_server::terrain::build(terrain, &spec.path) {
+                Ok(scene) => terrains.push((terrain, scene)),
+                Err(error) => tracing::warn!("terrain {terrain}: {error}"),
+            },
+            Err(error) => tracing::warn!("terrain {terrain}: {error}"),
+        }
+    }
+
+    let web = match &args.web_dir {
+        Some(dir) => WebSource::Dir(dir.clone()),
+        None => WebSource::Embedded,
+    };
+
+    let scenario_name = request.scenario.clone();
+    let host_handle = SimHost::spawn(
+        engine,
+        Box::new(factory),
+        request,
+        HostOptions {
+            publish_hz: args.publish_hz,
+            max_sim_seconds: args.run.duration,
+        },
+    );
+
+    let state = ServerState {
+        host: Arc::new(host_handle),
+        scene: Arc::new(scene),
+        terrains: Arc::new(terrains),
+        config: Arc::new(config),
+        assets: Arc::new(AssetIndex::new()),
+        layout: Arc::new(layout),
+        asset_status: Arc::new(asset_status.clone()),
+        auth: Auth::new(token.clone()),
+        web: Arc::new(web),
+        backend: backend.clone().into(),
+        started: Instant::now(),
+    };
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("building the tokio runtime")?;
+
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+            .await
+            .with_context(|| format!("binding {host}:{port}"))?;
+        let bound = listener.local_addr()?.port();
+        let display = if host == "0.0.0.0" || host == "::" {
+            "localhost"
+        } else {
+            host.as_str()
+        };
+
+        println!(
+            "robospace web UI  http://{display}:{bound}{}",
+            if token.is_some() {
+                "?token=<token>"
+            } else {
+                ""
+            }
+        );
+        println!("  api             http://{display}:{bound}/api/health");
+        println!(
+            "  engine          backend {backend}  scenario {scenario_name}  terrain {terrain}"
+        );
+        println!(
+            "  policy          {} (spec {}, model {})",
+            policy.source,
+            policy.spec,
+            if policy.model.is_empty() {
+                "<none>"
+            } else {
+                &policy.model
+            }
+        );
+        if let Some(reason) = &policy.fallback_reason {
+            println!("  fallback        {reason}");
+        }
+        if !asset_status.fallback_ready() {
+            println!("  warning         official fallback policy is not cached; run `robospace assets fetch rpo`");
+        }
+
+        robospace_server::serve(listener, state).await?;
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
 /// Build the engine, policy and scenario exactly as `sim run` does.
-fn prepare_run(args: &SimRunArgs, config: &AppConfig) -> Result<Prepared> {
+fn prepare_run(args: &SimRunArgs, config: &AppConfig, default_scenario: &str) -> Result<Prepared> {
     let layout = AssetLayout::discover();
 
     // The description is required; the model is not, because the policy chain
@@ -479,7 +659,7 @@ fn prepare_run(args: &SimRunArgs, config: &AppConfig) -> Result<Prepared> {
     let controller = PdController::from_spec(&spec, &robot)?;
     let default_angle = controller.default_angle();
 
-    let scenario = Scenario::parse(&args.scenario)?;
+    let scenario = Scenario::parse(args.scenario.as_deref().unwrap_or(default_scenario))?;
     // A scenario knows which terrain it was written for; `--terrain` overrides.
     let terrain_choice = args.terrain.unwrap_or_else(|| scenario.default_terrain());
     let terrain = sim::terrain::resolve(&layout, terrain_choice, args.friction, args.slope)?;
@@ -548,6 +728,7 @@ fn prepare_run(args: &SimRunArgs, config: &AppConfig) -> Result<Prepared> {
     // Every source (`/cmd_vel`, keyboard, joystick) ends up here; the clip is
     // the active spec's, so a command the real robot would clamp is clamped
     // here too.
+    engine.set_scenario(scenario.as_str());
     let clip_cmd = spec.params().clip_cmd_range()?;
     let cmd_ramp_s = args.cmd_ramp.unwrap_or(config.cmd.ramp_s);
     engine.set_cmd_limits(clip_cmd, cmd_ramp_s);
@@ -594,7 +775,7 @@ fn prepare_run(args: &SimRunArgs, config: &AppConfig) -> Result<Prepared> {
         engine,
         spec: ScenarioSpec {
             name: scenario,
-            duration_s: args.duration,
+            duration_s: args.duration.unwrap_or(20.0),
             cmd,
             terrain: terrain_choice,
         },

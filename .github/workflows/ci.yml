@@ -64,13 +64,8 @@ jobs:
           node-version: 20
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      # The SPA lands in P5; until then this job is a no-op instead of a failure.
       - name: build and test web
         run: |
-          if [ -f web/package.json ]; then
-            pnpm -C web install --frozen-lockfile
-            pnpm -C web build
-            pnpm -C web test
-          else
-            echo "web/ does not exist yet (P5); skipping"
-          fi
+          pnpm -C web install --frozen-lockfile
+          pnpm -C web test
+          pnpm -C web build

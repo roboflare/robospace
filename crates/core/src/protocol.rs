@@ -419,7 +419,13 @@ pub struct Snapshot {
     pub wall_time: f64,
     /// Achieved real-time factor (`sim_time / wall_time`).
     pub realtime_factor: f32,
+    /// True while the engine is being stepped.
     pub running: bool,
+    /// True while a front end has asked the host to stop stepping.
+    pub paused: bool,
+    /// Why the run stopped on its own, when it did (a policy abort, a physics
+    /// failure). `None` while the engine is healthy.
+    pub error: Option<String>,
     pub terrain: Terrain,
     /// Name of the running scenario, when one is active.
     pub scenario: Option<String>,
@@ -445,6 +451,8 @@ impl Default for Snapshot {
             wall_time: 0.0,
             realtime_factor: 0.0,
             running: false,
+            paused: false,
+            error: None,
             terrain: Terrain::Flat,
             scenario: None,
             base: BaseState::default(),

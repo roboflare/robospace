@@ -2,6 +2,7 @@
 **/*.rs.bk
 Cargo.lock.orig
 web/node_modules
-web/dist
+web/dist/*
+!web/dist/.gitkeep
 *.rosrec
 .DS_Store

@@ -24,7 +24,11 @@ pub const TRANSITION_SECONDS: f32 = 0.25;
 ///
 /// `tract` is the default; the trait exists so an ONNX Runtime backend can be
 /// dropped in without touching the action shaping.
-pub trait ModelBackend {
+///
+/// `Send` is part of the contract: the engine owns the runner and the web
+/// server steps it on its own thread, so a backend that cannot move between
+/// threads would pin the whole simulator to one.
+pub trait ModelBackend: Send {
     fn name(&self) -> &'static str;
     /// Flattened input size the graph declares.
     fn input_dim(&self) -> usize;

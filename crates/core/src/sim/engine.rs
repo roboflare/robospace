@@ -18,8 +18,8 @@ use crate::metrics::{GaitMetrics, GaitTracker, OdomMode, Odometry};
 use crate::policy::obs::gravity_body;
 use crate::policy::{ActuatorMode, MotionClip, PdController, PolicyRunner, StandController};
 use crate::protocol::{
-    BaseState, CanChannel, CanState, CmdVel, FootState, ImuSample, JointState, OdomState,
-    PolicySource, PolicyState, Pose, PowerState, Snapshot, Terrain,
+    BaseState, CanChannel, CanState, CmdVel, FaultKind, FootState, ImuSample, JointState,
+    OdomState, PolicySource, PolicyState, Pose, PowerState, Snapshot, Terrain,
 };
 use crate::rng::SplitMix64;
 use crate::{CAN_CHANNELS, Error, JOINT_COUNT, Result};
@@ -381,6 +381,8 @@ pub struct Engine {
     /// Squared error against the motion clip's reference, and its sample count.
     motion_sq_error: f64,
     motion_samples: u64,
+    /// Faults injected from a front end, in insertion order.
+    faults: Vec<FaultKind>,
 }
 
 impl Engine {
@@ -510,6 +512,7 @@ impl Engine {
             latency_ticks,
             motion_sq_error: 0.0,
             motion_samples: 0,
+            faults: Vec::new(),
         })
     }
 
@@ -599,6 +602,50 @@ impl Engine {
         self.snapshot.scenario = Some(name.to_string());
     }
 
+    /// Record why the run stopped, for the front ends and the report.
+    pub fn set_error(&mut self, error: Option<String>) {
+        self.snapshot.error = error;
+    }
+
+    /// Publish whether the caller is stepping this engine.
+    ///
+    /// Pausing is a host decision (the web server stops calling [`Engine::step`]
+    /// when the user hits pause), but every front end needs to see it, so the
+    /// flag travels in the snapshot.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.snapshot.paused = paused;
+    }
+
+    /// Inject or clear a fault.
+    ///
+    /// Only the faults the simulated hardware can actually express are
+    /// accepted; `external_force` and `motor_over_temp` need the interface
+    /// hooks that arrive with the P7 bring-up, and silently accepting them
+    /// would let a UI claim it injected something it did not.
+    pub fn set_fault(&mut self, kind: FaultKind, enabled: bool) -> Result<()> {
+        if matches!(kind, FaultKind::ExternalForce | FaultKind::MotorOverTemp) {
+            return Err(Error::Config(format!(
+                "fault `{}` needs the interface-level bring-up planned for P7; \
+                 available faults: can_drop, can_bus_off, imu_dropout, battery_sag",
+                kind.as_str()
+            )));
+        }
+        if enabled {
+            if !self.faults.contains(&kind) {
+                self.faults.push(kind);
+            }
+        } else {
+            self.faults.retain(|fault| *fault != kind);
+        }
+        self.snapshot.faults = self.faults.clone();
+        Ok(())
+    }
+
+    /// True when `kind` is currently injected.
+    pub fn has_fault(&self, kind: FaultKind) -> bool {
+        self.faults.contains(&kind)
+    }
+
     /// Start the run from a given joint pose at rest.
     ///
     /// The deploy stack powers up wherever the motors happen to be and then
@@ -645,6 +692,9 @@ impl Engine {
         self.odom.reset(&pose);
         self.snapshot.gait = Default::default();
         self.snapshot.odom = self.odom.state();
+        // A reset starts a new run, so a previous fall no longer applies.
+        self.snapshot.running = true;
+        self.snapshot.faults = self.faults.clone();
     }
 
     /// Start from `base` in the world, e.g. the first frame of a get-up clip.
@@ -835,19 +885,26 @@ impl Engine {
             }
 
             let targets = {
+                let dropping_imu = self.has_fault(FaultKind::ImuDropout);
                 let Some(policy) = self.policy.as_mut() else {
                     return Ok(());
                 };
                 if infer {
                     let imu = self.backend.imu();
+                    // A dropout hands the policy a frozen, level IMU instead of
+                    // the real one: the estimator is what a real drop kills, and
+                    // the policy has no way to know it is looking at stale data.
+                    let (mut quat, mut gyro) = if dropping_imu {
+                        ([0.0, 0.0, 0.0, 1.0], [0.0f32; 3])
+                    } else {
+                        (imu.orientation, imu.gyro)
+                    };
                     let mut joints = JointState {
                         position: self.backend.position(),
                         velocity: self.backend.velocity(),
                         torque: self.backend.torque(),
                         target: self.targets,
                     };
-                    let mut quat = imu.orientation;
-                    let mut gyro = imu.gyro;
                     apply_obs_noise(
                         self.config.obs_noise,
                         &mut self.rng,
@@ -1049,10 +1106,18 @@ impl Engine {
         let battery_current = input_power / battery_voltage;
         let reading = self.battery.step(dt, battery_current);
 
+        // A sagging pack is the classic 13S failure: the terminal voltage
+        // collapses under load while the open-circuit estimate stays high.
+        let sag = if self.has_fault(FaultKind::BatterySag) {
+            2.5
+        } else {
+            0.0
+        };
+
         self.rdk_temp_c = self.rdk.thermal_step(self.rdk_temp_c, rdk_power, 25.0, dt);
 
         self.snapshot.power = PowerState {
-            battery_voltage: reading.voltage,
+            battery_voltage: (reading.voltage - sag).max(1.0),
             battery_current,
             battery_soc: reading.soc,
             branch_current,
@@ -1067,14 +1132,21 @@ impl Engine {
     fn update_can(&mut self) {
         // Commands and feedback for every motor, twice per control tick.
         let control_hz = f32::from(self.config.control_hz() as u16);
+        let dropping = self.has_fault(FaultKind::CanDrop);
+        let bus_off = self.has_fault(FaultKind::CanBusOff);
         let mut channels = [CanChannel::default(); CAN_CHANNELS];
         for (index, channel) in channels.iter_mut().enumerate() {
             let frames_per_s = f32::from(self.motors_per_channel[index]) * 2.0 * control_hz;
             *channel = CanChannel {
                 load: (frames_per_s * 111e-6).min(1.0),
                 frames_per_s: frames_per_s as u32,
-                errors: 0,
-                bus_off: false,
+                // One frame in ten is lost while the drop fault is active.
+                errors: if dropping {
+                    (self.ticks as u32 / 5) + 1
+                } else {
+                    0
+                },
+                bus_off,
             };
         }
         self.snapshot.can = CanState { channels };
