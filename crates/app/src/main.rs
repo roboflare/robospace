@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use robospace_core::assets::{AssetLayout, ModelSelection};
 use robospace_core::boards;
-use robospace_core::config::{PolicySpec, RobotConfig};
+use robospace_core::config::{FallbackAction, RobotConfig};
+use robospace_core::policy::{self, ActuatorMode, MotionClip, PolicyRequest, StandController};
 use robospace_core::protocol::CmdVel;
 use robospace_core::sim::{self, Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec};
 use robospace_core::{AppConfig, PdController, Terrain};
@@ -146,6 +147,9 @@ struct SimRunArgs {
     /// Physics backend: auto, kinematic or mujoco.
     #[arg(long, value_parser = parse_backend, default_value = "auto")]
     backend: BackendChoice,
+    /// How joint targets reach the motors: pd-torque or position.
+    #[arg(long, value_parser = parse_actuator_mode, default_value = "pd-torque")]
+    actuator_mode: ActuatorMode,
 }
 
 #[derive(Args, Debug)]
@@ -284,7 +288,9 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
     let config = AppConfig::load_or_default(config_path.as_deref())?;
     let layout = AssetLayout::discover();
 
-    let verify = layout.verify(ModelSelection::Default, false)?;
+    // The description is required; the model is not, because the policy chain
+    // can degrade to the standing controller without it.
+    let verify = layout.verify(ModelSelection::None, false)?;
     if !verify.is_ok() {
         bail!(
             "asset bundle is incomplete ({}); run `robospace assets fetch rpo`",
@@ -297,15 +303,24 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
     let urdf = layout.bundle_dir().join("description/urdf/rpo.urdf");
     let robot = RobotModel::load(&urdf, &robot_config)?;
 
-    let spec_path = match &args.policy {
-        Some(path) => path.clone(),
-        None => {
-            let name = args.spec.as_deref().unwrap_or("default");
-            layout.bundle_dir().join(format!("configs/{name}.yaml"))
-        }
+    let request = PolicyRequest {
+        policy: args.policy.clone(),
+        spec: args.spec.clone(),
+        model: config.policy.model.clone(),
+        index: args.index,
+        no_fallback: args.no_fallback,
+        fallback_enabled: config.policy.fallback.enabled
+            && config.policy.fallback.on_error != FallbackAction::Fail,
     };
-    let spec = PolicySpec::load(&spec_path)?;
+    let resolution = policy::resolve(&request, &layout)?;
+    let policy_state = resolution.state();
+    if let Some(reason) = &policy_state.fallback_reason {
+        tracing::warn!("policy degraded: {reason}");
+    }
+
+    let spec = resolution.spec().clone();
     let controller = PdController::from_spec(&spec, &robot)?;
+    let default_angle = controller.default_angle();
 
     let terrain = sim::terrain::resolve(&layout, args.terrain, args.friction, args.slope)?;
     #[cfg(feature = "mujoco")]
@@ -316,6 +331,13 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
         None => CmdVel::zero(),
     };
 
+    // `stand` and `stand-balance` are the built-in controllers' own scenarios;
+    // they must not be silently upgraded to whatever policy happens to resolve.
+    let runner = match scenario {
+        Scenario::Stand | Scenario::StandBalance => None,
+        _ => resolution.into_runner(),
+    };
+
     let engine_config = EngineConfig {
         rate_hz: config.sim.rate_hz,
         realtime_factor: args.rtf,
@@ -323,6 +345,7 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
         seed: args.seed.unwrap_or(0),
         mujoco_timestep: args.mujoco_timestep,
         substeps: args.substeps,
+        actuator_mode: args.actuator_mode,
     };
 
     let mut engine = match args.backend {
@@ -351,6 +374,44 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
             }
         }
     };
+
+    match (scenario, runner) {
+        // Pure PD hold: the P2 scenario, no policy and no balance feedback.
+        (Scenario::Stand, _) => {}
+        (Scenario::StandBalance, _) => {
+            engine.attach_balance(StandController::new(default_angle));
+            let mut state = engine.snapshot().policy.clone();
+            state.fallback_reason =
+                Some("scenario `stand-balance` uses the built-in standing controller".to_string());
+            engine.set_policy_state(state);
+        }
+        (_, Some(mut runner)) => {
+            if let Some(name) = &args.motion {
+                let path = layout
+                    .motion(name)
+                    .filter(|path| path.is_file())
+                    .with_context(|| {
+                        format!(
+                            "motion `{name}` is not in the asset cache; run `robospace assets fetch \
+                             rpo --motions`"
+                        )
+                    })?;
+                runner.set_motion(MotionClip::load(&path)?);
+            }
+            engine.attach_policy(runner);
+            engine.set_policy_state(policy_state);
+        }
+        (_, None) => {
+            if args.motion.is_some() {
+                bail!(
+                    "`--motion` needs a neural policy, but the run degraded to the standing \
+                     controller"
+                );
+            }
+            engine.attach_balance(StandController::new(default_angle));
+            engine.set_policy_state(policy_state);
+        }
+    }
 
     let report = sim::scenario::run(
         &mut engine,
@@ -430,6 +491,18 @@ fn print_run_report(report: &robospace_core::sim::RunReport) {
             &report.policy.model
         }
     );
+    if let Some(sha) = &report.policy.sha256 {
+        println!(
+            "            sha256 {}  {} obs → {} actions  {:.0} Hz",
+            &sha[..sha.len().min(12)],
+            report.policy.obs_dim,
+            report.policy.action_dim,
+            report.policy.inference_hz
+        );
+    }
+    if let Some(reason) = &report.policy.fallback_reason {
+        println!("            degraded: {reason}");
+    }
     println!(
         "  power     {:.1} V  {:.1} W  soc {:.1}%  rdk {:.1} C",
         report.power.battery_voltage,
@@ -498,6 +571,12 @@ fn parse_backend(value: &str) -> std::result::Result<BackendChoice, String> {
             "unknown backend `{other}` (expected auto, kinematic or mujoco)"
         )),
     }
+}
+
+fn parse_actuator_mode(value: &str) -> std::result::Result<ActuatorMode, String> {
+    value
+        .parse::<ActuatorMode>()
+        .map_err(|error| error.to_string())
 }
 
 fn run_boards(json: bool) -> Result<ExitCode> {

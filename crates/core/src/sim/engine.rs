@@ -14,19 +14,24 @@ use std::time::{Duration, Instant};
 use crate::Error;
 use crate::boards::{RdkX5, TriOne};
 use crate::devices::Battery;
-use crate::policy::PdController;
+use crate::policy::obs::gravity_body;
+use crate::policy::{ActuatorMode, PdController, PolicyRunner, StandController};
 use crate::protocol::{
-    BaseState, CanChannel, CanState, CmdVel, ImuSample, PolicySource, PolicyState, Pose,
-    PowerState, Snapshot, Terrain,
+    BaseState, CanChannel, CanState, CmdVel, ImuSample, JointState, PolicySource, PolicyState,
+    Pose, PowerState, Snapshot, Terrain,
 };
 use crate::{CAN_CHANNELS, JOINT_COUNT, Result};
 
 use super::ContactPoint;
 use super::kinematics::Kinematics;
 #[cfg(feature = "mujoco")]
-use super::mujoco::{MujocoOptions, MujocoSim};
+use super::mujoco::{ActuatorGains, MujocoOptions, MujocoSim};
 use super::robot::RobotModel;
 use super::terrain::TerrainSpec;
+
+/// Fall threshold used by the standing controller, matching the specs'
+/// `gravity_z_upper`.
+const STAND_FALL_THRESHOLD: f32 = -0.5;
 
 /// Runtime options for one engine instance.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +48,8 @@ pub struct EngineConfig {
     pub mujoco_timestep: f64,
     /// Physics substeps per tick.
     pub substeps: u32,
+    /// Torque or position actuators.
+    pub actuator_mode: ActuatorMode,
 }
 
 impl Default for EngineConfig {
@@ -54,6 +61,7 @@ impl Default for EngineConfig {
             seed: 0,
             mujoco_timestep: 0.001,
             substeps: 1,
+            actuator_mode: ActuatorMode::PdTorque,
         }
     }
 }
@@ -184,7 +192,10 @@ impl Backend {
         dt: f32,
         targets: [f32; JOINT_COUNT],
         torque: [f32; JOINT_COUNT],
+        mode: ActuatorMode,
     ) -> Result<()> {
+        #[cfg(not(feature = "mujoco"))]
+        let _ = mode;
         match self {
             Self::Kinematic(kinematics) => {
                 kinematics.set_target(targets);
@@ -193,7 +204,10 @@ impl Backend {
             }
             #[cfg(feature = "mujoco")]
             Self::Mujoco(sim) => {
-                sim.set_torque(&torque)?;
+                match mode {
+                    ActuatorMode::PdTorque => sim.set_torque(&torque)?,
+                    ActuatorMode::Position => sim.set_position(&targets)?,
+                }
                 sim.step();
                 Ok(())
             }
@@ -237,6 +251,16 @@ pub struct Engine {
     wall_start: Instant,
     ticks: u64,
     max_tracking_error: f32,
+    /// Neural policy, when one is running.
+    policy: Option<Box<PolicyRunner>>,
+    /// Standing controller, when the policy chain degraded.
+    balance: Option<StandController>,
+    /// `gravity_b.z` above which the run is over.
+    fall_threshold: f32,
+    /// Time since the last control tick.
+    control_elapsed: f32,
+    /// Time since the last inference tick.
+    inference_elapsed: f32,
 }
 
 impl Engine {
@@ -268,6 +292,12 @@ impl Engine {
             fixed_base: config.fixed_base,
             friction: terrain.friction,
             slope_deg: terrain.slope_deg,
+            actuator: config.actuator_mode,
+            gains: ActuatorGains {
+                kp: controller.kp(),
+                kd: controller.kd(),
+                limits: controller.limits(),
+            },
         };
         let mut sim = MujocoSim::load(mjcf, &options)?;
         let driven = sim.positions().len();
@@ -338,7 +368,63 @@ impl Engine {
             wall_start: Instant::now(),
             ticks: 0,
             max_tracking_error: 0.0,
+            policy: None,
+            balance: None,
+            fall_threshold: STAND_FALL_THRESHOLD,
+            control_elapsed: 0.0,
+            inference_elapsed: 0.0,
         })
+    }
+
+    /// Run `runner` at its own rate, replacing the scenario's joint targets.
+    ///
+    /// The engine keeps the deploy stack's timing: physics at `rate_hz`,
+    /// control at `rate_hz / 4` and inference at the spec's
+    /// `dt × decimation` (50 Hz for the official policy).
+    pub fn attach_policy(&mut self, runner: PolicyRunner) {
+        self.fall_threshold = runner.gravity_z_upper();
+        self.snapshot.policy = PolicyState {
+            source: PolicySource::User,
+            spec: String::new(),
+            model: String::new(),
+            sha256: None,
+            fallback_reason: None,
+            inference_hz: 1.0 / runner.period(),
+            obs_dim: runner.obs_dim(),
+            action_dim: runner.action_dim(),
+        };
+        self.policy = Some(Box::new(runner));
+        self.balance = None;
+        self.control_elapsed = 0.0;
+        self.inference_elapsed = 0.0;
+    }
+
+    /// Hold the default pose with IMU feedback; no neural policy runs.
+    pub fn attach_balance(&mut self, controller: StandController) {
+        self.targets = controller.default_targets();
+        self.fall_threshold = STAND_FALL_THRESHOLD;
+        self.snapshot.policy = PolicyState {
+            source: PolicySource::Stand,
+            spec: "stand".to_string(),
+            model: String::new(),
+            sha256: None,
+            fallback_reason: None,
+            inference_hz: 0.0,
+            obs_dim: 0,
+            action_dim: JOINT_COUNT,
+        };
+        self.balance = Some(controller);
+        self.policy = None;
+        self.control_elapsed = 0.0;
+    }
+
+    /// Publish provenance, including the fallback reason, in every snapshot.
+    pub fn set_policy_state(&mut self, state: PolicyState) {
+        self.snapshot.policy = state;
+    }
+
+    pub fn policy_source(&self) -> PolicySource {
+        self.snapshot.policy.source
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -387,6 +473,12 @@ impl Engine {
         self.snapshot.joints.position = position;
         self.snapshot.joints.velocity = [0.0; JOINT_COUNT];
         self.snapshot.joints.torque = [0.0; JOINT_COUNT];
+        if let Some(policy) = self.policy.as_mut() {
+            policy.reset();
+            self.targets = policy.targets();
+        }
+        self.control_elapsed = 0.0;
+        self.inference_elapsed = 0.0;
     }
 
     /// Set the desired base velocity (used from the walking stage on).
@@ -400,11 +492,14 @@ impl Engine {
             return Ok(());
         }
 
+        self.advance_controllers(dt)?;
+
         let position = self.backend.position();
         let velocity = self.backend.velocity();
         let torque = self.controller.torque(&self.targets, &position, &velocity);
 
-        self.backend.advance(dt, self.targets, torque)?;
+        self.backend
+            .advance(dt, self.targets, torque, self.config.actuator_mode)?;
 
         self.sim_time += f64::from(dt);
         self.ticks += 1;
@@ -412,10 +507,11 @@ impl Engine {
             .max_tracking_error
             .max(self.backend.tracking_error(&self.targets));
         self.update_snapshot(dt, &torque, &velocity);
+        self.check_upright();
         Ok(())
     }
 
-    /// Run for `duration_s` seconds of simulated time.
+    /// Run for `duration_s` seconds of simulated time, or until a fall.
     pub fn run(&mut self, duration_s: f32) -> Result<RunReport> {
         let dt = 1.0 / self.config.rate_hz as f32;
         let ticks = (duration_s * self.config.rate_hz as f32).round().max(1.0) as u64;
@@ -423,6 +519,9 @@ impl Engine {
 
         for _ in 0..ticks {
             self.step(dt)?;
+            if !self.snapshot.running {
+                break;
+            }
             if realtime {
                 let target =
                     Duration::from_secs_f64(self.sim_time / f64::from(self.config.realtime_factor));
@@ -434,6 +533,81 @@ impl Engine {
         }
 
         Ok(self.report())
+    }
+
+    /// Step the policy or balance controller at the control rate.
+    ///
+    /// Inference runs every `dt × decimation` and the target is blended on
+    /// every control tick, exactly like the deploy stack's 50 Hz inference
+    /// thread feeding a 250 Hz control thread.
+    fn advance_controllers(&mut self, dt: f32) -> Result<()> {
+        if self.policy.is_none() && self.balance.is_none() {
+            return Ok(());
+        }
+        let control_dt = 1.0 / self.config.control_hz() as f32;
+        self.control_elapsed += dt;
+        while self.control_elapsed + 1e-9 >= control_dt {
+            self.control_elapsed -= control_dt;
+            self.control_tick(control_dt)?;
+        }
+        Ok(())
+    }
+
+    fn control_tick(&mut self, dt: f32) -> Result<()> {
+        let mut fell = false;
+
+        if let Some(policy) = self.policy.as_mut() {
+            self.inference_elapsed += dt;
+            if self.inference_elapsed + 1e-9 >= policy.period() {
+                self.inference_elapsed -= policy.period();
+                let imu = self.backend.imu();
+                let joints = JointState {
+                    position: self.backend.position(),
+                    velocity: self.backend.velocity(),
+                    torque: self.backend.torque(),
+                    target: self.targets,
+                };
+                let cmd = [
+                    self.snapshot.cmd.vx,
+                    self.snapshot.cmd.vy,
+                    self.snapshot.cmd.yaw,
+                ];
+                fell = policy.infer(&joints, imu.orientation, imu.gyro, cmd, false)?;
+            }
+            policy.ramp(dt);
+            self.targets = self.controller.clamp(policy.targets());
+        } else if let Some(balance) = &self.balance {
+            let imu = self.backend.imu();
+            let (_, lin_vel, _) = self.backend.base();
+            self.targets =
+                self.controller
+                    .clamp(balance.targets(imu.orientation, imu.gyro, lin_vel));
+        }
+
+        if fell {
+            self.record_fall();
+        }
+        Ok(())
+    }
+
+    /// End the run when the body has tipped past the fall threshold.
+    fn check_upright(&mut self) {
+        if self.policy.is_none() && self.balance.is_none() {
+            return;
+        }
+        if self.snapshot.gait.fall_time.is_some() {
+            return;
+        }
+        if gravity_body(self.snapshot.imu.orientation)[2] > self.fall_threshold {
+            self.record_fall();
+        }
+    }
+
+    fn record_fall(&mut self) {
+        if self.snapshot.gait.fall_time.is_none() {
+            self.snapshot.gait.fall_time = Some(self.sim_time);
+            self.snapshot.running = false;
+        }
     }
 
     pub fn report(&self) -> RunReport {
@@ -490,8 +664,10 @@ impl Engine {
             ang_vel,
         };
         self.snapshot.imu = imu;
-        self.snapshot.policy.inference_hz = 0.0;
-        self.snapshot.running = true;
+        self.snapshot.policy.inference_hz = self
+            .policy
+            .as_ref()
+            .map_or(0.0, |policy| 1.0 / policy.period());
 
         self.update_power(dt, torque, velocity);
         self.update_can();

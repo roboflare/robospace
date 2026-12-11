@@ -4,9 +4,57 @@
 //! actually deliver. Gains, default pose and joint limits come from the policy
 //! spec, so the simulator uses exactly the numbers the deploy stack uses.
 
+use std::str::FromStr;
+
 use crate::config::PolicySpec;
 use crate::sim::robot::RobotModel;
 use crate::{Error, JOINT_COUNT, Result};
+
+/// How a joint target reaches the motor.
+///
+/// The deploy stack sends MIT-mode frames either way; the difference is who
+/// closes the position loop. `pd-torque` computes the torque here and sends it
+/// to a torque actuator, `position` sends the target to a position servo, which
+/// is what the DM motors do on the real robot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActuatorMode {
+    /// `τ = kp · (target − q) − kd · q̇`, clamped to the motor's `TauMax`.
+    #[default]
+    PdTorque,
+    /// The target goes straight to a position actuator; the actuator closes the
+    /// loop with the same `kp`/`kd`.
+    Position,
+}
+
+impl ActuatorMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ActuatorMode::PdTorque => "pd-torque",
+            ActuatorMode::Position => "position",
+        }
+    }
+}
+
+impl std::fmt::Display for ActuatorMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ActuatorMode {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "pd-torque" | "pd" | "torque" => Ok(ActuatorMode::PdTorque),
+            "position" | "pos" => Ok(ActuatorMode::Position),
+            other => Err(Error::Config(format!(
+                "unknown actuator mode `{other}` (expected pd-torque or position)"
+            ))),
+        }
+    }
+}
 
 /// Per-joint PD controller.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +114,14 @@ impl PdController {
 
     pub fn default_angle(&self) -> [f32; JOINT_COUNT] {
         self.default_angle
+    }
+
+    pub fn kp(&self) -> [f32; JOINT_COUNT] {
+        self.kp
+    }
+
+    pub fn kd(&self) -> [f32; JOINT_COUNT] {
+        self.kd
     }
 
     pub fn limits(&self) -> [[f32; 2]; JOINT_COUNT] {
@@ -147,5 +203,23 @@ mod tests {
         target[0] = 3.0;
         let clamped = controller.clamp(target);
         assert_eq!(clamped[0], 0.5);
+    }
+
+    #[test]
+    fn parses_the_actuator_modes() {
+        assert_eq!(
+            "pd-torque".parse::<ActuatorMode>().unwrap(),
+            ActuatorMode::PdTorque
+        );
+        assert_eq!(
+            "position".parse::<ActuatorMode>().unwrap(),
+            ActuatorMode::Position
+        );
+        assert_eq!(
+            "POSITION".parse::<ActuatorMode>().unwrap(),
+            ActuatorMode::Position
+        );
+        assert!("servo".parse::<ActuatorMode>().is_err());
+        assert_eq!(ActuatorMode::default(), ActuatorMode::PdTorque);
     }
 }

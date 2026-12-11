@@ -4,7 +4,7 @@
 //! that a later stage owns is rejected with that stage named, instead of
 //! silently running something that looks plausible.
 
-use crate::protocol::{CmdVel, Terrain};
+use crate::protocol::{CmdVel, PolicySource, Terrain};
 use crate::{Error, JOINT_COUNT, Result};
 
 use super::engine::{Engine, RunReport};
@@ -14,6 +14,8 @@ use super::engine::{Engine, RunReport};
 pub enum Scenario {
     /// Hold the default pose with PD control.
     Stand,
+    /// Hold the default pose with the built-in balance controller.
+    StandBalance,
     /// Run the official policy and hold position.
     PolicyStand,
     WalkStraight,
@@ -28,8 +30,9 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 11] = [
+    pub const ALL: [Scenario; 12] = [
         Scenario::Stand,
+        Scenario::StandBalance,
         Scenario::PolicyStand,
         Scenario::WalkStraight,
         Scenario::WalkTurn,
@@ -45,6 +48,7 @@ impl Scenario {
     pub const fn as_str(self) -> &'static str {
         match self {
             Scenario::Stand => "stand",
+            Scenario::StandBalance => "stand-balance",
             Scenario::PolicyStand => "policy-stand",
             Scenario::WalkStraight => "walk-straight",
             Scenario::WalkTurn => "walk-turn",
@@ -62,7 +66,7 @@ impl Scenario {
     pub const fn stage(self) -> &'static str {
         match self {
             Scenario::Stand => "P2",
-            Scenario::PolicyStand => "P3",
+            Scenario::StandBalance | Scenario::PolicyStand => "P3",
             Scenario::Getup | Scenario::MotionTrack => "P4",
             _ => "P4",
         }
@@ -118,9 +122,31 @@ pub fn run(engine: &mut Engine, spec: &ScenarioSpec) -> Result<RunReport> {
             engine.set_cmd(CmdVel::zero());
             engine.run(spec.duration_s)
         }
+        Scenario::StandBalance => {
+            // A robot that is already standing at its default pose, which is
+            // where the motors are when the deploy stack takes over.
+            let pose = engine.default_targets();
+            engine.reset_pose(pose);
+            engine.set_targets(pose);
+            engine.set_cmd(CmdVel::zero());
+            engine.run(spec.duration_s)
+        }
+        Scenario::PolicyStand => {
+            if engine.policy_source() == PolicySource::Stand {
+                return Err(Error::Scenario(
+                    "no neural policy is running, so `policy-stand` would only stand; pass \
+                     `--policy <spec.yaml|model.onnx>` or run `robospace assets fetch rpo`"
+                        .into(),
+                ));
+            }
+            let pose = engine.default_targets();
+            engine.reset_pose(pose);
+            engine.set_cmd(CmdVel::zero());
+            engine.run(spec.duration_s)
+        }
         other => Err(Error::Scenario(format!(
             "scenario `{}` is not implemented yet (planned for {}); the engine can currently run \
-             `stand`",
+             `stand`, `stand-balance` and `policy-stand`",
             other.as_str(),
             other.stage()
         ))),

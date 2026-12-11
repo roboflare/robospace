@@ -805,8 +805,9 @@ pub enum StackOrder {
 pub struct ObsTerm {
     pub name: String,
     pub size: usize,
-    /// Sensor taps the term reads from, e.g. `acc` in `perception:128@0`.
-    pub taps: Vec<String>,
+    /// Inference-tick lags for this term, newest first. Empty keeps the
+    /// contiguous stacking of the whole frame.
+    pub taps: Vec<usize>,
 }
 
 impl ObsTerm {
@@ -816,14 +817,7 @@ impl ObsTerm {
             return Err(Error::Config("empty observation term".into()));
         }
         let (head, taps) = match text.split_once('@') {
-            Some((head, taps)) => (
-                head,
-                taps.split('|')
-                    .map(str::trim)
-                    .filter(|tap| !tap.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            ),
+            Some((head, taps)) => (head, parse_history_taps(taps, text)?),
             None => (text, Vec::new()),
         };
         let (name, size) = head.split_once(':').ok_or_else(|| {
@@ -856,13 +850,45 @@ impl ObsTerm {
             "ang_vel" | "gravity_b" | "cmd_vel" => Ok(3),
             "dof_pos" | "dof_vel" | "last_action" => Ok(JOINT_COUNT),
             "motion_command" => Ok(2 * JOINT_COUNT),
+            "interrupt" => Ok(1),
             "perception" => Ok(128),
+            "latent" => Ok(256),
             other => Err(Error::Config(format!(
                 "unknown observation term `{other}` (supported: ang_vel, gravity_b, cmd_vel, \
-                 dof_pos, dof_vel, last_action, motion_command, perception)"
+                 dof_pos, dof_vel, last_action, motion_command, interrupt, perception, latent)"
             ))),
         }
     }
+}
+
+/// `@tap|tap` suffix: non-negative, duplicate-free inference-tick lags.
+fn parse_history_taps(text: &str, term: &str) -> Result<Vec<usize>> {
+    let mut taps = Vec::new();
+    for chunk in text.split('|') {
+        let chunk = chunk.trim();
+        if chunk.is_empty() {
+            return Err(Error::Config(format!(
+                "observation term `{term}` has an empty history tap"
+            )));
+        }
+        let tap: usize = chunk.parse().map_err(|_| {
+            Error::Config(format!(
+                "observation term `{term}` history taps must be non-negative integers: `{text}`"
+            ))
+        })?;
+        if taps.contains(&tap) {
+            return Err(Error::Config(format!(
+                "observation term `{term}` history taps must not repeat: `{text}`"
+            )));
+        }
+        taps.push(tap);
+    }
+    if taps.is_empty() {
+        return Err(Error::Config(format!(
+            "observation term `{term}` has an empty history tap list"
+        )));
+    }
+    Ok(taps)
 }
 
 /// A parsed `obs_layouts` entry.
@@ -948,12 +974,17 @@ pub struct InferenceParams {
     pub obs_scales_dof_vel: f32,
     #[serde(default = "default_scale")]
     pub obs_scales_gravity_b: f32,
+    /// Symmetric clip applied to the assembled frame before stacking. The
+    /// deploy stack defaults it to infinity, i.e. no clipping.
+    #[serde(default = "default_clip_observations")]
+    pub clip_observations: f32,
     #[serde(default)]
     pub action_scale: Vec<f32>,
     /// Multiplier applied after clipping; the deploy stack hardcodes `1.0`.
     #[serde(default = "default_scale")]
     pub action_rescale: f32,
-    /// Symmetric clip applied to raw network output; hardcoded to `100` upstream.
+    /// Symmetric clip applied to the raw network output. Infinite by default:
+    /// only `parkour` and `ufo` set a limit.
     #[serde(default = "default_clip_actions")]
     pub clip_actions: f32,
     /// `[vx_min, vx_max, vy_min, vy_max, yaw_min, yaw_max]`.
@@ -997,6 +1028,7 @@ impl Default for InferenceParams {
             obs_scales_dof_pos: default_scale(),
             obs_scales_dof_vel: default_scale(),
             obs_scales_gravity_b: default_scale(),
+            clip_observations: default_clip_observations(),
             action_scale: Vec::new(),
             action_rescale: default_scale(),
             clip_actions: default_clip_actions(),
@@ -1194,6 +1226,7 @@ impl PolicySpec {
         }
         for index in 0..params.model_names.len() {
             params.obs_dim(index)?;
+            validate_taps(params, index)?;
         }
         Ok(())
     }
@@ -1202,10 +1235,46 @@ impl PolicySpec {
     pub fn requires_depth(&self) -> bool {
         self.params().use_depth
     }
+
+    /// Observation sources the spec needs, in layout order of model 0.
+    pub fn obs_sources(&self) -> Result<Vec<String>> {
+        Ok(self
+            .params()
+            .layout_for(0)?
+            .terms
+            .iter()
+            .map(|term| term.name.clone())
+            .collect())
+    }
+}
+
+/// History taps must address frames that exist, and `frame_major` gathers them
+/// oldest-first, so its taps have to be strictly descending.
+fn validate_taps(params: &InferenceParams, index: usize) -> Result<()> {
+    let frames = params.frame_stack_for(index)?;
+    let order = params.stack_order_for(index)?;
+    for term in &params.layout_for(index)?.terms {
+        if term.taps.is_empty() {
+            continue;
+        }
+        if let Some(tap) = term.taps.iter().find(|tap| **tap >= frames) {
+            return Err(Error::Config(format!(
+                "observation term `{}` taps frame {tap}, but frame_stacks[{index}] is {frames}",
+                term.name
+            )));
+        }
+        if order == StackOrder::FrameMajor && term.taps.windows(2).any(|pair| pair[0] <= pair[1]) {
+            return Err(Error::Config(format!(
+                "observation term `{}` taps must be strictly descending for frame_major: {:?}",
+                term.name, term.taps
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn default_act_alpha() -> f32 {
-    1.0
+    0.9
 }
 
 fn default_joint_num() -> usize {
@@ -1213,7 +1282,7 @@ fn default_joint_num() -> usize {
 }
 
 fn default_decimation() -> usize {
-    5
+    10
 }
 
 fn default_intra_threads() -> usize {
@@ -1229,7 +1298,11 @@ fn default_scale() -> f32 {
 }
 
 fn default_clip_actions() -> f32 {
-    100.0
+    f32::INFINITY
+}
+
+fn default_clip_observations() -> f32 {
+    f32::INFINITY
 }
 
 fn default_gravity_z_upper() -> f32 {
@@ -1282,13 +1355,17 @@ inference_node:
         let spec = PolicySpec::from_yaml_str(&policy_yaml()).expect("spec should parse");
         let params = spec.params();
         assert_eq!(params.obs_dim(0).unwrap(), 78 * 10);
-        assert_eq!(params.decimation, 5);
-        assert!((params.inference_period() - 0.02).abs() < 1e-9);
+        // The fixture omits `decimation`, so this is the deploy stack default.
+        assert_eq!(params.decimation, 10);
+        assert!((params.inference_period() - 0.04).abs() < 1e-9);
         assert_eq!(
             params.clip_cmd_range().unwrap(),
             [-0.4, 0.6, -0.4, 0.4, -0.8, 0.8]
         );
         assert_eq!(params.joint_limit(22), Some((-1.5, 1.5)));
+        // `clip_actions` is infinite unless a spec sets it.
+        assert!(params.clip_actions.is_infinite());
+        assert!(params.clip_observations.is_infinite());
     }
 
     #[test]
@@ -1329,8 +1406,16 @@ inference_node:
     fn parses_taps() {
         let layout = ObsLayout::parse("perception:128@0, ang_vel:3").unwrap();
         assert_eq!(layout.frame_dim, 131);
-        assert_eq!(layout.terms[0].taps, vec!["0".to_string()]);
+        assert_eq!(layout.terms[0].taps, vec![0]);
         assert!(layout.has("perception"));
+    }
+
+    #[test]
+    fn rejects_malformed_taps() {
+        assert!(ObsLayout::parse("ang_vel:3@").is_err());
+        assert!(ObsLayout::parse("ang_vel:3@1|1").is_err());
+        assert!(ObsLayout::parse("ang_vel:3@-1").is_err());
+        assert!(ObsLayout::parse("ang_vel:3@a").is_err());
     }
 
     #[test]

@@ -18,16 +18,19 @@ sha2.workspace = true
 thiserror.workspace = true
 ureq = { workspace = true, optional = true }
 mujoco-rs = { workspace = true, optional = true }
+tract-onnx = { workspace = true, optional = true }
+ndarray = { workspace = true, optional = true }
+ndarray-npy = { workspace = true, optional = true }
 
 [dev-dependencies]
 insta.workspace = true
 
 [features]
-default = []
+default = ["policy"]
 # MuJoCo physics backend. Downloads a prebuilt static MuJoCo 3.17 library.
 mujoco = ["dep:mujoco-rs", "mujoco-rs/download-static-mujoco"]
-# ONNX policy inference through tract.
-policy = []
+# ONNX policy inference through tract, plus `.npz` motion clips.
+policy = ["dep:tract-onnx", "dep:ndarray", "dep:ndarray-npy"]
 # ROS 2 transport through zenoh.
 ros = []
 # Downloading the pinned asset bundle (`assets fetch`).

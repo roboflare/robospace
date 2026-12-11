@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mujoco_rs::prelude::*;
 use mujoco_rs::wrappers::mj_model::MjtObjBase;
 
+use crate::policy::ActuatorMode;
 use crate::protocol::{ImuSample, Pose};
-use crate::{Error, JOINT_NAMES, Result};
+use crate::{Error, JOINT_COUNT, JOINT_NAMES, Result};
 
 use super::ContactPoint;
 
@@ -31,6 +32,25 @@ pub const BASE_JOINT: &str = "floating_base_joint";
 const SENSOR_ORIENTATION: &str = "orientation";
 const SENSOR_GYRO: &str = "angular-velocity";
 const SENSOR_ACCEL: &str = "linear-acceleration";
+
+/// Servo gains used when `--actuator-mode position` replaces the `motor`
+/// actuators with MuJoCo `position` actuators.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActuatorGains {
+    pub kp: [f32; JOINT_COUNT],
+    pub kd: [f32; JOINT_COUNT],
+    pub limits: [[f32; 2]; JOINT_COUNT],
+}
+
+impl Default for ActuatorGains {
+    fn default() -> Self {
+        Self {
+            kp: [100.0; JOINT_COUNT],
+            kd: [1.0; JOINT_COUNT],
+            limits: [[-std::f32::consts::PI, std::f32::consts::PI]; JOINT_COUNT],
+        }
+    }
+}
 
 /// Runtime options for one physics instance.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +65,10 @@ pub struct MujocoOptions {
     pub friction: Option<f32>,
     /// Ground slope in degrees, positive nose-up.
     pub slope_deg: Option<f32>,
+    /// Torque or position actuators.
+    pub actuator: ActuatorMode,
+    /// Servo gains for position actuators.
+    pub gains: ActuatorGains,
 }
 
 impl Default for MujocoOptions {
@@ -55,6 +79,8 @@ impl Default for MujocoOptions {
             fixed_base: false,
             friction: None,
             slope_deg: None,
+            actuator: ActuatorMode::PdTorque,
+            gains: ActuatorGains::default(),
         }
     }
 }
@@ -192,8 +218,9 @@ impl MujocoSim {
 
     /// Restore the model's initial state and set the joint angles.
     ///
-    /// The free base returns to its configured height, so a reset never drops
-    /// the robot through the ground.
+    /// The free base returns to its configured height, and is then lowered so
+    /// the lowest robot geom rests on the ground. Without that, a bent-knee
+    /// pose would start in the air and free-fall before the controller can act.
     pub fn reset_pose(&mut self, position: &[f32]) {
         self.data.reset();
         let joints = self.joints.clone();
@@ -201,20 +228,85 @@ impl MujocoSim {
             self.data.qpos_mut()[address.qpos] = f64::from(*value);
         }
         self.data.forward();
+        self.drop_to_ground();
+    }
+
+    /// Lower the free base until the lowest robot geom touches `z = 0`.
+    ///
+    /// Mesh geoms are measured vertex by vertex: their bounding sphere extends
+    /// well below the sole, and dropping by the sphere would leave the robot in
+    /// the air and let it land with an impact that tips it over.
+    fn drop_to_ground(&mut self) {
+        let Some(base) = self.base else {
+            return;
+        };
+        let Some(lowest) = self.lowest_point() else {
+            return;
+        };
+        let qpos = self.data.qpos_mut();
+        qpos[base.qpos + 2] -= lowest;
+        self.data.forward();
+    }
+
+    /// Lowest world-space point of the robot, ignoring the world body.
+    fn lowest_point(&self) -> Option<f64> {
+        let model = self.data.model();
+        let body_id = model.geom_bodyid();
+        let mesh_id = model.geom_dataid();
+        let vertex_start = model.mesh_vertadr();
+        let vertex_count = model.mesh_vertnum();
+        let vertices = model.mesh_vert();
+        let radius = model.geom_rbound();
+        let position = self.data.geom_xpos();
+        let rotation = self.data.geom_xmat();
+
+        let mut lowest = f64::INFINITY;
+        for geom in 0..body_id.len() {
+            if body_id[geom] == 0 {
+                continue;
+            }
+            let mesh = mesh_id[geom];
+            if mesh >= 0 {
+                let start = vertex_start[mesh as usize].max(0) as usize;
+                let count = vertex_count[mesh as usize].max(0) as usize;
+                let matrix = &rotation[geom];
+                for vertex in &vertices[start..start + count] {
+                    let (x, y, z) = (
+                        f64::from(vertex[0]),
+                        f64::from(vertex[1]),
+                        f64::from(vertex[2]),
+                    );
+                    let world_z = matrix[6] * x + matrix[7] * y + matrix[8] * z + position[geom][2];
+                    lowest = lowest.min(world_z);
+                }
+            } else {
+                lowest = lowest.min(position[geom][2] - radius[geom]);
+            }
+        }
+        lowest.is_finite().then_some(lowest)
     }
 
     /// Write one torque per joint.
     pub fn set_torque(&mut self, torque: &[f32]) -> Result<()> {
+        self.write_ctrl(torque, "torque")
+    }
+
+    /// Write one target angle per joint to the position actuators.
+    pub fn set_position(&mut self, targets: &[f32]) -> Result<()> {
+        self.write_ctrl(targets, "position target")
+    }
+
+    fn write_ctrl(&mut self, values: &[f32], what: &str) -> Result<()> {
         let joints = self.joints.clone();
-        if torque.len() != joints.len() {
+        if values.len() != joints.len() {
             return Err(Error::Physics(format!(
-                "torque has {} values, expected {}",
-                torque.len(),
+                "{what} has {} values, expected {}",
+                values.len(),
                 joints.len()
             )));
         }
         let ctrl = self.data.ctrl_mut();
-        for (address, value) in joints.iter().zip(torque) {
+        for (address, value) in joints.iter().zip(values) {
             if let Some(slot) = ctrl.get_mut(address.actuator) {
                 *slot = f64::from(*value);
             }
@@ -376,9 +468,14 @@ struct Rewrite {
     fallback: bool,
 }
 
-/// Apply `--fixed-base`, `--friction` and `--slope` to the MJCF text.
+/// Apply `--fixed-base`, `--friction`, `--slope` and `--actuator-mode` to the
+/// MJCF text.
 fn rewrite(source: &str, options: &MujocoOptions) -> Rewrite {
-    if !options.fixed_base && options.friction.is_none() && options.slope_deg.is_none() {
+    if !options.fixed_base
+        && options.friction.is_none()
+        && options.slope_deg.is_none()
+        && options.actuator == ActuatorMode::PdTorque
+    {
         return Rewrite {
             text: None,
             fallback: false,
@@ -399,6 +496,10 @@ fn rewrite(source: &str, options: &MujocoOptions) -> Rewrite {
         }
     }
 
+    if options.actuator == ActuatorMode::Position {
+        text = position_actuators(&text, &options.gains);
+    }
+
     let mut fallback = false;
     if options.fixed_base {
         match remove_free_joint(&text) {
@@ -416,6 +517,50 @@ fn rewrite(source: &str, options: &MujocoOptions) -> Rewrite {
         text: Some(text),
         fallback,
     }
+}
+
+/// Replace every `<motor>` actuator with a `<position>` servo.
+///
+/// The deploy stack drives the DM motors in MIT mode, where the motor closes a
+/// position loop around the commanded angle. A MuJoCo `motor` only accepts a
+/// torque, so `--actuator-mode position` swaps the actuator type instead of
+/// pretending the two are the same.
+fn position_actuators(text: &str, gains: &ActuatorGains) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("<motor ") else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let Some(joint) = attribute(rest, "joint") else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let Some(index) = JOINT_NAMES.iter().position(|name| *name == joint) else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let [lower, upper] = gains.limits[index];
+        let indent = &line[..line.len() - trimmed.len()];
+        out.push_str(&format!(
+            "{indent}<position name=\"{joint}\" joint=\"{joint}\" kp=\"{}\" kv=\"{}\" \
+             ctrllimited=\"true\" ctrlrange=\"{lower} {upper}\"/>\n",
+            gains.kp[index], gains.kd[index]
+        ));
+    }
+    out
+}
+
+/// Value of `name="..."` inside an XML attribute list.
+fn attribute<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let marker = format!("{name}=\"");
+    let start = text.find(&marker)? + marker.len();
+    let end = start + text[start..].find('"')?;
+    Some(&text[start..end])
 }
 
 /// Delete the free base joint, leaving the base body static.
@@ -547,6 +692,30 @@ mod tests {
 </mujoco>
 "#;
 
+    /// Same arm, but with a joint name the robot actually has, so the
+    /// `--actuator-mode position` rewrite recognises it.
+    const SERVO: &str = r#"
+<mujoco model="servo">
+  <compiler angle="radian"/>
+  <option timestep="0.001"/>
+  <worldbody>
+    <body name="arm" pos="0 0 0.15">
+      <joint name="left_knee_joint" type="hinge" axis="0 1 0" range="-1 1"/>
+      <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02" mass="1"/>
+      <site name="imu" size="0.01"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="left_knee_joint" joint="left_knee_joint" gear="1" ctrllimited="true" ctrlrange="-120 120"/>
+  </actuator>
+  <sensor>
+    <framequat name="orientation" objtype="site" objname="imu"/>
+    <gyro name="angular-velocity" site="imu"/>
+    <accelerometer name="linear-acceleration" site="imu"/>
+  </sensor>
+</mujoco>
+"#;
+
     fn sim(options: &MujocoOptions) -> MujocoSim {
         let model = MjModel::from_xml_string(PENDULUM).expect("test model");
         MujocoSim::from_model(model, &["swing"], options, false).expect("bind")
@@ -663,5 +832,42 @@ mod tests {
         let radians = 5.0f64.to_radians();
         assert!(text.contains(&format!("euler=\"{radians} 0 0\"")), "{text}");
         assert!(!text.contains("quat=\"1 0 0 0\""), "{text}");
+    }
+
+    fn position_options() -> MujocoOptions {
+        MujocoOptions {
+            actuator: ActuatorMode::Position,
+            gains: ActuatorGains {
+                kp: [80.0; JOINT_COUNT],
+                kd: [2.0; JOINT_COUNT],
+                limits: [[-1.0, 1.0]; JOINT_COUNT],
+            },
+            ..MujocoOptions::default()
+        }
+    }
+
+    #[test]
+    fn position_mode_swaps_the_actuator_and_tracks_the_target() {
+        let options = position_options();
+        let edited = rewrite(SERVO, &options);
+        let text = edited.text.expect("edited");
+        assert!(
+            text.contains("<position name=\"left_knee_joint\" joint=\"left_knee_joint\""),
+            "{text}"
+        );
+        assert!(text.contains("kp=\"80\""), "{text}");
+        assert!(text.contains("ctrlrange=\"-1 1\""), "{text}");
+        assert!(!text.contains("<motor"), "{text}");
+
+        let model = MjModel::from_xml_string(&text).expect("compiled");
+        let mut sim =
+            MujocoSim::from_model(model, &["left_knee_joint"], &options, false).expect("bind");
+        sim.reset_pose(&[0.0]);
+        sim.set_position(&[0.4]).expect("target");
+        for _ in 0..2000 {
+            sim.step();
+        }
+        let position = sim.positions()[0];
+        assert!((position - 0.4).abs() < 0.05, "position {position}");
     }
 }
