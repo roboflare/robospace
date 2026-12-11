@@ -37,6 +37,21 @@ jobs:
       - name: boards
         run: cargo run -p robospace -- boards
 
+  # MuJoCo links a prebuilt static library that is downloaded on first build,
+  # so it runs on Linux only. The rest of the matrix covers the portable code.
+  mujoco:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --features robospace/mujoco -- -D warnings
+      - name: test
+        run: cargo test --workspace --features robospace/mujoco
+
   web:
     runs-on: ubuntu-latest
     steps:

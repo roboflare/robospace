@@ -1031,6 +1031,39 @@ impl InferenceParams {
         Some((lower, upper))
     }
 
+    /// A per-joint vector, broadcasting a single value to every joint.
+    ///
+    /// The official specs ship `action_scale: [0.25]` and the deploy stack
+    /// broadcasts it over `joint_num`; a full-length vector is used verbatim.
+    fn per_joint(values: &[f32], name: &str) -> Result<[f32; JOINT_COUNT]> {
+        match values {
+            [only] => Ok([*only; JOINT_COUNT]),
+            _ => values.try_into().map_err(|_| {
+                Error::Config(format!(
+                    "{name} has {} values, expected 1 or {JOINT_COUNT}",
+                    values.len()
+                ))
+            }),
+        }
+    }
+
+    /// Scale applied to the network output before the PD target, per joint.
+    pub fn action_scale(&self) -> Result<[f32; JOINT_COUNT]> {
+        Self::per_joint(&self.action_scale, "action_scale")
+    }
+
+    pub fn kp(&self) -> Result<[f32; JOINT_COUNT]> {
+        Self::per_joint(&self.kp, "kp")
+    }
+
+    pub fn kd(&self) -> Result<[f32; JOINT_COUNT]> {
+        Self::per_joint(&self.kd, "kd")
+    }
+
+    pub fn default_angle(&self) -> Result<[f32; JOINT_COUNT]> {
+        Self::per_joint(&self.joint_default_angle, "joint_default_angle")
+    }
+
     /// Layout for model `index`; the last entry is reused when a spec declares
     /// fewer layouts than models (`beyondmimic` declares four for five models).
     pub fn layout_for(&self, index: usize) -> Result<ObsLayout> {
@@ -1119,18 +1152,13 @@ impl PolicySpec {
                 "usd2urdf must be a permutation of 0..22".into(),
             ));
         }
-        for (name, values) in [
-            ("action_scale", &params.action_scale),
-            ("joint_default_angle", &params.joint_default_angle),
-            ("kp", &params.kp),
-            ("kd", &params.kd),
+        for values in [
+            params.action_scale(),
+            params.default_angle(),
+            params.kp(),
+            params.kd(),
         ] {
-            if values.len() != JOINT_COUNT {
-                return Err(Error::Config(format!(
-                    "{name} has {} values, expected {JOINT_COUNT}",
-                    values.len()
-                )));
-            }
+            values?;
         }
         if params.joint_limits.len() != JOINT_COUNT * 2 {
             return Err(Error::Config(format!(

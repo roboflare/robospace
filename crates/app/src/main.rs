@@ -10,9 +10,12 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use robospace_core::assets::AssetLayout;
+use robospace_core::assets::{AssetLayout, ModelSelection};
 use robospace_core::boards;
-use robospace_core::{AppConfig, Terrain};
+use robospace_core::config::{PolicySpec, RobotConfig};
+use robospace_core::protocol::CmdVel;
+use robospace_core::sim::{self, Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec};
+use robospace_core::{AppConfig, PdController, Terrain};
 
 /// Hardware-in-the-loop simulator for the RoboParty RPO robot.
 #[derive(Parser, Debug)]
@@ -113,6 +116,15 @@ struct SimRunArgs {
     /// Fail instead of degrading when the requested policy is unusable.
     #[arg(long)]
     no_fallback: bool,
+    /// Pin the base instead of simulating a floating base.
+    #[arg(long)]
+    fixed_base: bool,
+    /// Coulomb friction override for the terrain.
+    #[arg(long, value_name = "MU")]
+    friction: Option<f32>,
+    /// Ground slope in degrees.
+    #[arg(long, value_name = "DEG")]
+    slope: Option<f32>,
     /// Reproducible RNG seed.
     #[arg(long)]
     seed: Option<u64>,
@@ -131,6 +143,9 @@ struct SimRunArgs {
     /// Real-time factor; 0 runs as fast as possible.
     #[arg(long, default_value_t = 1.0)]
     rtf: f32,
+    /// Physics backend: auto, kinematic or mujoco.
+    #[arg(long, value_parser = parse_backend, default_value = "auto")]
+    backend: BackendChoice,
 }
 
 #[derive(Args, Debug)]
@@ -201,6 +216,9 @@ struct FetchArgs {
     /// Also fetch the `.npz` motion clips.
     #[arg(long)]
     motions: bool,
+    /// Re-download even when a file already matches its pinned hash.
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Args, Debug)]
@@ -243,11 +261,204 @@ fn run(cli: Cli) -> Result<ExitCode> {
         CliCommand::Assets(args) => run_assets(args, json),
         CliCommand::Gui => not_implemented("gui", "P6", "the egui/wgpu viewport"),
         CliCommand::Serve(_) => not_implemented("serve", "P5", "the axum server and Vue SPA"),
-        CliCommand::Sim(_) => not_implemented("sim", "P2", "the MuJoCo engine"),
+        CliCommand::Sim(args) => run_sim(args, &cli.config, json),
         CliCommand::Bench(_) => not_implemented("bench", "P4", "the batch runner"),
         CliCommand::Record(_) => not_implemented("record", "P4", "the recorder"),
         CliCommand::Replay(_) => not_implemented("replay", "P4", "the recorder"),
         CliCommand::Agent(_) => not_implemented("agent", "P7", "the TCP relay agent"),
+    }
+}
+
+fn run_sim(args: SimArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
+    match args.command {
+        SimCommand::Run(run) => run_scenario(run, config_path, json),
+        SimCommand::Up(_) => not_implemented(
+            "sim up",
+            "P7",
+            "vcan/PTY bring-up for an external ROS stack",
+        ),
+    }
+}
+
+fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
+    let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let layout = AssetLayout::discover();
+
+    let verify = layout.verify(ModelSelection::Default, false)?;
+    if !verify.is_ok() {
+        bail!(
+            "asset bundle is incomplete ({}); run `robospace assets fetch rpo`",
+            verify.summary()
+        );
+    }
+
+    let robot_config = RobotConfig::load(layout.bundle_dir().join("robot.yaml"))
+        .context("loading robot.yaml from the asset bundle")?;
+    let urdf = layout.bundle_dir().join("description/urdf/rpo.urdf");
+    let robot = RobotModel::load(&urdf, &robot_config)?;
+
+    let spec_path = match &args.policy {
+        Some(path) => path.clone(),
+        None => {
+            let name = args.spec.as_deref().unwrap_or("default");
+            layout.bundle_dir().join(format!("configs/{name}.yaml"))
+        }
+    };
+    let spec = PolicySpec::load(&spec_path)?;
+    let controller = PdController::from_spec(&spec, &robot)?;
+
+    let terrain = sim::terrain::resolve(&layout, args.terrain, args.friction, args.slope)?;
+    #[cfg(feature = "mujoco")]
+    let mjcf = terrain.path.clone();
+    let scenario = Scenario::parse(&args.scenario)?;
+    let cmd = match &args.cmd_vel {
+        Some(text) => parse_cmd_vel(text)?,
+        None => CmdVel::zero(),
+    };
+
+    let engine_config = EngineConfig {
+        rate_hz: config.sim.rate_hz,
+        realtime_factor: args.rtf,
+        fixed_base: args.fixed_base,
+        seed: args.seed.unwrap_or(0),
+        mujoco_timestep: args.mujoco_timestep,
+        substeps: args.substeps,
+    };
+
+    let mut engine = match args.backend {
+        BackendChoice::Kinematic => Engine::new(robot, controller, terrain, engine_config)?,
+        BackendChoice::Mujoco => {
+            #[cfg(feature = "mujoco")]
+            {
+                Engine::with_mujoco(robot, controller, terrain, engine_config, &mjcf)?
+            }
+            #[cfg(not(feature = "mujoco"))]
+            {
+                bail!(
+                    "this build has no MuJoCo backend; rebuild with `--features mujoco` or pass \
+                     `--backend kinematic`"
+                );
+            }
+        }
+        BackendChoice::Auto => {
+            #[cfg(feature = "mujoco")]
+            {
+                Engine::with_mujoco(robot, controller, terrain, engine_config, &mjcf)?
+            }
+            #[cfg(not(feature = "mujoco"))]
+            {
+                Engine::new(robot, controller, terrain, engine_config)?
+            }
+        }
+    };
+
+    let report = sim::scenario::run(
+        &mut engine,
+        &ScenarioSpec {
+            name: scenario,
+            duration_s: args.duration,
+            cmd,
+            terrain: args.terrain,
+        },
+    )?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_run_report(&report);
+    }
+
+    Ok(if report.fell {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn print_run_report(report: &robospace_core::sim::RunReport) {
+    println!(
+        "scenario {}  backend {}  terrain {}{}",
+        report.scenario,
+        report.backend,
+        report.terrain,
+        if report.fixed_base {
+            "  (fixed base)"
+        } else {
+            ""
+        }
+    );
+    if report.gravity_fallback {
+        println!("  warning   no free joint to remove; gravity disabled instead");
+    }
+    println!(
+        "  {} ticks  {:.2} s sim  rtf {:.2}",
+        report.ticks, report.sim_time, report.realtime_factor
+    );
+    println!(
+        "  tracking  max {:.4} rad  final {:.4} rad",
+        report.max_tracking_error, report.final_tracking_error
+    );
+    println!(
+        "  contacts  {} with the world of {} (max normal force {:.1} N)",
+        report
+            .contacts
+            .iter()
+            .filter(|contact| contact.with_world)
+            .count(),
+        report.contacts.len(),
+        report
+            .contacts
+            .iter()
+            .filter(|contact| contact.with_world)
+            .map(|contact| contact.normal_force)
+            .fold(0.0, f32::max)
+    );
+    println!(
+        "  fell      {}",
+        match report.fall_time {
+            Some(time) => format!("yes at {time:.2} s"),
+            None => "no".to_string(),
+        }
+    );
+    println!(
+        "  policy    {} (spec {}, model {})",
+        report.policy.source,
+        report.policy.spec,
+        if report.policy.model.is_empty() {
+            "<none>"
+        } else {
+            &report.policy.model
+        }
+    );
+    println!(
+        "  power     {:.1} V  {:.1} W  soc {:.1}%  rdk {:.1} C",
+        report.power.battery_voltage,
+        report.power.total_power_w,
+        report.power.battery_soc * 100.0,
+        report.power.rdk_temp_c
+    );
+    let load: Vec<String> = report
+        .can
+        .channels
+        .iter()
+        .map(|channel| format!("{:.0}%", channel.load * 100.0))
+        .collect();
+    println!("  can       [{}]", load.join(" "));
+}
+
+fn parse_cmd_vel(text: &str) -> Result<CmdVel> {
+    let values: Vec<f32> = text
+        .split(',')
+        .map(|chunk| chunk.trim().parse::<f32>())
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("`{text}` is not a `vx,vy,yaw` triple"))?;
+    match values.as_slice() {
+        [vx, vy, yaw] => Ok(CmdVel {
+            vx: *vx,
+            vy: *vy,
+            yaw: *yaw,
+        }),
+        _ => bail!("`{text}` must have exactly three values: vx,vy,yaw"),
     }
 }
 
@@ -267,6 +478,26 @@ fn init_tracing() {
 
 fn parse_terrain(value: &str) -> std::result::Result<Terrain, String> {
     value.parse::<Terrain>().map_err(|error| error.to_string())
+}
+
+/// Physics backend requested on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendChoice {
+    /// MuJoCo when the binary was built with it, otherwise kinematic.
+    Auto,
+    Kinematic,
+    Mujoco,
+}
+
+fn parse_backend(value: &str) -> std::result::Result<BackendChoice, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(BackendChoice::Auto),
+        "kinematic" => Ok(BackendChoice::Kinematic),
+        "mujoco" => Ok(BackendChoice::Mujoco),
+        other => Err(format!(
+            "unknown backend `{other}` (expected auto, kinematic or mujoco)"
+        )),
+    }
 }
 
 fn run_boards(json: bool) -> Result<ExitCode> {
@@ -310,11 +541,17 @@ fn run_assets(args: AssetsArgs, json: bool) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        AssetsCommand::Fetch(_) => not_implemented(
-            "assets fetch",
-            "P2",
-            "downloading, sha256 verification and THIRD_PARTY_NOTICES generation",
-        ),
+        AssetsCommand::Fetch(args) => {
+            let models = ModelSelection::parse(&args.models)?;
+            let report =
+                robospace_core::assets::fetch::fetch(&layout, models, args.motions, args.force)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", report.summary());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -402,35 +639,48 @@ fn run_doctor(config_path: &Option<PathBuf>, args: DoctorArgs, json: bool) -> Re
     checks.push(web_check());
 
     let layout = AssetLayout::discover();
-    let status = layout.status();
-    checks.push(if status.fallback_ready() {
-        Check {
-            name: "fallback",
+    checks.push(match layout.verify(ModelSelection::Default, false) {
+        Err(error) => Check {
+            name: "assets",
+            status: Status::Fail,
+            detail: error.to_string(),
+        },
+        Ok(report) if !report.mismatched.is_empty() => Check {
+            name: "assets",
+            status: Status::Fail,
+            detail: format!(
+                "{}: {} does not match the pinned sha256, re-run `robospace assets fetch rpo \
+                 --force`",
+                report.summary(),
+                report.mismatched.join(", ")
+            ),
+        },
+        Ok(report) if report.verified == 0 => Check {
+            name: "assets",
+            status: Status::Warn,
+            detail: format!(
+                "no bundle under {}; run `robospace assets fetch rpo` so the official walking \
+                 policy is available",
+                layout.bundle_dir().display()
+            ),
+        },
+        Ok(report) if report.is_ok() => Check {
+            name: "assets",
             status: Status::Ok,
             detail: format!(
-                "official policy ready at {}",
-                status.active.as_ref().map_or_else(
-                    || layout.root().display().to_string(),
-                    |p| p.display().to_string()
-                )
+                "{} (bundle {}, official fallback ready)",
+                report.summary(),
+                robospace_core::assets::manifest::BUNDLE_ID
             ),
-        }
-    } else if status.is_empty() {
-        Check {
-            name: "fallback",
+        },
+        Ok(report) => Check {
+            name: "assets",
             status: Status::Warn,
             detail: format!(
-                "no bundle under {}; `assets fetch` is not implemented yet (P2), so the engine \
-                 will run the standing controller",
-                layout.root().display()
+                "{}; run `robospace assets fetch rpo` to complete the bundle",
+                report.summary()
             ),
-        }
-    } else {
-        Check {
-            name: "fallback",
-            status: Status::Warn,
-            detail: format!("incomplete bundle: {}", status.summary()),
-        }
+        },
     });
 
     let failures = checks.iter().filter(|c| c.status.is_fail()).count();

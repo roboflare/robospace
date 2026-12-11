@@ -16,13 +16,19 @@
 //!     THIRD_PARTY_NOTICES.md
 //! ```
 //!
-//! This module only resolves paths and reports what is present; fetching and
-//! verification land with the physics stage.
+//! [`fetch`] downloads the pinned bundle and verifies every file against the
+//! SHA-256 in [`manifest`]; nothing else in the simulator reads a file that has
+//! not been verified.
+
+pub mod fetch;
+pub mod manifest;
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::Result;
+
+pub use manifest::{AssetGroup, ModelSelection, PinnedFile, Repo};
 
 /// Environment variable pointing at a pre-populated cache (offline installs).
 pub const ASSET_ENV: &str = "ROBOSPACE_ASSETS_DIR";
@@ -34,6 +40,36 @@ pub const ROBOT: &str = "rpo";
 pub const FALLBACK_SPEC: &str = "default.yaml";
 /// Official walking model referenced by [`FALLBACK_SPEC`].
 pub const FALLBACK_MODEL: &str = "policy.onnx";
+
+/// Result of verifying a bundle against the pinned manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VerifyReport {
+    /// Files present with the expected hash.
+    pub verified: usize,
+    /// Selected files that are absent.
+    pub missing: Vec<String>,
+    /// Files whose contents do not match the pinned hash.
+    pub mismatched: Vec<String>,
+}
+
+impl VerifyReport {
+    pub fn is_ok(&self) -> bool {
+        self.missing.is_empty() && self.mismatched.is_empty()
+    }
+
+    pub fn summary(&self) -> String {
+        if self.is_ok() {
+            format!("{} files verified", self.verified)
+        } else {
+            format!(
+                "{} verified, {} missing, {} mismatched",
+                self.verified,
+                self.missing.len(),
+                self.mismatched.len()
+            )
+        }
+    }
+}
 
 /// Resolved asset cache and the bundle currently in use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +93,11 @@ impl AssetLayout {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Directory the pinned bundle is installed into.
+    pub fn bundle_dir(&self) -> PathBuf {
+        self.root.join(manifest::BUNDLE_ID)
     }
 
     /// Bundle currently selected, if any.
@@ -112,6 +153,56 @@ impl AssetLayout {
     /// Path to a motion clip inside the active bundle.
     pub fn motion(&self, name: &str) -> Option<PathBuf> {
         self.active().map(|dir| dir.join("motions").join(name))
+    }
+
+    /// Verify the selected files against the pinned SHA-256 table.
+    ///
+    /// Only files that `assets fetch` would install are checked, so a bundle
+    /// fetched with `--models default` is still considered valid.
+    pub fn verify(&self, models: ModelSelection, motions: bool) -> Result<VerifyReport> {
+        let bundle = self.bundle_dir();
+        let mut report = VerifyReport::default();
+        for file in manifest::selection(models, motions) {
+            let path = bundle.join(file.bundle_path);
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    if sha256_hex(&bytes) == file.sha256 {
+                        report.verified += 1;
+                    } else {
+                        report.mismatched.push(file.bundle_path.to_string());
+                    }
+                }
+                Err(_) => report.missing.push(file.bundle_path.to_string()),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Write `manifest.json` and `THIRD_PARTY_NOTICES.md` into the bundle.
+    pub fn write_metadata(&self) -> Result<()> {
+        let bundle = self.bundle_dir();
+        std::fs::create_dir_all(&bundle).map_err(|e| crate::Error::io(&bundle, e))?;
+
+        let manifest_json = serde_json::json!({
+            "bundle": manifest::BUNDLE_ID,
+            "inference_commit": manifest::INFERENCE_COMMIT,
+            "description_commit": manifest::DESCRIPTION_COMMIT,
+            "files": manifest::FILES.iter().map(|file| serde_json::json!({
+                "path": file.bundle_path,
+                "repo": file.repo.slug(),
+                "repo_path": file.repo_path,
+                "sha256": file.sha256,
+                "size": file.size,
+            })).collect::<Vec<_>>(),
+        });
+        let path = bundle.join("manifest.json");
+        let text = serde_json::to_string_pretty(&manifest_json)?;
+        std::fs::write(&path, text).map_err(|e| crate::Error::io(&path, e))?;
+
+        let notices = bundle.join("THIRD_PARTY_NOTICES.md");
+        std::fs::write(&notices, third_party_notices())
+            .map_err(|e| crate::Error::io(&notices, e))?;
+        Ok(())
     }
 
     pub fn status(&self) -> AssetStatus {
@@ -245,6 +336,44 @@ fn platform_cache_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join(".cache"))
+}
+
+/// Lower-case hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Notice text written next to every downloaded bundle.
+fn third_party_notices() -> String {
+    let mut text = String::from(
+        "# Third-party notices\n\n\
+         robospace does not vendor robot descriptions, policies or motion clips.\n\
+         They are downloaded at runtime from the projects below, pinned to the\n\
+         commits listed here, and verified by SHA-256 before use.\n\n",
+    );
+    text.push_str(&format!(
+        "## Roboparty/rpo_description\n\n\
+         - Commit: `{}`\n\
+         - License: CERN-OHL-W-2.0 (see `description/LICENSE`)\n\
+         - Contents: URDF, MJCF and STL meshes\n\n",
+        manifest::DESCRIPTION_COMMIT
+    ));
+    text.push_str(&format!(
+        "## Roboparty/roboparty_inference\n\n\
+         - Commit: `{}`\n\
+         - License: GPL-3.0 (see `LICENSE`)\n\
+         - Contents: robot contract, policy configs, ONNX policies and motion clips\n\n",
+        manifest::INFERENCE_COMMIT
+    ));
+    text.push_str("Bundles are fetched, never redistributed with robospace.\n");
+    text
 }
 
 fn looks_like_bundle(dir: &Path) -> bool {

@@ -1,0 +1,667 @@
+//! MuJoCo physics backend.
+//!
+//! The pinned `rpo.xml` already carries everything the hardware chain reports:
+//! 23 hinge joints driven by `motor` actuators, a free base joint, and a
+//! sensor block on the `imu` site (`framequat`, `gyro`, `accelerometer`,
+//! `velocimeter`). The backend therefore only has to bind joint names to
+//! `qpos`/`qvel`/`ctrl` addresses, write torques, step, and read the state
+//! back out in the same layout the real robot reports.
+//!
+//! `--fixed-base` is implemented by removing `floating_base_joint` from the
+//! MJCF before compilation, which is exactly what the training environment
+//! does. The edited document is written to a temporary file next to the
+//! original so `meshdir` keeps resolving, and removed once MuJoCo has compiled
+//! the model.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use mujoco_rs::prelude::*;
+use mujoco_rs::wrappers::mj_model::MjtObjBase;
+
+use crate::protocol::{ImuSample, Pose};
+use crate::{Error, JOINT_NAMES, Result};
+
+use super::ContactPoint;
+
+/// Name of the free joint that anchors the floating base.
+pub const BASE_JOINT: &str = "floating_base_joint";
+
+/// Sensor names in the pinned MJCF.
+const SENSOR_ORIENTATION: &str = "orientation";
+const SENSOR_GYRO: &str = "angular-velocity";
+const SENSOR_ACCEL: &str = "linear-acceleration";
+
+/// Runtime options for one physics instance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MujocoOptions {
+    /// Physics timestep, seconds.
+    pub timestep: f64,
+    /// Physics steps per engine tick.
+    pub substeps: u32,
+    /// Remove the free base joint instead of simulating a floating base.
+    pub fixed_base: bool,
+    /// Coulomb friction override for the ground plane.
+    pub friction: Option<f32>,
+    /// Ground slope in degrees, positive nose-up.
+    pub slope_deg: Option<f32>,
+}
+
+impl Default for MujocoOptions {
+    fn default() -> Self {
+        Self {
+            timestep: 0.001,
+            substeps: 1,
+            fixed_base: false,
+            friction: None,
+            slope_deg: None,
+        }
+    }
+}
+
+/// Where one actuated joint lives in the MuJoCo arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JointAddress {
+    qpos: usize,
+    dof: usize,
+    actuator: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SensorAddress {
+    adr: usize,
+    dim: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SensorSet {
+    orientation: SensorAddress,
+    gyro: SensorAddress,
+    accel: SensorAddress,
+}
+
+/// A compiled MuJoCo model plus its mutable state.
+pub struct MujocoSim {
+    data: MjData<Box<MjModel>>,
+    joints: Vec<JointAddress>,
+    base: Option<JointAddress>,
+    sensors: SensorSet,
+    substeps: u32,
+    /// True when `--fixed-base` had to fall back to zero gravity.
+    gravity_fallback: bool,
+}
+
+impl std::fmt::Debug for MujocoSim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MujocoSim")
+            .field("joints", &self.joints.len())
+            .field("base", &self.base)
+            .field("substeps", &self.substeps)
+            .field("gravity_fallback", &self.gravity_fallback)
+            .finish()
+    }
+}
+
+impl MujocoSim {
+    /// Compile `mjcf` and bind the canonical joint order to it.
+    pub fn load(mjcf: &Path, options: &MujocoOptions) -> Result<Self> {
+        let source = std::fs::read_to_string(mjcf).map_err(|error| Error::io(mjcf, error))?;
+        let rewritten = rewrite(&source, options);
+        let gravity_fallback = rewritten.fallback;
+
+        let model = match rewritten.text {
+            Some(text) => compile_next_to(mjcf, &text)?,
+            None => MjModel::from_xml(mjcf)
+                .map_err(|error| Error::Physics(format!("{}: {error}", mjcf.display())))?,
+        };
+
+        Self::from_model(model, &JOINT_NAMES, options, gravity_fallback)
+    }
+
+    /// Build from an already compiled model (also used by the unit tests).
+    fn from_model(
+        mut model: MjModel,
+        joint_names: &[&str],
+        options: &MujocoOptions,
+        gravity_fallback: bool,
+    ) -> Result<Self> {
+        model.opt_mut().timestep = options.timestep;
+        let data = MjData::try_new(Box::new(model))
+            .map_err(|error| Error::Physics(format!("allocating MuJoCo data: {error}")))?;
+        let mut sim = Self {
+            data,
+            joints: Vec::new(),
+            base: None,
+            sensors: SensorSet {
+                orientation: SensorAddress { adr: 0, dim: 4 },
+                gyro: SensorAddress { adr: 0, dim: 3 },
+                accel: SensorAddress { adr: 0, dim: 3 },
+            },
+            substeps: options.substeps.max(1),
+            gravity_fallback,
+        };
+        sim.bind(joint_names)?;
+        Ok(sim)
+    }
+
+    fn bind(&mut self, joint_names: &[&str]) -> Result<()> {
+        let model = self.data.model();
+        let mut joints = Vec::with_capacity(joint_names.len());
+        for name in joint_names {
+            let id = model
+                .name_to_id(MjtObjBase::mjOBJ_JOINT, name)
+                .ok_or_else(|| Error::Physics(format!("MuJoCo model has no joint `{name}`")))?;
+            let actuator = model
+                .name_to_id(MjtObjBase::mjOBJ_ACTUATOR, name)
+                .ok_or_else(|| Error::Physics(format!("MuJoCo model has no actuator `{name}`")))?;
+            joints.push(JointAddress {
+                qpos: model.jnt_qposadr()[id] as usize,
+                dof: model.jnt_dofadr()[id] as usize,
+                actuator,
+            });
+        }
+
+        if model.nu() as usize != joints.len() {
+            return Err(Error::Physics(format!(
+                "MuJoCo model has {} actuators, expected {}",
+                model.nu(),
+                joints.len()
+            )));
+        }
+
+        self.base = model
+            .name_to_id(MjtObjBase::mjOBJ_JOINT, BASE_JOINT)
+            .map(|id| JointAddress {
+                qpos: model.jnt_qposadr()[id] as usize,
+                dof: model.jnt_dofadr()[id] as usize,
+                actuator: 0,
+            });
+        self.joints = joints;
+        self.sensors = SensorSet {
+            orientation: sensor(model, SENSOR_ORIENTATION)?,
+            gyro: sensor(model, SENSOR_GYRO)?,
+            accel: sensor(model, SENSOR_ACCEL)?,
+        };
+        Ok(())
+    }
+
+    /// True when the base could not be pinned and gravity was disabled instead.
+    pub fn gravity_fallback(&self) -> bool {
+        self.gravity_fallback
+    }
+
+    /// Restore the model's initial state and set the joint angles.
+    ///
+    /// The free base returns to its configured height, so a reset never drops
+    /// the robot through the ground.
+    pub fn reset_pose(&mut self, position: &[f32]) {
+        self.data.reset();
+        let joints = self.joints.clone();
+        for (address, value) in joints.iter().zip(position) {
+            self.data.qpos_mut()[address.qpos] = f64::from(*value);
+        }
+        self.data.forward();
+    }
+
+    /// Write one torque per joint.
+    pub fn set_torque(&mut self, torque: &[f32]) -> Result<()> {
+        let joints = self.joints.clone();
+        if torque.len() != joints.len() {
+            return Err(Error::Physics(format!(
+                "torque has {} values, expected {}",
+                torque.len(),
+                joints.len()
+            )));
+        }
+        let ctrl = self.data.ctrl_mut();
+        for (address, value) in joints.iter().zip(torque) {
+            if let Some(slot) = ctrl.get_mut(address.actuator) {
+                *slot = f64::from(*value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Advance one engine tick (`substeps` physics steps).
+    pub fn step(&mut self) {
+        for _ in 0..self.substeps {
+            self.data.step();
+        }
+    }
+
+    pub fn time(&self) -> f64 {
+        self.data.time()
+    }
+
+    pub fn positions(&self) -> Vec<f32> {
+        let qpos = self.data.qpos();
+        self.joints
+            .iter()
+            .map(|address| qpos[address.qpos] as f32)
+            .collect()
+    }
+
+    pub fn velocities(&self) -> Vec<f32> {
+        let qvel = self.data.qvel();
+        self.joints
+            .iter()
+            .map(|address| qvel[address.dof] as f32)
+            .collect()
+    }
+
+    /// Actuator force in joint space, N·m.
+    pub fn torques(&self) -> Vec<f32> {
+        let force = self.data.qfrc_actuator();
+        self.joints
+            .iter()
+            .map(|address| force[address.dof] as f32)
+            .collect()
+    }
+
+    /// World pose of the base body.
+    pub fn base_pose(&self) -> Pose {
+        let qpos = self.data.qpos();
+        let Some(base) = self.base else {
+            return Pose::default();
+        };
+        let quat = &qpos[base.qpos + 3..base.qpos + 7];
+        Pose {
+            position: [
+                qpos[base.qpos] as f32,
+                qpos[base.qpos + 1] as f32,
+                qpos[base.qpos + 2] as f32,
+            ],
+            // MuJoCo stores `w, x, y, z`; the protocol uses ROS `x, y, z, w`.
+            orientation: [
+                quat[1] as f32,
+                quat[2] as f32,
+                quat[3] as f32,
+                quat[0] as f32,
+            ],
+        }
+    }
+
+    /// `(world linear velocity, body-frame angular velocity)` of the base.
+    pub fn base_velocity(&self) -> ([f32; 3], [f32; 3]) {
+        let qvel = self.data.qvel();
+        let Some(base) = self.base else {
+            return ([0.0; 3], [0.0; 3]);
+        };
+        (
+            [
+                qvel[base.dof] as f32,
+                qvel[base.dof + 1] as f32,
+                qvel[base.dof + 2] as f32,
+            ],
+            [
+                qvel[base.dof + 3] as f32,
+                qvel[base.dof + 4] as f32,
+                qvel[base.dof + 5] as f32,
+            ],
+        )
+    }
+
+    /// The HIPNUC sample the same state would produce.
+    pub fn imu(&self) -> ImuSample {
+        let orientation = self.sensor(self.sensors.orientation);
+        let gyro = self.sensor(self.sensors.gyro);
+        let accel = self.sensor(self.sensors.accel);
+        ImuSample {
+            // MuJoCo stores `w, x, y, z`; the protocol uses ROS `x, y, z, w`.
+            orientation: [
+                orientation[1] as f32,
+                orientation[2] as f32,
+                orientation[3] as f32,
+                orientation[0] as f32,
+            ],
+            gyro: [gyro[0] as f32, gyro[1] as f32, gyro[2] as f32],
+            accel: [accel[0] as f32, accel[1] as f32, accel[2] as f32],
+            temperature_c: 25.0,
+        }
+    }
+
+    /// Every contact of the current state.
+    ///
+    /// The pinned MJCF enables self collision on the visual meshes, so a
+    /// standing robot also reports contacts between its own links; those are
+    /// flagged `with_world = false`.
+    pub fn contacts(&self) -> Vec<ContactPoint> {
+        let contacts = self.data.contact();
+        let bodies = self.data.model().geom_bodyid();
+        let mut points = Vec::with_capacity(contacts.len());
+        for (index, contact) in contacts.iter().enumerate() {
+            let geom1 = contact.geom1 as usize;
+            let geom2 = contact.geom2 as usize;
+            let force = self.data.try_contact_force(index).map(|f| f[0] as f32);
+            points.push(ContactPoint {
+                position: [
+                    contact.pos[0] as f32,
+                    contact.pos[1] as f32,
+                    contact.pos[2] as f32,
+                ],
+                normal_force: force.unwrap_or(0.0),
+                depth: contact.dist as f32,
+                geom1,
+                geom2,
+                // Body 0 is the world, so a contact touching it is a contact
+                // with the terrain.
+                with_world: bodies.get(geom1) == Some(&0) || bodies.get(geom2) == Some(&0),
+            });
+        }
+        points
+    }
+
+    fn sensor(&self, address: SensorAddress) -> &[f64] {
+        let data = self.data.sensordata();
+        let end = (address.adr + address.dim).min(data.len());
+        &data[address.adr.min(end)..end]
+    }
+}
+
+fn sensor(model: &MjModel, name: &str) -> Result<SensorAddress> {
+    let id = model
+        .name_to_id(MjtObjBase::mjOBJ_SENSOR, name)
+        .ok_or_else(|| Error::Physics(format!("MuJoCo model has no sensor `{name}`")))?;
+    Ok(SensorAddress {
+        adr: model.sensor_adr()[id] as usize,
+        dim: model.sensor_dim()[id] as usize,
+    })
+}
+
+/// Result of the pre-compilation rewrite.
+struct Rewrite {
+    /// Edited document, or `None` when the source can be compiled unchanged.
+    text: Option<String>,
+    /// True when the base joint was missing and gravity was disabled instead.
+    fallback: bool,
+}
+
+/// Apply `--fixed-base`, `--friction` and `--slope` to the MJCF text.
+fn rewrite(source: &str, options: &MujocoOptions) -> Rewrite {
+    if !options.fixed_base && options.friction.is_none() && options.slope_deg.is_none() {
+        return Rewrite {
+            text: None,
+            fallback: false,
+        };
+    }
+
+    let mut text = String::with_capacity(source.len());
+    for line in source.lines() {
+        match edit_ground(line, options) {
+            Some(edited) => {
+                text.push_str(&edited);
+                text.push('\n');
+            }
+            None => {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+    }
+
+    let mut fallback = false;
+    if options.fixed_base {
+        match remove_free_joint(&text) {
+            Some(stripped) => text = stripped,
+            // No free joint to remove: fall back to zero gravity, which keeps
+            // the base in place as long as the contacts do not push it around.
+            None => {
+                text = zero_gravity(&text);
+                fallback = true;
+            }
+        }
+    }
+
+    Rewrite {
+        text: Some(text),
+        fallback,
+    }
+}
+
+/// Delete the free base joint, leaving the base body static.
+fn remove_free_joint(text: &str) -> Option<String> {
+    let marker = format!("<joint name=\"{BASE_JOINT}\"");
+    let start = text.find(&marker)?;
+    let end = start + text[start..].find("/>")? + 2;
+
+    // Take the leading indentation with the element.
+    let mut from = start;
+    while from > 0 && matches!(text.as_bytes()[from - 1], b' ' | b'\t') {
+        from -= 1;
+    }
+    let line_start = text[..from].rfind('\n').map_or(0, |index| index + 1);
+    let mut to = end;
+    if text[line_start..from].trim().is_empty() {
+        // The element owned its line: drop the line break as well.
+        while to < text.len() && matches!(text.as_bytes()[to], b' ' | b'\t') {
+            to += 1;
+        }
+        if to < text.len() && text.as_bytes()[to] == b'\n' {
+            to += 1;
+        }
+    }
+
+    Some(format!("{}{}", &text[..from], &text[to..]))
+}
+
+/// Disable gravity in an MJCF document.
+fn zero_gravity(text: &str) -> String {
+    if let Some(start) = text.find("gravity=\"") {
+        let value = start + "gravity=\"".len();
+        if let Some(length) = text[value..].find('"') {
+            let mut out = String::with_capacity(text.len());
+            out.push_str(&text[..value]);
+            out.push_str("0 0 0");
+            out.push_str(&text[value + length..]);
+            return out;
+        }
+    }
+
+    if let Some(start) = text.find("<option") {
+        if let Some(offset) = text[start..].find('>') {
+            let mut out = String::with_capacity(text.len() + 18);
+            out.push_str(&text[..start + offset]);
+            out.push_str(" gravity=\"0 0 0\"");
+            out.push_str(&text[start + offset..]);
+            return out;
+        }
+    }
+
+    if let Some(start) = text.find("<mujoco") {
+        if let Some(offset) = text[start..].find('>') {
+            let insert = start + offset + 1;
+            let mut out = String::with_capacity(text.len() + 40);
+            out.push_str(&text[..insert]);
+            out.push_str("\n  <option gravity=\"0 0 0\"/>");
+            out.push_str(&text[insert..]);
+            return out;
+        }
+    }
+
+    text.to_string()
+}
+
+/// Add friction/slope to the ground plane line, when this is that line.
+fn edit_ground(line: &str, options: &MujocoOptions) -> Option<String> {
+    if !line.contains("name=\"ground\"") {
+        return None;
+    }
+
+    let mut edited = line.to_string();
+    if let Some(slope) = options.slope_deg {
+        // The pinned MJCF compiles with `angle="radian"`, so the attribute is
+        // written in radians even though the CLI takes degrees.
+        let radians = f64::from(slope).to_radians();
+        edited = edited.replace("quat=\"1 0 0 0\"", &format!("euler=\"{radians} 0 0\""));
+    }
+    if let Some(friction) = options.friction {
+        let friction = format!("friction=\"{friction} 0.005 0.0001\" ");
+        if let Some(index) = edited.rfind("/>") {
+            edited.insert_str(index, &friction);
+        }
+    }
+    Some(edited)
+}
+
+/// Compile an edited document from a sibling file so `meshdir` still resolves.
+fn compile_next_to(mjcf: &Path, text: &str) -> Result<MjModel> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let directory = mjcf.parent().unwrap_or_else(|| Path::new("."));
+    let name = format!(
+        ".robospace-{}-{}.xml",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let temporary: PathBuf = directory.join(name);
+    std::fs::write(&temporary, text).map_err(|error| Error::io(&temporary, error))?;
+
+    let model = MjModel::from_xml(&temporary);
+    let _ = std::fs::remove_file(&temporary);
+    model.map_err(|error| Error::Physics(format!("{}: {error}", mjcf.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PENDULUM: &str = r#"
+<mujoco model="pendulum">
+  <compiler angle="radian"/>
+  <option timestep="0.001"/>
+  <worldbody>
+    <geom name="ground" type="plane" size="1 1 0.1" quat="1 0 0 0"/>
+    <body name="arm" pos="0 0 0.15">
+      <joint name="swing" type="hinge" axis="0 1 0" range="-1.5 1.5"/>
+      <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02" mass="1"/>
+      <site name="imu" size="0.01"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="swing" joint="swing" gear="1" ctrlrange="-10 10"/>
+  </actuator>
+  <sensor>
+    <framequat name="orientation" objtype="site" objname="imu"/>
+    <gyro name="angular-velocity" site="imu"/>
+    <accelerometer name="linear-acceleration" site="imu"/>
+  </sensor>
+</mujoco>
+"#;
+
+    fn sim(options: &MujocoOptions) -> MujocoSim {
+        let model = MjModel::from_xml_string(PENDULUM).expect("test model");
+        MujocoSim::from_model(model, &["swing"], options, false).expect("bind")
+    }
+
+    #[test]
+    fn binds_the_requested_joint() {
+        let sim = sim(&MujocoOptions::default());
+        assert_eq!(sim.joints.len(), 1);
+        assert_eq!(sim.positions().len(), 1);
+        assert_eq!(sim.base, None);
+    }
+
+    #[test]
+    fn missing_joint_is_reported() {
+        let model = MjModel::from_xml_string(PENDULUM).expect("test model");
+        let error = MujocoSim::from_model(model, &["nope"], &MujocoOptions::default(), false)
+            .expect_err("unknown joint must fail");
+        assert!(error.to_string().contains("nope"), "{error}");
+    }
+
+    #[test]
+    fn torque_moves_the_joint_and_reports_state() {
+        let mut sim = sim(&MujocoOptions::default());
+        sim.reset_pose(&[0.0]);
+        sim.set_torque(&[5.0]).expect("torque");
+        for _ in 0..200 {
+            sim.step();
+        }
+        let position = sim.positions()[0];
+        assert!(position > 0.05, "joint did not move: {position}");
+        assert!(sim.velocities()[0].abs() > 1e-3);
+        assert!(sim.time() > 0.0);
+    }
+
+    #[test]
+    fn reset_restores_the_initial_pose() {
+        let mut sim = sim(&MujocoOptions::default());
+        sim.reset_pose(&[0.0]);
+        sim.set_torque(&[5.0]).expect("torque");
+        for _ in 0..100 {
+            sim.step();
+        }
+        sim.reset_pose(&[0.3]);
+        assert!((sim.positions()[0] - 0.3).abs() < 1e-6);
+        assert!(sim.velocities()[0].abs() < 1e-9);
+    }
+
+    #[test]
+    fn imu_reports_gravity_at_rest() {
+        let mut sim = sim(&MujocoOptions::default());
+        sim.reset_pose(&[0.0]);
+        sim.step();
+        let sample = sim.imu();
+        let norm = (sample.accel[0] * sample.accel[0]
+            + sample.accel[1] * sample.accel[1]
+            + sample.accel[2] * sample.accel[2])
+            .sqrt();
+        assert!((norm - 9.81).abs() < 0.5, "accel norm {norm}");
+        let quat = sample.orientation;
+        let quat_norm =
+            (quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3]).sqrt();
+        assert!(
+            (quat_norm - 1.0).abs() < 1e-5,
+            "quaternion norm {quat_norm}"
+        );
+    }
+
+    #[test]
+    fn falling_arm_produces_a_contact() {
+        let mut sim = sim(&MujocoOptions::default());
+        sim.reset_pose(&[0.0]);
+        for _ in 0..2000 {
+            sim.step();
+        }
+        // The arm swings down into the ground plane at z = 0.5 - 0.2.
+        assert!(
+            !sim.contacts().is_empty(),
+            "expected the arm to rest on the ground"
+        );
+    }
+
+    #[test]
+    fn fixed_base_removes_the_free_joint() {
+        let options = MujocoOptions {
+            fixed_base: true,
+            ..MujocoOptions::default()
+        };
+        // A document without the free joint falls back to zero gravity.
+        let edited = rewrite(PENDULUM, &options);
+        assert!(edited.fallback);
+        assert!(edited.text.expect("edited").contains("<body name=\"arm\""));
+
+        let source = format!(
+            "<mujoco><option gravity=\"0 0 -9.81\"/><worldbody><body name=\"base\"><joint name=\"{BASE_JOINT}\" type=\"free\"/></body></worldbody></mujoco>"
+        );
+        let edited = rewrite(&source, &options);
+        assert!(!edited.fallback);
+        let text = edited.text.expect("edited");
+        assert!(!text.contains(BASE_JOINT), "{text}");
+        assert!(text.contains("gravity=\"0 0 -9.81\""), "{text}");
+    }
+
+    #[test]
+    fn friction_and_slope_edit_the_ground_line() {
+        let options = MujocoOptions {
+            friction: Some(0.8),
+            slope_deg: Some(5.0),
+            ..MujocoOptions::default()
+        };
+        let edited = rewrite(PENDULUM, &options);
+        let text = edited.text.expect("edited");
+        assert!(text.contains("friction=\"0.8 0.005 0.0001\""), "{text}");
+        let radians = 5.0f64.to_radians();
+        assert!(text.contains(&format!("euler=\"{radians} 0 0\"")), "{text}");
+        assert!(!text.contains("quat=\"1 0 0 0\""), "{text}");
+    }
+}

@@ -505,7 +505,8 @@ pub struct SceneLink {
 pub struct SceneJoint {
     pub name: String,
     /// Index in [`crate::JOINT_NAMES`] and in every joint array of [`Snapshot`].
-    pub index: usize,
+    /// `None` for fixed joints, which the simulator never actuates.
+    pub index: Option<usize>,
     pub parent_link: String,
     pub child_link: String,
     pub axis: [f32; 3],

@@ -10,13 +10,17 @@ pub mod bus;
 pub mod config;
 pub mod devices;
 pub mod errors;
+pub mod policy;
 pub mod protocol;
+pub mod sim;
 
 pub use assets::{AssetLayout, AssetStatus};
 pub use boards::{BoardKind, BoardSpec, PortKind, RdkX5, TriOne};
 pub use config::{AppConfig, PolicySpec, RobotConfig};
 pub use errors::{Error, Result};
+pub use policy::PdController;
 pub use protocol::*;
+pub use sim::{Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec, TerrainSpec};
 
 /// Version of the snapshot/command wire format. Bumped whenever a field is
 /// removed or its meaning changes; the web client refuses mismatched versions.
