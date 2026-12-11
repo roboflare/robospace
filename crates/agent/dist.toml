@@ -1,0 +1,5 @@
+# `robospace-agent` ships to the robot: no GUI, no MuJoCo, no ONNX runtime.
+# Without this override it would inherit the workspace `features` list, none of
+# which this package declares, and the build would fail.
+[dist]
+features = []

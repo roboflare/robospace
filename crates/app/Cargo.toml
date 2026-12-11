@@ -8,6 +8,12 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[package.metadata.wix]
+upgrade-guid = "2CE5AF78-86DA-4638-B06B-32683994D9BC"
+path-guid = "9010D3DA-4050-49CE-AE2F-565E7AE6EE9C"
+license = false
+eula = false
+
 [[bin]]
 name = "robospace"
 path = "src/main.rs"
@@ -38,7 +44,7 @@ mujoco = ["robospace-core/mujoco"]
 # ONNX policy inference through tract.
 policy = ["robospace-core/policy"]
 # ROS 2 transport through zenoh.
-ros = ["robospace-core/ros"]
+ros = ["robospace-core/ros", "robospace-server/ros"]
 
 [lints]
 workspace = true

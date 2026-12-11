@@ -203,6 +203,7 @@ impl HostState {
                 self.engine.set_cmd(cmd);
                 self.last_cmd = cmd;
             }
+            Command::JointTargets { position } => self.engine.set_targets(position),
             Command::SetPolicy { spec, model, index } => {
                 if spec.is_some() {
                     self.request.spec = spec;

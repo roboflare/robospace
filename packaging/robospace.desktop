@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=robospace
+Comment=Hardware-in-the-loop simulator for the RoboParty RPO robot
+Exec=robospace gui
+Terminal=false
+Categories=Science;Simulation;
+StartupWMClass=robospace

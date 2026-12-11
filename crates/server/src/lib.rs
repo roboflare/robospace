@@ -23,6 +23,8 @@
 pub mod auth;
 pub mod error;
 pub mod host;
+#[cfg(feature = "ros")]
+pub mod ros;
 pub mod routes;
 pub mod terrain;
 pub mod web;
@@ -30,6 +32,8 @@ pub mod web;
 pub use auth::Auth;
 pub use error::ApiError;
 pub use host::{EngineBuilder, HostOptions, RunRequest, SUPPORTED_FAULTS, SimHost};
+#[cfg(feature = "ros")]
+pub use ros::RosBridge;
 pub use routes::{AssetIndex, ServerState, router};
 pub use terrain::{TerrainBox, TerrainKind, TerrainScene};
 pub use web::WebSource;

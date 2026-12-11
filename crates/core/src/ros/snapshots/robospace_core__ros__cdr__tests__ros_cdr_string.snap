@@ -1,0 +1,5 @@
+---
+source: crates/core/src/ros/cdr.rs
+expression: "hex(&string(\"hello\").expect(\"encode\"))"
+---
+00 01 00 00 06 00 00 00 68 65 6C 6C 6F 00

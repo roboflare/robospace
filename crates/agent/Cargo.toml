@@ -8,6 +8,12 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[package.metadata.wix]
+upgrade-guid = "62FE3AE5-EC00-42CF-963A-64483301B229"
+path-guid = "488ECFA5-D677-4459-89F7-170196AD6DC0"
+license = false
+eula = false
+
 [[bin]]
 name = "robospace-agent"
 path = "src/main.rs"

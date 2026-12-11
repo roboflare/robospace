@@ -17,7 +17,7 @@ use clap::{Args, Parser, Subcommand};
 use robospace_core::assets::{AssetLayout, ModelSelection};
 use robospace_core::bench::{self, BenchCase, BenchJob, Expectations};
 use robospace_core::boards;
-use robospace_core::config::{FallbackAction, RobotConfig, SimMode};
+use robospace_core::config::{FallbackAction, RobotConfig, RosConfig, SimMode};
 use robospace_core::metrics::OdomMode;
 use robospace_core::policy::{self, ActuatorMode, MotionClip, PolicyRequest, StandController};
 use robospace_core::protocol::{CmdVel, PolicySource};
@@ -81,6 +81,44 @@ struct GuiArgs {
     /// Everything `serve` accepts, minus the web listener.
     #[command(flatten)]
     run: SimRunArgs,
+    #[command(flatten)]
+    ros: RosArgs,
+}
+
+/// The two ROS switches, shared by the entry points that own a live engine.
+///
+/// `sim run` and `record` do not take them: a bridge needs the snapshot stream
+/// that only `gui` and `serve` keep open.
+#[derive(Args, Debug, Clone, Default)]
+struct RosArgs {
+    /// Publish ROS 2 topics through the zenoh bridge, even when robospace.yaml
+    /// disables it.
+    #[arg(long, conflicts_with = "no_ros")]
+    ros: bool,
+    /// Skip the ROS 2 bridge for this run, even when robospace.yaml enables it.
+    #[arg(long)]
+    no_ros: bool,
+}
+
+impl RosArgs {
+    /// The bridge settings for this run; the flags win over the config file.
+    ///
+    /// `None` means "do not start a bridge".
+    fn resolve(&self, config: &RosConfig) -> Option<RosConfig> {
+        let enabled = if self.no_ros {
+            false
+        } else if self.ros {
+            true
+        } else {
+            config.enabled
+        };
+        if !enabled {
+            return None;
+        }
+        let mut resolved = config.clone();
+        resolved.enabled = true;
+        Some(resolved)
+    }
 }
 
 #[derive(Args, Debug)]
@@ -88,6 +126,8 @@ struct ServeArgs {
     /// Everything `sim run` accepts; `serve` starts the same engine.
     #[command(flatten)]
     run: SimRunArgs,
+    #[command(flatten)]
+    ros: RosArgs,
     /// Listen address; anything other than loopback requires --token.
     #[arg(long, value_name = "ADDR")]
     host: Option<String>,
@@ -389,7 +429,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 #[cfg(feature = "gui")]
 fn run_gui(args: GuiArgs, config_path: &Option<PathBuf>) -> Result<ExitCode> {
     let config = AppConfig::load_or_default(config_path.as_deref())?;
-    gui::run(args.run, config)
+    let ros = args.ros.resolve(&config.ros);
+    gui::run(args.run, config, ros)
 }
 
 #[cfg(not(feature = "gui"))]
@@ -602,6 +643,7 @@ impl EngineBuilder for ServeFactory {
 /// `robospace serve`: headless engine plus the web UI.
 fn run_serve(args: ServeArgs, config_path: &Option<PathBuf>) -> Result<ExitCode> {
     let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let ros = args.ros.resolve(&config.ros);
     let host = args.host.clone().unwrap_or_else(|| config.web.host.clone());
     let port = args.port.unwrap_or(config.web.port);
     let token = args.token.clone().or_else(|| config.web.token.clone());
@@ -721,6 +763,20 @@ fn run_serve(args: ServeArgs, config_path: &Option<PathBuf>) -> Result<ExitCode>
         }
         if !asset_status.fallback_ready() {
             println!("  warning         official fallback policy is not cached; run `robospace assets fetch rpo`");
+        }
+
+        // The bridge lives as long as the server: dropping it aborts the task.
+        #[cfg(feature = "ros")]
+        let _ros = match &ros {
+            Some(ros) => {
+                println!("  ros             zenoh client {}", ros.endpoint);
+                Some(robospace_server::RosBridge::spawn(state.host.clone(), ros))
+            }
+            None => None,
+        };
+        #[cfg(not(feature = "ros"))]
+        if ros.is_some() {
+            tracing::warn!("the ROS bridge is not compiled in; rebuild with `--features ros`");
         }
 
         robospace_server::serve(listener, state).await?;

@@ -17,6 +17,7 @@ use eframe::egui_wgpu;
 use glam::{Mat4, Quat, Vec3};
 
 use robospace_core::assets::{AssetLayout, AssetStatus, manifest};
+use robospace_core::config::RosConfig;
 use robospace_core::protocol::{CmdVel, Command, PolicySource, SceneGraph, Snapshot};
 use robospace_core::{AppConfig, Terrain, sim};
 use robospace_server::{
@@ -762,8 +763,25 @@ fn open_browser(url: &str) -> bool {
     false
 }
 
+/// Start the ROS bridge for this window, when the build has one.
+#[cfg(feature = "ros")]
+fn start_ros(host: &Arc<SimHost>, ros: Option<&RosConfig>) -> Option<robospace_server::RosBridge> {
+    let ros = ros?;
+    Some(robospace_server::RosBridge::spawn(host.clone(), ros))
+}
+
+/// A build without the `ros` feature cannot bridge; say so rather than
+/// pretending the topics are up.
+#[cfg(not(feature = "ros"))]
+fn start_ros(_host: &Arc<SimHost>, ros: Option<&RosConfig>) -> Option<()> {
+    if ros.is_some() {
+        tracing::warn!("the ROS bridge is not compiled in; rebuild with `--features ros`");
+    }
+    None
+}
+
 /// Open the desktop window; returns when the user closes it.
-pub fn run(args: crate::SimRunArgs, config: AppConfig) -> Result<ExitCode> {
+pub fn run(args: crate::SimRunArgs, config: AppConfig, ros: Option<RosConfig>) -> Result<ExitCode> {
     let layout = AssetLayout::discover();
     let asset_status = layout.status();
 
@@ -820,6 +838,9 @@ pub fn run(args: crate::SimRunArgs, config: AppConfig) -> Result<ExitCode> {
         .enable_all()
         .build()
         .context("building the tokio runtime")?;
+
+    // Held until the window closes; dropping it aborts the bridge task.
+    let _ros = start_ros(&host, ros.as_ref());
 
     let status = match policy.source {
         PolicySource::OfficialFallback => match &policy.fallback_reason {

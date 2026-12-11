@@ -20,6 +20,11 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[features]
+# ROS 2 transport through zenoh; off by default so the plain server carries no
+# zenoh dependency.
+ros = ["robospace-core/ros"]
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 

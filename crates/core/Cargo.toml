@@ -24,6 +24,8 @@ tract-onnx = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
 ndarray-npy = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
+zenoh = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 # The hardware transports are platform specific: SocketCAN only exists on
 # Linux and `openpty` only on unix, so neither dependency is compiled on
@@ -44,7 +46,7 @@ mujoco = ["dep:mujoco-rs", "mujoco-rs/download-static-mujoco"]
 # ONNX policy inference through tract, plus `.npz` motion clips.
 policy = ["dep:tract-onnx", "dep:ndarray", "dep:ndarray-npy", "dep:zip"]
 # ROS 2 transport through zenoh.
-ros = []
+ros = ["dep:zenoh", "dep:tracing"]
 # Downloading the pinned asset bundle (`assets fetch`).
 fetch = ["dep:ureq"]
 

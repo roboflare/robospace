@@ -1,0 +1,70 @@
+# Packages cargo-dist does not build: .deb and .AppImage on Linux, .dmg on macOS.
+#
+# dist calls this from the release workflow's `post-announce` step, once the
+# archives are on the GitHub Release. Each job downloads the archive for its own
+# platform instead of rebuilding the binary, so the extra packages carry exactly
+# the bits that were already released and verified.
+name: Extra packages
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PLAN: ${{ inputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag
+        id: tag
+        run: echo "tag=$(jq -r .announcement_tag <<<"$PLAN")" >> "$GITHUB_OUTPUT"
+      - name: Fetch the released Linux archive
+        run: |
+          mkdir -p dl
+          gh release download "${{ steps.tag.outputs.tag }}" \
+            --pattern 'robospace-x86_64-unknown-linux-gnu.tar.xz' --dir dl
+          tar -xJf dl/robospace-x86_64-unknown-linux-gnu.tar.xz -C dl
+      - name: Fetch appimagetool
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build .deb and .AppImage
+        run: scripts/package.sh --binary dl/robospace --out target/packages
+      - name: Upload
+        run: |
+          gh release upload "${{ steps.tag.outputs.tag }}" \
+            target/packages/*.deb target/packages/*.AppImage --clobber
+
+  macos:
+    runs-on: macos-13
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PLAN: ${{ inputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag
+        id: tag
+        run: echo "tag=$(jq -r .announcement_tag <<<"$PLAN")" >> "$GITHUB_OUTPUT"
+      - name: Fetch the released macOS archive
+        run: |
+          mkdir -p dl
+          gh release download "${{ steps.tag.outputs.tag }}" \
+            --pattern 'robospace-x86_64-apple-darwin.tar.xz' --dir dl
+          tar -xJf dl/robospace-x86_64-apple-darwin.tar.xz -C dl
+      - name: Build the .dmg
+        run: scripts/package.sh --binary dl/robospace --out target/packages
+      - name: Upload
+        run: |
+          gh release upload "${{ steps.tag.outputs.tag }}" \
+            target/packages/*.dmg --clobber

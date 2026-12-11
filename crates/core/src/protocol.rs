@@ -486,6 +486,14 @@ pub enum Command {
         vy: f32,
         yaw: f32,
     },
+    /// Position targets for every joint, in canonical order.
+    ///
+    /// `/joint_commands` arrives this way. It is honoured by the PD loop, so a
+    /// scenario with no policy attached holds the commanded pose; a running
+    /// policy overwrites the targets on its next inference tick.
+    JointTargets {
+        position: [f32; JOINT_COUNT],
+    },
     /// Switch policy spec and/or model index.
     SetPolicy {
         spec: Option<String>,

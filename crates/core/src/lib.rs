@@ -17,6 +17,8 @@ pub mod policy;
 pub mod protocol;
 pub mod record;
 pub mod rng;
+#[cfg(feature = "ros")]
+pub mod ros;
 pub mod sim;
 
 pub use assets::{AssetLayout, AssetStatus};

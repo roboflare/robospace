@@ -1,0 +1,21 @@
+# Runs on every release runner before `dist build`.
+#
+# `web/dist` is gitignored and `rust-embed` embeds whatever is on disk at
+# compile time, so a release built straight from a clean checkout would ship an
+# empty SPA. Building it here keeps the released binary self-contained.
+#
+# dist renders these steps itself, so every one needs a `name`.
+- name: install pnpm
+  uses: pnpm/action-setup@v4
+  with:
+    version: 10
+- name: install node
+  uses: actions/setup-node@v4
+  with:
+    node-version: 20
+    cache: pnpm
+    cache-dependency-path: web/pnpm-lock.yaml
+- name: build the SPA
+  run: |
+    pnpm -C web install --frozen-lockfile
+    pnpm -C web build
