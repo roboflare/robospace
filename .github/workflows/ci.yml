@@ -76,6 +76,49 @@ jobs:
           xvfb-run -a cargo test -p robospace --test e2e
           cargo test -p robospace-agent --test e2e
 
+  # Coverage gate: llvm-cov over one instrumented run of the whole workspace.
+  # The measured suite is `cargo test --workspace`, so it contains the
+  # end-to-end tests as well; that is why this job repeats their virtual display,
+  # software Vulkan driver and pinned bundle. Without them those tests skip and
+  # the number silently drops. The instrumented build lives in
+  # `target/llvm-cov-target`, which rust-cache does not reuse, so expect a cold
+  # dependency build here. The threshold is a floor under the measured 88.94%
+  # lines, not a target: raise it in the same commit that raises coverage.
+  # The report is written before the gate runs, because `--fail-under-lines`
+  # next to `--lcov` exits without printing any percentage, and a failed gate
+  # should still leave the artifact behind.
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: install a virtual display and a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb mesa-vulkan-drivers libegl1
+      - name: fetch the pinned assets
+        run: cargo run -p robospace -- assets fetch rpo
+      - name: measure
+        env:
+          ROBOSPACE_E2E_REQUIRED: "1"
+        run: |
+          xvfb-run -a cargo llvm-cov --workspace \
+            --features robospace/mujoco,robospace/ros \
+            --lcov --output-path lcov.info
+      - name: upload the lcov report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: error
+      - name: gate
+        run: cargo llvm-cov report --workspace --summary-only --fail-under-lines 88
+
   # Browser-level SPA: Playwright drives Chromium against the real `serve`
   # process and the built bundle, so the shell, the WebSocket stream and the
   # command round trip are covered the way a user meets them.
