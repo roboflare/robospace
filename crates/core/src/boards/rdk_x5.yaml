@@ -1,0 +1,73 @@
+# RDK X5 main controller.
+#
+# Every value carries a `source` so the simulator's numbers can be audited.
+# Anything marked "budget" is an engineering estimate for the simulator, not a
+# vendor guarantee; `doctor` and the power panel label it as such.
+id: rdk_x5
+name: "D-Robotics RDK X5 main controller"
+kind: compute
+dimensions_mm: [87.0, 58.0, 20.0]   # budget: board outline, connector height included
+
+rails:
+  - id: vin5v
+    voltage_v: 5.0
+    max_current_a: 8.0
+    source: "tri-in-one board 48->5 V buck over USB Type-C, 8 A hard limit"
+
+  - id: vdd_core
+    voltage_v: 0.85
+    max_current_a: 30.0
+    parent: vin5v
+    converter: { efficiency: 0.88, max_current_a: 30.0 }
+    source: "budget: on-board PMIC, 0.85 V core rail"
+
+ports:
+  - id: usbc_power
+    kind: power_in
+    direction: in
+    rail: vin5v
+    max_current_a: 8.0
+    connector: "USB Type-C"
+    source: "tri-in-one board spec: 5 V Type-C output, 8 A max"
+
+  - id: eth0
+    kind: ethernet
+    direction: bidirectional
+    rail: vin5v
+    max_current_a: 0.3
+    connector: "RJ45 1GbE"
+    source: "RDK X5 product page"
+
+  - id: usb_host
+    kind: usb
+    direction: out
+    rail: vin5v
+    max_current_a: 1.0
+    count: 2
+    connector: "USB 3.0 Type-A"
+    source: "RDK X5 product page"
+
+  - id: debug_uart
+    kind: debug
+    direction: bidirectional
+    rail: vin5v
+    max_current_a: 0.1
+    connector: "3-pin UART"
+    source: "RDK X5 product page"
+
+limits:
+  # The SoC is a budget model, not a cycle-accurate simulation.
+  power_idle_w: 3.5          # budget: idle Linux + ROS 2 node graph
+  power_peak_w: 13.0         # budget: 8x A55 + 10 TOPS BPU at full load
+  throttle_temp_c: 85.0      # RDK X5 thermal policy
+  shutdown_temp_c: 95.0      # RDK X5 thermal policy
+  thermal_resistance_c_per_w: 3.5   # budget: passive heatsink in still air
+  thermal_capacity_j_per_k: 45.0    # budget: heatsink + SoC thermal mass
+
+sources:
+  - "D-Robotics RDK X5 product page: 8x Cortex-A55, 10 TOPS BPU"
+  - "roboparty_deploy/docs/rpo_deploy.md: Ubuntu 22.04, kernel 6.1.83 with RT patch"
+
+notes:
+  - "Power figures form a linear envelope between idle and peak; real curves are load dependent."
+  - "Thermal model is a single lumped RC pair, adequate for throttle warnings, not for packaging."

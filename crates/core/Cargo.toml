@@ -1,0 +1,31 @@
+[package]
+name = "robospace-core"
+description = "Hardware simulation core for RoboParty RPO: RDK X5, tri-in-one board, DM motors, policies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[features]
+default = []
+# MuJoCo physics backend. Builds/downloads the MuJoCo C library.
+mujoco = []
+# ONNX policy inference through tract.
+policy = []
+# ROS 2 transport through zenoh.
+ros = []
+
+[lints]
+workspace = true

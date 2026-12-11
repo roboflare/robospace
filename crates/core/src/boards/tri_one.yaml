@@ -1,0 +1,93 @@
+# RoboParty tri-in-one board: power distribution + USB-to-CAN.
+#
+# 48 V XT60 input, 48->5 V buck with an 8 A Type-C output, four 48 V XT30
+# outputs, a GH1.25 5 V fan header and four CAN channels on 1 Mbps.
+id: tri_one
+name: "RoboParty tri-in-one power and CAN board"
+kind: power_hub
+dimensions_mm: [100.0, 75.0, 12.0]   # from the published board outline
+
+rails:
+  - id: bat48
+    voltage_v: 48.0
+    max_current_a: 40.0
+    source: "48 V nominal battery through the XT60 input"
+
+  - id: rail5v
+    voltage_v: 5.0
+    max_current_a: 8.0
+    parent: bat48
+    converter: { efficiency: 0.92, max_current_a: 8.0 }
+    source: "48->5 V buck, Type-C output limited to 8 A"
+
+  - id: can_phy
+    voltage_v: 5.0
+    max_current_a: 0.5
+    parent: rail5v
+    source: "budget: four CAN transceivers fed from the 5 V rail"
+
+ports:
+  - id: xt60_in
+    kind: power_in
+    direction: in
+    rail: bat48
+    max_current_a: 40.0
+    connector: "XT60"
+    source: "tri-in-one board spec"
+
+  - id: xt30_out
+    kind: power_out
+    direction: out
+    rail: bat48
+    max_current_a: 10.0
+    count: 4
+    connector: "XT30"
+    source: "tri-in-one board spec: four 48 V XT30 outputs"
+
+  - id: usbc_can
+    kind: usb
+    direction: bidirectional
+    rail: rail5v
+    max_current_a: 0.5
+    connector: "USB 2.0 Type-C"
+    source: "tri-in-one board spec: USB 2.0 Type-C to four CAN channels"
+
+  - id: fan
+    kind: fan
+    direction: out
+    rail: rail5v
+    max_current_a: 0.5
+    connector: "GH1.25 5 V"
+    source: "tri-in-one board spec: GH1.25 5 V fan header"
+
+  - id: can
+    kind: can
+    direction: bidirectional
+    rail: can_phy
+    max_current_a: 0.1
+    count: 4
+    connector: "GH1.25 4-pin"
+    source: "tri-in-one board spec: four CAN channels at 1 Mbps"
+
+can:
+  channels: 4
+  bitrate: 1000000
+  protocol: "DM"
+  master_id_offset: 16
+
+limits:
+  # Dissipation of the board itself, not the 48 V pass-through.
+  power_idle_w: 0.6
+  power_peak_w: 8.0
+  throttle_temp_c: 90.0
+  shutdown_temp_c: 100.0
+  thermal_resistance_c_per_w: 2.0
+  thermal_capacity_j_per_k: 60.0
+
+sources:
+  - "roboparty.com tri-in-one board description: 48 V XT60 in, 48->5 V buck, 8 A Type-C, 4x XT30, USB2.0 Type-C to 4x CAN, GH1.25 fan, 100x75 mm"
+  - "roboparty_inference/robots/rpo/robot.yaml: 4 CAN channels, [6, 7, 5, 5] motors, master id offset 16"
+
+notes:
+  - "The 40 A battery rating is a wiring/connector limit, not a measured draw."
+  - "Converter loss is modelled as (1/eff - 1) x output power; switching details are ignored."

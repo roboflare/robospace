@@ -1,0 +1,34 @@
+[package]
+name = "robospace"
+description = "Cross-platform hardware-in-the-loop simulator for the RoboParty RPO robot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "robospace"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+robospace-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+default = []
+# MuJoCo physics backend.
+mujoco = ["robospace-core/mujoco"]
+# ONNX policy inference through tract.
+policy = ["robospace-core/policy"]
+# ROS 2 transport through zenoh.
+ros = ["robospace-core/ros"]
+
+[lints]
+workspace = true
