@@ -104,7 +104,7 @@ fn stand_scenario_tracks_the_default_pose() {
 }
 
 #[test]
-fn stand_scenario_rejects_other_scenarios_by_name() {
+fn walking_scenarios_refuse_to_run_without_a_policy() {
     let Some(layout) = bundle_or_skip() else {
         return;
     };
@@ -114,17 +114,20 @@ fn stand_scenario_rejects_other_scenarios_by_name() {
         &mut engine,
         &ScenarioSpec {
             name: Scenario::WalkStraight,
-            ..stand(1.0)
+            ..ScenarioSpec::new(Scenario::WalkStraight, 1.0)
         },
     )
-    .expect_err("walking is not implemented in P2");
+    .expect_err("a walking scenario must not silently stand still");
 
     let message = error.to_string();
     assert!(
         message.contains("walk-straight"),
         "unexpected error: {message}"
     );
-    assert!(message.contains("P4"), "unexpected error: {message}");
+    assert!(
+        message.contains("neural policy"),
+        "unexpected error: {message}"
+    );
 }
 
 #[cfg(feature = "mujoco")]

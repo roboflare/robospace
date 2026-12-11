@@ -355,6 +355,23 @@ pub struct GaitState {
     pub fall_time: Option<f64>,
 }
 
+/// `/odom` as published: planar pose plus the accumulated distance.
+///
+/// `ground_truth` copies the physics pose; `noisy` integrates the same motion
+/// through a deterministic leg-odometry error model, so `drift_m` grows the
+/// way a real estimator's does.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct OdomState {
+    /// `[x, y]`, m.
+    pub position: [f32; 2],
+    /// Yaw, rad.
+    pub yaw: f32,
+    /// Path length the estimate itself accumulated, m.
+    pub distance_m: f32,
+    /// Distance between the estimate and the ground truth, m.
+    pub drift_m: f32,
+}
+
 /// Desired base velocity. Components are clamped per policy spec (`clip_cmd`).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct CmdVel {
@@ -414,6 +431,7 @@ pub struct Snapshot {
     pub policy: PolicyState,
     pub cmd: CmdVel,
     pub gait: GaitState,
+    pub odom: OdomState,
     /// Faults currently injected.
     pub faults: Vec<FaultKind>,
 }
@@ -437,6 +455,7 @@ impl Default for Snapshot {
             policy: PolicyState::default(),
             cmd: CmdVel::zero(),
             gait: GaitState::default(),
+            odom: OdomState::default(),
             faults: Vec::new(),
         }
     }

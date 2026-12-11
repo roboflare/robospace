@@ -5,26 +5,35 @@
 //! RDK X5 agent.
 
 pub mod assets;
+pub mod bench;
 pub mod boards;
 pub mod bus;
+pub mod cmd;
 pub mod config;
 pub mod devices;
 pub mod errors;
+pub mod metrics;
 pub mod policy;
 pub mod protocol;
+pub mod record;
+pub mod rng;
 pub mod sim;
 
 pub use assets::{AssetLayout, AssetStatus};
 pub use boards::{BoardKind, BoardSpec, PortKind, RdkX5, TriOne};
+pub use cmd::{ClipRange, CmdLimiter, VelocitySource};
 pub use config::{AppConfig, PolicySpec, RobotConfig};
 pub use errors::{Error, Result};
+pub use metrics::{GaitMetrics, GaitTracker, OdomMode, Odometry};
 pub use policy::PdController;
 pub use protocol::*;
 pub use sim::{Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec, TerrainSpec};
 
 /// Version of the snapshot/command wire format. Bumped whenever a field is
 /// removed or its meaning changes; the web client refuses mismatched versions.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// `2`: `Snapshot` gained `odom`.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Number of actuated joints on RPO.
 pub const JOINT_COUNT: usize = 23;

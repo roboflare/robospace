@@ -11,12 +11,15 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use robospace_core::assets::{AssetLayout, ModelSelection};
+use robospace_core::bench::{self, BenchCase, BenchJob, Expectations};
 use robospace_core::boards;
 use robospace_core::config::{FallbackAction, RobotConfig};
+use robospace_core::metrics::OdomMode;
 use robospace_core::policy::{self, ActuatorMode, MotionClip, PolicyRequest, StandController};
-use robospace_core::protocol::CmdVel;
+use robospace_core::protocol::{CmdVel, PolicySource};
+use robospace_core::record::{RecordedConfig, Recording, RecordingHeader, RecordingWriter};
 use robospace_core::sim::{self, Engine, EngineConfig, RobotModel, Scenario, ScenarioSpec};
-use robospace_core::{AppConfig, PdController, Terrain};
+use robospace_core::{AppConfig, JOINT_COUNT, PdController, SCHEMA_VERSION, Terrain};
 
 /// Hardware-in-the-loop simulator for the RoboParty RPO robot.
 #[derive(Parser, Debug)]
@@ -42,7 +45,7 @@ enum CliCommand {
     Serve(ServeArgs),
     /// Scenario runner and simulated hardware bring-up.
     Sim(SimArgs),
-    /// Batch benchmark across velocities, terrains and seeds. Not implemented yet (P4).
+    /// Batch benchmark across velocities, terrains and seeds.
     Bench(BenchArgs),
     /// TCP relay agent for a real RDK X5. Not implemented yet (P7).
     Agent(AgentArgs),
@@ -52,9 +55,9 @@ enum CliCommand {
     Boards,
     /// Inspect the asset cache.
     Assets(AssetsArgs),
-    /// Record a run to disk. Not implemented yet (P4).
+    /// Record a run to disk.
     Record(RecordArgs),
-    /// Replay a recorded run. Not implemented yet (P4).
+    /// Replay a recorded run.
     Replay(ReplayArgs),
 }
 
@@ -108,12 +111,16 @@ struct SimRunArgs {
     /// Scenario duration, seconds.
     #[arg(long, default_value_t = 20.0)]
     duration: f32,
-    /// Terrain preset.
-    #[arg(long, value_parser = parse_terrain, default_value = "flat")]
-    terrain: Terrain,
+    /// Terrain preset; defaults to the scenario's own.
+    #[arg(long, value_parser = parse_terrain)]
+    terrain: Option<Terrain>,
     /// Initial velocity command `vx,vy,yaw`.
     #[arg(long, value_name = "VX,VY,YAW")]
     cmd_vel: Option<String>,
+    /// Ramp time for command changes, seconds; `0` keeps the deploy stack's
+    /// pure clipping.
+    #[arg(long, value_name = "S")]
+    cmd_ramp: Option<f32>,
     /// Fail instead of degrading when the requested policy is unusable.
     #[arg(long)]
     no_fallback: bool,
@@ -141,6 +148,9 @@ struct SimRunArgs {
     /// Observation noise standard deviation.
     #[arg(long, default_value_t = 0.0)]
     obs_noise: f32,
+    /// Initial joint pose jitter, rad.
+    #[arg(long, default_value_t = 0.0)]
+    init_jitter: f32,
     /// Real-time factor; 0 runs as fast as possible.
     #[arg(long, default_value_t = 1.0)]
     rtf: f32,
@@ -150,6 +160,9 @@ struct SimRunArgs {
     /// How joint targets reach the motors: pd-torque or position.
     #[arg(long, value_parser = parse_actuator_mode, default_value = "pd-torque")]
     actuator_mode: ActuatorMode,
+    /// How `/odom` is produced: ground_truth or noisy.
+    #[arg(long, value_parser = parse_odom_mode, default_value = "ground_truth")]
+    odom_mode: OdomMode,
 }
 
 #[derive(Args, Debug)]
@@ -166,17 +179,42 @@ struct SimUpArgs {
 struct BenchArgs {
     #[arg(long, value_name = "YAML")]
     policy: Option<PathBuf>,
+    /// Scenario every case runs.
+    #[arg(long, default_value = "walk-straight")]
+    scenario: String,
     /// Comma separated forward speeds.
     #[arg(long, value_name = "V1,V2")]
     velocities: Option<String>,
     /// Comma separated terrain presets.
     #[arg(long, value_name = "flat,rough")]
     terrains: Option<String>,
+    /// Number of seeds per velocity and terrain.
     #[arg(long)]
     seeds: Option<u32>,
+    /// Seconds per run.
+    #[arg(long)]
+    duration: Option<f32>,
+    /// Observation noise standard deviation applied to every case.
+    #[arg(long, default_value_t = BenchJob::DEFAULT_OBS_NOISE)]
+    obs_noise: f32,
+    /// Actuator latency per case, ms.
+    #[arg(long, default_value_t = BenchJob::DEFAULT_ACT_LATENCY_MS)]
+    act_latency_ms: f32,
+    /// Initial joint pose jitter per case, rad.
+    #[arg(long, default_value_t = BenchJob::DEFAULT_INIT_JITTER)]
+    init_jitter: f32,
+    /// Worker threads; 0 uses a conservative default.
+    #[arg(long, default_value_t = 0)]
+    jobs: usize,
+    /// Thresholds the report is gated against.
+    #[arg(long, value_name = "YAML")]
+    expectations: Option<PathBuf>,
     /// Where to write the JSON report.
     #[arg(long, value_name = "PATH", default_value = "bench.json")]
     out: PathBuf,
+    /// Also write the per-case CSV here.
+    #[arg(long, value_name = "PATH")]
+    csv: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -205,7 +243,7 @@ enum AssetsCommand {
     Dir,
     /// Report what the cache contains.
     Status,
-    /// Download and verify the pinned assets. Not implemented yet (P2).
+    /// Download and verify the pinned assets.
     Fetch(FetchArgs),
 }
 
@@ -227,12 +265,10 @@ struct FetchArgs {
 
 #[derive(Args, Debug)]
 struct RecordArgs {
-    /// Output recording path.
+    /// Output recording path, e.g. `walk.rosrec`.
     path: PathBuf,
-    #[arg(long, default_value = "walk-straight")]
-    scenario: String,
-    #[arg(long, value_name = "YAML")]
-    policy: Option<PathBuf>,
+    #[command(flatten)]
+    run: SimRunArgs,
 }
 
 #[derive(Args, Debug)]
@@ -266,9 +302,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         CliCommand::Gui => not_implemented("gui", "P6", "the egui/wgpu viewport"),
         CliCommand::Serve(_) => not_implemented("serve", "P5", "the axum server and Vue SPA"),
         CliCommand::Sim(args) => run_sim(args, &cli.config, json),
-        CliCommand::Bench(_) => not_implemented("bench", "P4", "the batch runner"),
-        CliCommand::Record(_) => not_implemented("record", "P4", "the recorder"),
-        CliCommand::Replay(_) => not_implemented("replay", "P4", "the recorder"),
+        CliCommand::Bench(args) => run_bench(args, &cli.config, json),
+        CliCommand::Record(args) => run_record(args, &cli.config, json),
+        CliCommand::Replay(args) => run_replay(args, json),
         CliCommand::Agent(_) => not_implemented("agent", "P7", "the TCP relay agent"),
     }
 }
@@ -284,8 +320,129 @@ fn run_sim(args: SimArgs, config_path: &Option<PathBuf>, json: bool) -> Result<E
     }
 }
 
+/// Everything a scenario needs, built once for `sim run` and `record`.
+struct Prepared {
+    engine: Engine,
+    spec: ScenarioSpec,
+    clip_cmd: [f32; 6],
+    cmd_ramp_s: f32,
+}
+
 fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
     let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let prepared = prepare_run(&args, &config)?;
+    let mut engine = prepared.engine;
+
+    let report = sim::scenario::run(&mut engine, &prepared.spec)?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_run_report(&report);
+    }
+
+    Ok(if report.fell {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn run_record(args: RecordArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
+    let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let prepared = prepare_run(&args.run, &config)?;
+    let mut engine = prepared.engine;
+
+    let header = RecordingHeader {
+        schema: SCHEMA_VERSION,
+        writer: env!("CARGO_PKG_VERSION").to_string(),
+        scenario: prepared.spec.name.as_str().to_string(),
+        terrain: prepared.spec.terrain,
+        backend: engine.backend().to_string(),
+        policy: engine.snapshot().policy.clone(),
+        config: RecordedConfig {
+            rate_hz: engine.config().rate_hz,
+            fixed_base: engine.config().fixed_base,
+            seed: engine.config().seed,
+            actuator_mode: engine.config().actuator_mode,
+            obs_noise: engine.config().obs_noise,
+            act_latency_ms: engine.config().act_latency_ms,
+            init_jitter: engine.config().init_jitter,
+            cmd_ramp_s: prepared.cmd_ramp_s,
+            clip_cmd: prepared.clip_cmd,
+        },
+        joint_count: JOINT_COUNT,
+        duration_s: prepared.spec.duration_s,
+    };
+
+    let mut writer = RecordingWriter::create(&args.path, &header)?;
+    let report = sim::scenario::run_each(&mut engine, &prepared.spec, |snapshot| {
+        writer.push(snapshot)
+    })?;
+    let frames = writer.finish()?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_run_report(&report);
+        println!("  recorded  {} frames to {}", frames, args.path.display());
+    }
+
+    Ok(if report.fell {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn run_replay(args: ReplayArgs, json: bool) -> Result<ExitCode> {
+    let recording = Recording::open(&args.path)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&recording.header)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    println!("{}", recording.summary());
+    println!(
+        "  policy    {} (spec {}, model {})",
+        recording.header.policy.source,
+        recording.header.policy.spec,
+        if recording.header.policy.model.is_empty() {
+            "<none>"
+        } else {
+            &recording.header.policy.model
+        }
+    );
+    if let Some(sha) = &recording.header.policy.sha256 {
+        println!("            sha256 {}", &sha[..sha.len().min(12)]);
+    }
+    println!(
+        "  writer    robospace {}  schema {}  backend {}",
+        recording.header.writer, recording.header.schema, recording.header.backend
+    );
+
+    if args.trace {
+        for snapshot in &recording.frames {
+            println!(
+                "  t {:.4}  vx {:.3}  vy {:.3}  yaw {:.3}  cmd [{:.2} {:.2} {:.2}]  steps {}  z {:.3}",
+                snapshot.sim_time,
+                snapshot.base.lin_vel[0],
+                snapshot.base.lin_vel[1],
+                snapshot.base.ang_vel[2],
+                snapshot.cmd.vx,
+                snapshot.cmd.vy,
+                snapshot.cmd.yaw,
+                snapshot.gait.steps,
+                snapshot.base.pose.position[2]
+            );
+        }
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Build the engine, policy and scenario exactly as `sim run` does.
+fn prepare_run(args: &SimRunArgs, config: &AppConfig) -> Result<Prepared> {
     let layout = AssetLayout::discover();
 
     // The description is required; the model is not, because the policy chain
@@ -322,14 +479,23 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
     let controller = PdController::from_spec(&spec, &robot)?;
     let default_angle = controller.default_angle();
 
-    let terrain = sim::terrain::resolve(&layout, args.terrain, args.friction, args.slope)?;
+    let scenario = Scenario::parse(&args.scenario)?;
+    // A scenario knows which terrain it was written for; `--terrain` overrides.
+    let terrain_choice = args.terrain.unwrap_or_else(|| scenario.default_terrain());
+    let terrain = sim::terrain::resolve(&layout, terrain_choice, args.friction, args.slope)?;
     #[cfg(feature = "mujoco")]
     let mjcf = terrain.path.clone();
-    let scenario = Scenario::parse(&args.scenario)?;
-    let cmd = match &args.cmd_vel {
-        Some(text) => parse_cmd_vel(text)?,
-        None => CmdVel::zero(),
-    };
+    let cmd = args.cmd_vel.as_deref().map(parse_cmd_vel).transpose()?;
+
+    // The spec names the clip each model index was trained with, so `--motion`
+    // is only needed to override it.
+    let declared_motion = spec
+        .params()
+        .motion_names
+        .get(args.index)
+        .cloned()
+        .filter(|name| !name.is_empty());
+    let motion = args.motion.clone().or(declared_motion);
 
     // `stand` and `stand-balance` are the built-in controllers' own scenarios;
     // they must not be silently upgraded to whatever policy happens to resolve.
@@ -346,6 +512,10 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
         mujoco_timestep: args.mujoco_timestep,
         substeps: args.substeps,
         actuator_mode: args.actuator_mode,
+        odom_mode: args.odom_mode,
+        obs_noise: args.obs_noise,
+        act_latency_ms: args.act_latency_ms,
+        init_jitter: args.init_jitter,
     };
 
     let mut engine = match args.backend {
@@ -375,6 +545,13 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
         }
     };
 
+    // Every source (`/cmd_vel`, keyboard, joystick) ends up here; the clip is
+    // the active spec's, so a command the real robot would clamp is clamped
+    // here too.
+    let clip_cmd = spec.params().clip_cmd_range()?;
+    let cmd_ramp_s = args.cmd_ramp.unwrap_or(config.cmd.ramp_s);
+    engine.set_cmd_limits(clip_cmd, cmd_ramp_s);
+
     match (scenario, runner) {
         // Pure PD hold: the P2 scenario, no policy and no balance feedback.
         (Scenario::Stand, _) => {}
@@ -386,7 +563,7 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
             engine.set_policy_state(state);
         }
         (_, Some(mut runner)) => {
-            if let Some(name) = &args.motion {
+            if let Some(name) = &motion {
                 let path = layout
                     .motion(name)
                     .filter(|path| path.is_file())
@@ -402,7 +579,7 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
             engine.set_policy_state(policy_state);
         }
         (_, None) => {
-            if args.motion.is_some() {
+            if motion.is_some() {
                 bail!(
                     "`--motion` needs a neural policy, but the run degraded to the standing \
                      controller"
@@ -413,26 +590,16 @@ fn run_scenario(args: SimRunArgs, config_path: &Option<PathBuf>, json: bool) -> 
         }
     }
 
-    let report = sim::scenario::run(
-        &mut engine,
-        &ScenarioSpec {
+    Ok(Prepared {
+        engine,
+        spec: ScenarioSpec {
             name: scenario,
             duration_s: args.duration,
             cmd,
-            terrain: args.terrain,
+            terrain: terrain_choice,
         },
-    )?;
-
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        print_run_report(&report);
-    }
-
-    Ok(if report.fell {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+        clip_cmd,
+        cmd_ramp_s,
     })
 }
 
@@ -482,6 +649,31 @@ fn print_run_report(report: &robospace_core::sim::RunReport) {
         }
     );
     println!(
+        "  gait      {} steps  {:.2} Hz  stride {:.3} m  slip {:.3} m",
+        report.gait.steps, report.gait.cadence_hz, report.gait.stride_m, report.gait.slip_m
+    );
+    println!(
+        "  velocity  distance {:.2} m  height {:.3} m  rmse vx {:.3} vy {:.3} yaw {:.3}  yaw drift {:.3} rad",
+        report.gait.distance_m,
+        report.base_height_m,
+        report.gait.rmse[0],
+        report.gait.rmse[1],
+        report.gait.rmse[2],
+        report.gait.yaw_drift_rad
+    );
+    println!(
+        "  effort    CoT {:.3}  max tilt {:.3} rad  odom ({:.2}, {:.2}) yaw {:.2} drift {:.3} m",
+        report.gait.cot,
+        report.gait.max_tilt_rad,
+        report.odom.position[0],
+        report.odom.position[1],
+        report.odom.yaw,
+        report.odom.drift_m
+    );
+    if let Some(rmse) = report.motion_rmse {
+        println!("  motion    reference RMSE {rmse:.4} rad");
+    }
+    println!(
         "  policy    {} (spec {}, model {})",
         report.policy.source,
         report.policy.spec,
@@ -517,6 +709,212 @@ fn print_run_report(report: &robospace_core::sim::RunReport) {
         .map(|channel| format!("{:.0}%", channel.load * 100.0))
         .collect();
     println!("  can       [{}]", load.join(" "));
+}
+
+fn run_bench(args: BenchArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
+    let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let layout = AssetLayout::discover();
+
+    // A benchmark without a neural policy would only measure standing still.
+    let verify = layout.verify(ModelSelection::Default, false)?;
+    if !verify.is_ok() {
+        bail!(
+            "asset bundle is incomplete ({}); run `robospace assets fetch rpo`",
+            verify.summary()
+        );
+    }
+
+    let scenario = Scenario::parse(&args.scenario)?;
+    if !scenario.is_walking() {
+        bail!(
+            "`{}` is not a walking scenario; bench needs one of: walk-straight, walk-turn, \
+             walk-omni, walk-rough, walk-stairs, walk-cmd-step, walk-can-drop",
+            scenario.as_str()
+        );
+    }
+
+    let request = PolicyRequest {
+        policy: args.policy.clone(),
+        spec: None,
+        model: config.policy.model.clone(),
+        index: 0,
+        no_fallback: false,
+        fallback_enabled: config.policy.fallback.enabled
+            && config.policy.fallback.on_error != FallbackAction::Fail,
+    };
+    let resolution = policy::resolve(&request, &layout)?;
+    if resolution.source() == PolicySource::Stand {
+        bail!(
+            "the benchmark needs a neural policy, but the run degraded to the standing \
+             controller; run `robospace assets fetch rpo`"
+        );
+    }
+    drop(resolution);
+
+    let velocities = match &args.velocities {
+        Some(text) => parse_velocities(text)?,
+        None => config.bench.velocities.clone(),
+    };
+    let terrains = match &args.terrains {
+        Some(text) => parse_terrains(text)?,
+        None => config.bench.terrains.clone(),
+    };
+    let seeds = args.seeds.unwrap_or(config.bench.seeds).max(1);
+    let duration = args.duration.unwrap_or(config.bench.duration);
+    if velocities.is_empty() || terrains.is_empty() {
+        bail!("the benchmark needs at least one velocity and one terrain");
+    }
+
+    let cases: Vec<BenchCase> = velocities
+        .iter()
+        .flat_map(|velocity| {
+            terrains.iter().flat_map(move |terrain| {
+                (0..u64::from(seeds)).map(move |seed| BenchCase {
+                    velocity: *velocity,
+                    terrain: *terrain,
+                    seed,
+                    duration_s: duration,
+                })
+            })
+        })
+        .collect();
+
+    let expectations = match &args.expectations {
+        Some(path) => Expectations::load(path)?,
+        None => {
+            let default = PathBuf::from("bench/expectations.yaml");
+            if default.is_file() {
+                Expectations::load(&default)?
+            } else {
+                Expectations::default()
+            }
+        }
+    };
+
+    let report = bench::run(&BenchJob {
+        layout,
+        request,
+        scenario,
+        cases,
+        expectations,
+        obs_noise: args.obs_noise,
+        act_latency_ms: args.act_latency_ms,
+        init_jitter: args.init_jitter,
+        jobs: args.jobs,
+    })?;
+
+    std::fs::write(&args.out, report.to_json()?)
+        .with_context(|| format!("writing {}", args.out.display()))?;
+    if let Some(path) = &args.csv {
+        std::fs::write(path, report.to_csv())
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+
+    if json {
+        println!("{}", report.to_json()?);
+    } else {
+        print_bench_report(&report, &args.out);
+    }
+
+    Ok(if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn print_bench_report(report: &bench::BenchReport, out: &std::path::Path) {
+    println!(
+        "bench {}  {} cases  policy {} (spec {}, model {})",
+        report.scenario,
+        report.cases.len(),
+        report.policy.source,
+        report.policy.spec,
+        report.policy.model
+    );
+    if let Some(sha) = &report.policy.sha256 {
+        println!("  sha256 {}", &sha[..sha.len().min(12)]);
+    }
+
+    let ran: Vec<&bench::BenchCaseResult> = report
+        .cases
+        .iter()
+        .filter(|case| case.error.is_none())
+        .collect();
+    let distance = ran.iter().map(|case| case.gait.distance_m);
+    let mean = if ran.is_empty() {
+        0.0
+    } else {
+        distance.clone().sum::<f32>() / ran.len() as f32
+    };
+    println!(
+        "  ran       {} of {}  fell {}  aborted {}",
+        ran.len(),
+        report.cases.len(),
+        ran.iter().filter(|case| case.fell).count(),
+        report.cases.len() - ran.len()
+    );
+    println!(
+        "  distance  mean {:.2} m  min {:.2} m  max {:.2} m",
+        mean,
+        distance.clone().fold(f32::INFINITY, f32::min),
+        distance.fold(0.0, f32::max)
+    );
+
+    for gate in &report.expectations {
+        println!(
+            "  gate      {:<14} {:>8.4}  limit {:>8.4}  {}",
+            gate.name,
+            gate.value,
+            gate.limit,
+            if gate.ok { "ok" } else { "FAIL" }
+        );
+    }
+
+    for case in report.failures() {
+        match &case.error {
+            Some(error) => println!(
+                "  failed    vx {:.2} {} seed {}: {error}",
+                case.velocity, case.terrain, case.seed
+            ),
+            None => println!(
+                "  failed    vx {:.2} {} seed {}: fell at {:.2} s after {:.2} m",
+                case.velocity,
+                case.terrain,
+                case.seed,
+                case.fall_time.unwrap_or(0.0),
+                case.distance_m
+            ),
+        }
+    }
+
+    println!(
+        "  report    {} ({})",
+        out.display(),
+        if report.ok() { "pass" } else { "fail" }
+    );
+}
+
+fn parse_velocities(text: &str) -> Result<Vec<f32>> {
+    text.split(',')
+        .map(|chunk| {
+            chunk
+                .trim()
+                .parse::<f32>()
+                .with_context(|| format!("`{}` is not a speed", chunk.trim()))
+        })
+        .collect()
+}
+
+fn parse_terrains(text: &str) -> Result<Vec<Terrain>> {
+    text.split(',')
+        .map(|chunk| {
+            chunk
+                .trim()
+                .parse::<Terrain>()
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        })
+        .collect()
 }
 
 fn parse_cmd_vel(text: &str) -> Result<CmdVel> {
@@ -577,6 +975,10 @@ fn parse_actuator_mode(value: &str) -> std::result::Result<ActuatorMode, String>
     value
         .parse::<ActuatorMode>()
         .map_err(|error| error.to_string())
+}
+
+fn parse_odom_mode(value: &str) -> std::result::Result<OdomMode, String> {
+    OdomMode::parse(value).map_err(|error| error.to_string())
 }
 
 fn run_boards(json: bool) -> Result<ExitCode> {

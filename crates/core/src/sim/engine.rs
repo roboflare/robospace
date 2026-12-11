@@ -8,19 +8,21 @@
 //! compiled in and a model was supplied, otherwise the first-order kinematic
 //! tracker. A report always names the backend that actually ran.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "mujoco")]
-use crate::Error;
 use crate::boards::{RdkX5, TriOne};
+use crate::cmd::{ClipRange, CmdLimiter, VelocitySource};
 use crate::devices::Battery;
+use crate::metrics::{GaitMetrics, GaitTracker, OdomMode, Odometry};
 use crate::policy::obs::gravity_body;
-use crate::policy::{ActuatorMode, PdController, PolicyRunner, StandController};
+use crate::policy::{ActuatorMode, MotionClip, PdController, PolicyRunner, StandController};
 use crate::protocol::{
-    BaseState, CanChannel, CanState, CmdVel, ImuSample, JointState, PolicySource, PolicyState,
-    Pose, PowerState, Snapshot, Terrain,
+    BaseState, CanChannel, CanState, CmdVel, FootState, ImuSample, JointState, OdomState,
+    PolicySource, PolicyState, Pose, PowerState, Snapshot, Terrain,
 };
-use crate::{CAN_CHANNELS, JOINT_COUNT, Result};
+use crate::rng::SplitMix64;
+use crate::{CAN_CHANNELS, Error, JOINT_COUNT, Result};
 
 use super::ContactPoint;
 use super::kinematics::Kinematics;
@@ -32,6 +34,22 @@ use super::terrain::TerrainSpec;
 /// Fall threshold used by the standing controller, matching the specs'
 /// `gravity_z_upper`.
 const STAND_FALL_THRESHOLD: f32 = -0.5;
+
+/// Orientation of a robot lying on its back, `x, y, z, w`.
+///
+/// A −90° pitch puts the spine horizontal with the belly up, which is where
+/// the get-up policy expects to start.
+const LYING_BACK: [f32; 4] = [0.0, -0.707_106_77, 0.0, 0.707_106_77];
+
+/// Clip range used until the caller installs the active spec's `clip_cmd`.
+const UNCLIPPED_CMD: ClipRange = [
+    f32::NEG_INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::INFINITY,
+];
 
 /// Runtime options for one engine instance.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +68,14 @@ pub struct EngineConfig {
     pub substeps: u32,
     /// Torque or position actuators.
     pub actuator_mode: ActuatorMode,
+    /// How `/odom` is produced.
+    pub odom_mode: OdomMode,
+    /// Standard deviation of the noise added to the policy's observations.
+    pub obs_noise: f32,
+    /// Delay between a policy action and the joint targets, ms.
+    pub act_latency_ms: f32,
+    /// Standard deviation of the initial joint pose jitter, rad.
+    pub init_jitter: f32,
 }
 
 impl Default for EngineConfig {
@@ -62,6 +88,10 @@ impl Default for EngineConfig {
             mujoco_timestep: 0.001,
             substeps: 1,
             actuator_mode: ActuatorMode::PdTorque,
+            odom_mode: OdomMode::GroundTruth,
+            obs_noise: 0.0,
+            act_latency_ms: 0.0,
+            init_jitter: 0.0,
         }
     }
 }
@@ -94,8 +124,16 @@ pub struct RunReport {
     pub max_tracking_error: f32,
     pub final_tracking_error: f32,
     pub distance_m: f32,
+    /// Base height above the world origin at the end of the run, m.
+    pub base_height_m: f32,
     /// Contacts of the final tick, as reported by the physics backend.
     pub contacts: Vec<ContactPoint>,
+    /// Gait quality: steps, cadence, stride, slip, tracking, drift, CoT, tilt.
+    pub gait: GaitMetrics,
+    /// RMSE against the motion clip's reference pose, when one was running.
+    pub motion_rmse: Option<f32>,
+    /// `/odom` at the end of the run.
+    pub odom: OdomState,
     pub policy: PolicyState,
     pub power: PowerState,
     pub can: CanState,
@@ -178,12 +216,25 @@ impl Backend {
         }
     }
 
-    fn reset(&mut self, position: [f32; JOINT_COUNT]) {
+    /// Left and right foot state; the kinematic backend has no feet.
+    fn feet(&self) -> [FootState; 2] {
+        match self {
+            Self::Kinematic(_) => [FootState::default(); 2],
+            #[cfg(feature = "mujoco")]
+            Self::Mujoco(sim) => sim.feet(),
+        }
+    }
+
+    /// Reset the joints and put the base in `orientation`, then settle on the
+    /// ground. Backends without a floating base ignore the base pose.
+    fn reset_at(&mut self, position: [f32; JOINT_COUNT], base: Option<Pose>) {
         match self {
             Self::Kinematic(kinematics) => **kinematics = Kinematics::with_position(position),
             #[cfg(feature = "mujoco")]
-            Self::Mujoco(sim) => sim.reset_pose(&position),
+            Self::Mujoco(sim) => sim.reset_pose_at(&position, base),
         }
+        #[cfg(not(feature = "mujoco"))]
+        let _ = base;
     }
 
     /// Advance one tick with the given torque and joint targets.
@@ -233,6 +284,59 @@ fn to_array(values: &[f32]) -> [f32; JOINT_COUNT] {
     out
 }
 
+/// Perturb the observation the policy sees, not the physics.
+///
+/// A real deploy stack feeds the policy motor feedback and an IMU estimate,
+/// both of which are noisy; `--obs-noise` reproduces that without touching the
+/// simulated state, so the metrics stay comparable to a noise-free run.
+fn apply_obs_noise(
+    noise: f32,
+    rng: &mut SplitMix64,
+    joints: &mut JointState,
+    quat: &mut [f32; 4],
+    gyro: &mut [f32; 3],
+) {
+    if noise <= 0.0 {
+        return;
+    }
+    for value in joints.position.iter_mut() {
+        *value += noise * rng.normal();
+    }
+    for value in joints.velocity.iter_mut() {
+        *value += noise * 10.0 * rng.normal();
+    }
+    for value in gyro.iter_mut() {
+        *value += noise * 10.0 * rng.normal();
+    }
+
+    // A small rotation, as `w = 1, v = σ/2 · N(0,1)` then normalised.
+    let delta = [
+        0.5 * noise * rng.normal(),
+        0.5 * noise * rng.normal(),
+        0.5 * noise * rng.normal(),
+        1.0,
+    ];
+    *quat = quat_mul(*quat, delta);
+}
+
+/// `a * b` for `x, y, z, w` quaternions, normalised.
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    let out = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ];
+    let norm = out.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        out.map(|value| value / norm)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
 /// The simulation engine.
 pub struct Engine {
     robot: RobotModel,
@@ -261,6 +365,22 @@ pub struct Engine {
     control_elapsed: f32,
     /// Time since the last inference tick.
     inference_elapsed: f32,
+    /// Clips and optionally ramps the velocity command.
+    cmd: CmdLimiter,
+    /// Timed command schedule, when the scenario drives the command itself.
+    velocity_source: Option<VelocitySource>,
+    /// Gait quality accumulator.
+    gait: GaitTracker,
+    /// `/odom` integrator.
+    odom: Odometry,
+    /// Seeded disturbances: observation noise and initial pose jitter.
+    rng: SplitMix64,
+    /// Targets waiting out the actuator latency, oldest first.
+    latency: VecDeque<[f32; JOINT_COUNT]>,
+    latency_ticks: usize,
+    /// Squared error against the motion clip's reference, and its sample count.
+    motion_sq_error: f64,
+    motion_samples: u64,
 }
 
 impl Engine {
@@ -351,6 +471,14 @@ impl Engine {
         snapshot.joints.target = targets;
         snapshot.cmd = CmdVel::zero();
 
+        let gait = GaitTracker::new(robot.total_mass());
+        let odom = Odometry::new(config.odom_mode, config.seed);
+        let latency_ticks =
+            (f64::from(config.act_latency_ms) * 1e-3 * f64::from(config.control_hz()))
+                .round()
+                .max(0.0) as usize;
+        let rng = SplitMix64::new(config.seed);
+
         Ok(Self {
             robot,
             controller,
@@ -373,6 +501,15 @@ impl Engine {
             fall_threshold: STAND_FALL_THRESHOLD,
             control_elapsed: 0.0,
             inference_elapsed: 0.0,
+            cmd: CmdLimiter::new(UNCLIPPED_CMD, 0.0),
+            velocity_source: None,
+            gait,
+            odom,
+            rng,
+            latency: VecDeque::new(),
+            latency_ticks,
+            motion_sq_error: 0.0,
+            motion_samples: 0,
         })
     }
 
@@ -468,7 +605,24 @@ impl Engine {
     /// ramps to the default pose; a scenario that starts away from its target
     /// therefore exercises the same transient.
     pub fn reset_pose(&mut self, position: [f32; JOINT_COUNT]) {
-        self.backend.reset(position);
+        self.reset_pose_with(position, None);
+    }
+
+    fn reset_pose_with(&mut self, position: [f32; JOINT_COUNT], base: Option<Pose>) {
+        // A seeded run starts from a slightly different pose every seed; that
+        // is what makes `bench --seeds` explore more than one initial state.
+        self.rng.reseed(self.config.seed);
+        let position = if self.config.init_jitter > 0.0 {
+            let mut jittered = position;
+            for value in jittered.iter_mut() {
+                *value += self.config.init_jitter * self.rng.normal();
+            }
+            self.controller.clamp(jittered)
+        } else {
+            position
+        };
+
+        self.backend.reset_at(position, base);
         self.max_tracking_error = 0.0;
         self.snapshot.joints.position = position;
         self.snapshot.joints.velocity = [0.0; JOINT_COUNT];
@@ -479,11 +633,108 @@ impl Engine {
         }
         self.control_elapsed = 0.0;
         self.inference_elapsed = 0.0;
+        self.motion_sq_error = 0.0;
+        self.motion_samples = 0;
+        self.latency.clear();
+        self.latency
+            .extend(std::iter::repeat_n(position, self.latency_ticks));
+
+        // Metrics start from wherever the robot was put down.
+        let (pose, _, _) = self.backend.base();
+        self.gait.reset();
+        self.odom.reset(&pose);
+        self.snapshot.gait = Default::default();
+        self.snapshot.odom = self.odom.state();
+    }
+
+    /// Start from `base` in the world, e.g. the first frame of a get-up clip.
+    pub fn reset_pose_at(&mut self, position: [f32; JOINT_COUNT], base: Pose) {
+        self.reset_pose_with(position, Some(base));
+    }
+
+    /// Start lying on the back, for clips that do not record their base pose.
+    pub fn reset_pose_lying(&mut self, position: [f32; JOINT_COUNT]) {
+        self.reset_pose_with(
+            position,
+            Some(Pose {
+                position: [0.0; 3],
+                orientation: LYING_BACK,
+            }),
+        );
     }
 
     /// Set the desired base velocity (used from the walking stage on).
+    ///
+    /// The value is published through [`Engine::cmd`]: clipped against the
+    /// active spec's `clip_cmd` and, when `--cmd-ramp` is non-zero, ramped over
+    /// that many seconds. With the default zero ramp the clipped value is
+    /// published immediately, exactly like the deploy stack.
     pub fn set_cmd(&mut self, cmd: CmdVel) {
-        self.snapshot.cmd = cmd;
+        self.cmd.set_target(cmd);
+        if self.cmd.ramp_s() <= 0.0 {
+            self.snapshot.cmd = self.cmd.step(0.0);
+        }
+    }
+
+    /// Install the active policy spec's `clip_cmd` and the optional ramp.
+    pub fn set_cmd_limits(&mut self, clip: ClipRange, ramp_s: f32) {
+        self.cmd.set_clip(clip);
+        self.cmd.set_ramp_s(ramp_s);
+        self.snapshot.cmd = self.cmd.step(0.0);
+    }
+
+    /// The command published on the last tick.
+    pub fn cmd(&self) -> CmdVel {
+        self.cmd.current()
+    }
+
+    /// True when the running policy is following a motion clip.
+    pub fn has_motion(&self) -> bool {
+        self.policy
+            .as_ref()
+            .is_some_and(|policy| policy.has_motion())
+    }
+
+    /// Reference joint positions of the motion clip, when one is running.
+    pub fn motion_reference(&self) -> Option<[f32; JOINT_COUNT]> {
+        self.policy
+            .as_ref()
+            .and_then(|policy| policy.motion_reference())
+    }
+
+    /// Give the running policy a motion clip to follow.
+    pub fn attach_motion(&mut self, clip: MotionClip) -> Result<()> {
+        let Some(policy) = self.policy.as_mut() else {
+            return Err(Error::Policy(
+                "a motion clip needs a neural policy; none is running".into(),
+            ));
+        };
+        policy.set_motion(clip);
+        Ok(())
+    }
+
+    /// World pose the motion clip starts from, when it records one.
+    pub fn motion_start_base(&self) -> Option<Pose> {
+        self.policy
+            .as_ref()
+            .and_then(|policy| policy.motion_start_base())
+    }
+
+    /// RMSE between the joints and the motion reference over the whole run.
+    pub fn motion_rmse(&self) -> Option<f32> {
+        if self.motion_samples == 0 {
+            return None;
+        }
+        let mean = self.motion_sq_error / self.motion_samples as f64 / JOINT_COUNT as f64;
+        Some(mean.sqrt() as f32)
+    }
+
+    /// Drive the command from a schedule instead of `set_cmd`.
+    ///
+    /// The schedule is evaluated against simulated time on every tick, so a
+    /// scripted scenario replays identically at any real-time factor.
+    pub fn set_velocity_source(&mut self, source: VelocitySource) {
+        self.velocity_source = Some(source);
     }
 
     /// Advance one tick.
@@ -492,6 +743,13 @@ impl Engine {
             return Ok(());
         }
 
+        // The command stream is clipped/ramped at the tick rate, before the
+        // control loop reads it, so the policy always sees one value per tick.
+        if let Some(source) = &self.velocity_source {
+            let cmd = source.at(self.sim_time as f32);
+            self.cmd.set_target(cmd);
+        }
+        self.snapshot.cmd = self.cmd.step(dt);
         self.advance_controllers(dt)?;
 
         let position = self.backend.position();
@@ -513,12 +771,24 @@ impl Engine {
 
     /// Run for `duration_s` seconds of simulated time, or until a fall.
     pub fn run(&mut self, duration_s: f32) -> Result<RunReport> {
+        self.run_each(duration_s, |_| Ok(()))
+    }
+
+    /// [`Engine::run`], handing every published snapshot to `on_tick`.
+    ///
+    /// The recorder uses this to write the same snapshots the GUI and the web
+    /// client see, so a recording is a run, not a re-simulation of one.
+    pub fn run_each<F>(&mut self, duration_s: f32, mut on_tick: F) -> Result<RunReport>
+    where
+        F: FnMut(&Snapshot) -> Result<()>,
+    {
         let dt = 1.0 / self.config.rate_hz as f32;
         let ticks = (duration_s * self.config.rate_hz as f32).round().max(1.0) as u64;
         let realtime = self.config.realtime_factor > 0.0;
 
         for _ in 0..ticks {
             self.step(dt)?;
+            on_tick(&self.snapshot)?;
             if !self.snapshot.running {
                 break;
             }
@@ -556,26 +826,42 @@ impl Engine {
     fn control_tick(&mut self, dt: f32) -> Result<()> {
         let mut fell = false;
 
-        if let Some(policy) = self.policy.as_mut() {
+        if self.policy.is_some() {
             self.inference_elapsed += dt;
-            if self.inference_elapsed + 1e-9 >= policy.period() {
-                self.inference_elapsed -= policy.period();
-                let imu = self.backend.imu();
-                let joints = JointState {
-                    position: self.backend.position(),
-                    velocity: self.backend.velocity(),
-                    torque: self.backend.torque(),
-                    target: self.targets,
-                };
-                let cmd = [
-                    self.snapshot.cmd.vx,
-                    self.snapshot.cmd.vy,
-                    self.snapshot.cmd.yaw,
-                ];
-                fell = policy.infer(&joints, imu.orientation, imu.gyro, cmd, false)?;
+            let period = self.policy.as_ref().map_or(1.0, |policy| policy.period());
+            let infer = self.inference_elapsed + 1e-9 >= period;
+            if infer {
+                self.inference_elapsed -= period;
             }
-            policy.ramp(dt);
-            self.targets = self.controller.clamp(policy.targets());
+
+            let targets = {
+                let Some(policy) = self.policy.as_mut() else {
+                    return Ok(());
+                };
+                if infer {
+                    let imu = self.backend.imu();
+                    let mut joints = JointState {
+                        position: self.backend.position(),
+                        velocity: self.backend.velocity(),
+                        torque: self.backend.torque(),
+                        target: self.targets,
+                    };
+                    let mut quat = imu.orientation;
+                    let mut gyro = imu.gyro;
+                    apply_obs_noise(
+                        self.config.obs_noise,
+                        &mut self.rng,
+                        &mut joints,
+                        &mut quat,
+                        &mut gyro,
+                    );
+                    let cmd = self.snapshot.cmd;
+                    fell = policy.infer(&joints, quat, gyro, [cmd.vx, cmd.vy, cmd.yaw], false)?;
+                }
+                policy.ramp(dt);
+                policy.targets()
+            };
+            self.targets = self.controller.clamp(targets);
         } else if let Some(balance) = &self.balance {
             let imu = self.backend.imu();
             let (_, lin_vel, _) = self.backend.base();
@@ -584,10 +870,26 @@ impl Engine {
                     .clamp(balance.targets(imu.orientation, imu.gyro, lin_vel));
         }
 
+        self.apply_actuator_latency();
+
         if fell {
             self.record_fall();
         }
         Ok(())
+    }
+
+    /// Delay the joint targets by the configured actuator latency.
+    ///
+    /// The queue is pre-filled at reset, so the run starts with the pipe full
+    /// instead of replaying the initial pose as a spurious first command.
+    fn apply_actuator_latency(&mut self) {
+        if self.latency_ticks == 0 {
+            return;
+        }
+        let produced = self.targets;
+        let delayed = self.latency.pop_front().unwrap_or(produced);
+        self.latency.push_back(produced);
+        self.targets = delayed;
     }
 
     /// End the run when the body has tipped past the fall threshold.
@@ -630,7 +932,11 @@ impl Engine {
             max_tracking_error: self.max_tracking_error,
             final_tracking_error: self.backend.tracking_error(&self.targets),
             distance_m: self.snapshot.gait.distance_m,
+            base_height_m: self.snapshot.base.pose.position[2],
             contacts: self.backend.contacts(),
+            gait: self.gait.metrics(self.snapshot.gait.fall_time),
+            motion_rmse: self.motion_rmse(),
+            odom: self.snapshot.odom,
             policy: self.snapshot.policy.clone(),
             power: self.snapshot.power,
             can: self.snapshot.can,
@@ -645,6 +951,7 @@ impl Engine {
     ) {
         let (pose, lin_vel, ang_vel) = self.backend.base();
         let imu = self.backend.imu();
+        let feet = self.backend.feet();
 
         self.snapshot.seq += 1;
         self.snapshot.sim_time = self.sim_time;
@@ -669,8 +976,53 @@ impl Engine {
             .as_ref()
             .map_or(0.0, |policy| 1.0 / policy.period());
 
+        self.update_metrics(dt, &pose, &lin_vel, &ang_vel, &feet, torque, velocity);
         self.update_power(dt, torque, velocity);
         self.update_can();
+    }
+
+    /// Feed the gait tracker and the odometry, then publish both.
+    #[allow(clippy::too_many_arguments)]
+    fn update_metrics(
+        &mut self,
+        dt: f32,
+        pose: &Pose,
+        lin_vel: &[f32; 3],
+        ang_vel: &[f32; 3],
+        feet: &[FootState; 2],
+        torque: &[f32; JOINT_COUNT],
+        velocity: &[f32; JOINT_COUNT],
+    ) {
+        let cmd = self.snapshot.cmd;
+        let time = self.sim_time as f32;
+        self.gait.update(
+            time, dt, pose, lin_vel, ang_vel, cmd, feet, torque, velocity,
+        );
+
+        let yaw = crate::metrics::yaw_of(pose.orientation);
+        let (vx, vy) = crate::metrics::body_velocity(lin_vel, yaw);
+        let tracking_error = [vx - cmd.vx, vy - cmd.vy, ang_vel[2] - cmd.yaw];
+
+        self.odom.update(pose);
+        self.snapshot.gait = self
+            .gait
+            .state(feet, tracking_error, self.snapshot.gait.fall_time);
+        self.snapshot.odom = self.odom.state();
+
+        if let Some(reference) = self
+            .policy
+            .as_ref()
+            .and_then(|policy| policy.motion_reference())
+        {
+            let position = self.snapshot.joints.position;
+            let mut sum = 0.0f64;
+            for (actual, expected) in position.iter().zip(reference) {
+                let error = f64::from(actual - expected);
+                sum += error * error;
+            }
+            self.motion_sq_error += sum;
+            self.motion_samples += 1;
+        }
     }
 
     fn update_power(

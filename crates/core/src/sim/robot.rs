@@ -284,6 +284,11 @@ impl RobotModel {
             .find(|joint| joint.index == Some(index))
             .and_then(|joint| joint.limits)
     }
+
+    /// Sum of the link masses, kg; used by the cost of transport.
+    pub fn total_mass(&self) -> f32 {
+        self.links.iter().map(|link| link.mass).sum()
+    }
 }
 
 fn binding_for(index: usize, config: &RobotConfig) -> Result<MotorBinding> {

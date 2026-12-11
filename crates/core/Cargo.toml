@@ -10,7 +10,9 @@ rust-version.workspace = true
 
 [dependencies]
 quick-xml.workspace = true
+postcard.workspace = true
 rand.workspace = true
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
@@ -21,6 +23,7 @@ mujoco-rs = { workspace = true, optional = true }
 tract-onnx = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
 ndarray-npy = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
 
 [dev-dependencies]
 insta.workspace = true
@@ -30,7 +33,7 @@ default = ["policy"]
 # MuJoCo physics backend. Downloads a prebuilt static MuJoCo 3.17 library.
 mujoco = ["dep:mujoco-rs", "mujoco-rs/download-static-mujoco"]
 # ONNX policy inference through tract, plus `.npz` motion clips.
-policy = ["dep:tract-onnx", "dep:ndarray", "dep:ndarray-npy"]
+policy = ["dep:tract-onnx", "dep:ndarray", "dep:ndarray-npy", "dep:zip"]
 # ROS 2 transport through zenoh.
 ros = []
 # Downloading the pinned asset bundle (`assets fetch`).

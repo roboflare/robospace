@@ -11,7 +11,7 @@
 //!    a smoothstep when a policy starts or is switched.
 
 use crate::config::PolicySpec;
-use crate::protocol::JointState;
+use crate::protocol::{JointState, Pose};
 use crate::{Error, JOINT_COUNT, Result};
 
 use super::motion::MotionClip;
@@ -57,6 +57,8 @@ pub struct PolicyRunner {
     transition_elapsed: f32,
     motion: Option<MotionClip>,
     motion_frame: usize,
+    /// Clip time consumed so far, seconds.
+    motion_clock: f32,
 }
 
 impl std::fmt::Debug for PolicyRunner {
@@ -126,6 +128,7 @@ impl PolicyRunner {
             transition_elapsed: 0.0,
             motion: None,
             motion_frame: 0,
+            motion_clock: 0.0,
         })
     }
 
@@ -133,6 +136,53 @@ impl PolicyRunner {
     pub fn set_motion(&mut self, clip: MotionClip) {
         self.motion = Some(clip);
         self.motion_frame = 0;
+        self.motion_clock = 0.0;
+    }
+
+    /// True when a motion clip is driving the policy.
+    pub fn has_motion(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    /// World pose the clip starts from, when it records one.
+    pub fn motion_start_base(&self) -> Option<Pose> {
+        self.motion.as_ref().and_then(|clip| clip.start_base())
+    }
+
+    /// Move the clip clock on by one inference period.
+    ///
+    /// The clip has its own frame rate, so a 30 fps clip advances 0.6 frames
+    /// per 50 Hz inference; stepping one frame per inference would play it
+    /// 1.7× too fast and the policy would chase a reference it can never meet.
+    /// A clip without an `fps` entry falls back to one frame per inference.
+    fn advance_motion(&mut self) {
+        let Some(clip) = self.motion.as_ref() else {
+            return;
+        };
+        let last = clip.len().saturating_sub(1);
+        let step = if clip.fps() > 0 {
+            self.period * clip.fps() as f32
+        } else {
+            1.0
+        };
+        self.motion_clock += step;
+        self.motion_frame = (self.motion_clock as usize).min(last);
+    }
+
+    /// Reference joint positions of the motion frame the policy is following.
+    ///
+    /// The first [`JOINT_COUNT`] values of a clip frame are positions, the
+    /// second half velocities. Clip frames are stored in the model's own joint
+    /// order, so they are mapped through `usd2urdf` to reach the canonical URDF
+    /// order the engine and the metrics use. `None` when no clip is attached.
+    pub fn motion_reference(&self) -> Option<[f32; JOINT_COUNT]> {
+        let clip = self.motion.as_ref()?;
+        let frame = clip.frame(self.motion_frame);
+        let mut reference = [0.0; JOINT_COUNT];
+        for (slot, value) in frame.iter().take(JOINT_COUNT).enumerate() {
+            reference[self.usd2urdf[slot]] = *value;
+        }
+        Some(reference)
     }
 
     pub fn backend_name(&self) -> &'static str {
@@ -172,6 +222,7 @@ impl PolicyRunner {
         self.last_act = self.default_angle;
         self.transition_elapsed = 0.0;
         self.motion_frame = 0;
+        self.motion_clock = 0.0;
     }
 
     /// Run one inference tick and update [`Self::targets`]'s source `act`.
@@ -185,6 +236,7 @@ impl PolicyRunner {
         cmd: [f32; 3],
         interrupt: bool,
     ) -> Result<bool> {
+        self.advance_motion();
         let motion = self
             .motion
             .as_ref()
@@ -213,10 +265,6 @@ impl PolicyRunner {
             self.act[joint] = value * self.action_scale[joint] + self.default_angle[joint];
         }
 
-        if let Some(clip) = &self.motion {
-            let last = clip.len() - 1;
-            self.motion_frame = (self.motion_frame + 1).min(last);
-        }
         Ok(fell)
     }
 
@@ -255,6 +303,7 @@ impl PolicyRunner {
         self.transition_elapsed = 0.0;
         self.motion = previous.motion;
         self.motion_frame = previous.motion_frame;
+        self.motion_clock = previous.motion_clock;
         self.assembler.inherit_history(&previous.assembler);
         Ok(())
     }

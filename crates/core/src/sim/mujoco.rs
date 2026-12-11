@@ -20,13 +20,16 @@ use mujoco_rs::prelude::*;
 use mujoco_rs::wrappers::mj_model::MjtObjBase;
 
 use crate::policy::ActuatorMode;
-use crate::protocol::{ImuSample, Pose};
+use crate::protocol::{FootState, ImuSample, Pose};
 use crate::{Error, JOINT_COUNT, JOINT_NAMES, Result};
 
 use super::ContactPoint;
 
 /// Name of the free joint that anchors the floating base.
 pub const BASE_JOINT: &str = "floating_base_joint";
+
+/// Foot bodies, left then right; their geoms are the soles.
+pub const FOOT_BODIES: [&str; 2] = ["left_ankle_roll_link", "right_ankle_roll_link"];
 
 /// Sensor names in the pinned MJCF.
 const SENSOR_ORIENTATION: &str = "orientation";
@@ -112,6 +115,10 @@ pub struct MujocoSim {
     joints: Vec<JointAddress>,
     base: Option<JointAddress>,
     sensors: SensorSet,
+    /// Body id of each foot, left then right.
+    foot_bodies: [Option<usize>; 2],
+    /// First geom of each foot, used for its world position.
+    foot_geoms: [Option<usize>; 2],
     substeps: u32,
     /// True when `--fixed-base` had to fall back to zero gravity.
     gravity_fallback: bool,
@@ -163,6 +170,8 @@ impl MujocoSim {
                 gyro: SensorAddress { adr: 0, dim: 3 },
                 accel: SensorAddress { adr: 0, dim: 3 },
             },
+            foot_bodies: [None; 2],
+            foot_geoms: [None; 2],
             substeps: options.substeps.max(1),
             gravity_fallback,
         };
@@ -208,6 +217,16 @@ impl MujocoSim {
             gyro: sensor(model, SENSOR_GYRO)?,
             accel: sensor(model, SENSOR_ACCEL)?,
         };
+
+        // Feet are optional: a test model without them simply reports no gait.
+        let body_ids = model.geom_bodyid();
+        for (slot, name) in FOOT_BODIES.iter().enumerate() {
+            let Some(body) = model.name_to_id(MjtObjBase::mjOBJ_BODY, name) else {
+                continue;
+            };
+            self.foot_bodies[slot] = Some(body);
+            self.foot_geoms[slot] = (0..body_ids.len()).find(|geom| body_ids[*geom] == body as i32);
+        }
         Ok(())
     }
 
@@ -218,9 +237,10 @@ impl MujocoSim {
 
     /// Restore the model's initial state and set the joint angles.
     ///
-    /// The free base returns to its configured height, and is then lowered so
-    /// the lowest robot geom rests on the ground. Without that, a bent-knee
-    /// pose would start in the air and free-fall before the controller can act.
+    /// The free base returns to its configured height, and is then moved so the
+    /// lowest robot geom rests on the terrain under the robot. Without that, a
+    /// bent-knee pose would start in the air and free-fall before the
+    /// controller can act.
     pub fn reset_pose(&mut self, position: &[f32]) {
         self.data.reset();
         let joints = self.joints.clone();
@@ -231,11 +251,45 @@ impl MujocoSim {
         self.drop_to_ground();
     }
 
-    /// Lower the free base until the lowest robot geom touches `z = 0`.
+    /// Reset the joints and, when `base` is given, the free base too.
+    ///
+    /// A get-up clip starts lying down, and its first frame records exactly
+    /// where the base was; that pose is what this reproduces. Either way the
+    /// robot is then settled onto the terrain under it.
+    pub fn reset_pose_at(&mut self, position: &[f32], base: Option<Pose>) {
+        self.data.reset();
+        let joints = self.joints.clone();
+        for (address, value) in joints.iter().zip(position) {
+            self.data.qpos_mut()[address.qpos] = f64::from(*value);
+        }
+
+        if let (Some(address), Some(pose)) = (self.base, base) {
+            // The protocol uses ROS `x, y, z, w`; MuJoCo stores `w, x, y, z`.
+            let qpos = self.data.qpos_mut();
+            qpos[address.qpos] = f64::from(pose.position[0]);
+            qpos[address.qpos + 1] = f64::from(pose.position[1]);
+            qpos[address.qpos + 2] = f64::from(pose.position[2]);
+            qpos[address.qpos + 3] = f64::from(pose.orientation[3]);
+            qpos[address.qpos + 4] = f64::from(pose.orientation[0]);
+            qpos[address.qpos + 5] = f64::from(pose.orientation[1]);
+            qpos[address.qpos + 6] = f64::from(pose.orientation[2]);
+        }
+
+        self.data.forward();
+        self.drop_to_ground();
+    }
+
+    /// Put the lowest robot geom on the ground.
     ///
     /// Mesh geoms are measured vertex by vertex: their bounding sphere extends
     /// well below the sole, and dropping by the sphere would leave the robot in
     /// the air and let it land with an impact that tips it over.
+    ///
+    /// The ground is *not* assumed to be `z = 0`: the rough and stairs terrains
+    /// are a height field and a staircase, so the height under the robot is
+    /// probed with a ray cast. Assuming a plane there buries the robot two
+    /// metres inside the terrain, and the contact solver tears the legs apart
+    /// on the first step.
     fn drop_to_ground(&mut self) {
         let Some(base) = self.base else {
             return;
@@ -243,9 +297,39 @@ impl MujocoSim {
         let Some(lowest) = self.lowest_point() else {
             return;
         };
+        let ground = self.ground_height(base);
         let qpos = self.data.qpos_mut();
-        qpos[base.qpos + 2] -= lowest;
+        qpos[base.qpos + 2] += ground - lowest;
         self.data.forward();
+    }
+
+    /// Height of the terrain directly under the base.
+    ///
+    /// The robot is lifted far out of the way first, so the downward ray can
+    /// only hit the terrain no matter how the legs are arranged.
+    fn ground_height(&mut self, base: JointAddress) -> f64 {
+        const LIFT: f64 = 200.0;
+        const TOP: f64 = 100.0;
+
+        let (x, y) = {
+            let qpos = self.data.qpos();
+            (qpos[base.qpos], qpos[base.qpos + 1])
+        };
+        self.data.qpos_mut()[base.qpos + 2] += LIFT;
+        self.data.forward();
+
+        let (hit, distance) =
+            self.data
+                .ray(&[x, y, TOP], &[0.0, 0.0, -1.0], None, true, None, None);
+
+        self.data.qpos_mut()[base.qpos + 2] -= LIFT;
+        self.data.forward();
+
+        if hit.is_some() && distance > 0.0 {
+            TOP - distance
+        } else {
+            0.0
+        }
     }
 
     /// Lowest world-space point of the robot, ignoring the world body.
@@ -441,6 +525,48 @@ impl MujocoSim {
             });
         }
         points
+    }
+
+    /// Left and right foot state: world position, ground contact and force.
+    ///
+    /// The position is the sole geom's frame, which is rigidly attached to the
+    /// foot, so it does not jump when the contact point moves under the sole;
+    /// that keeps stride and slip measurements continuous.
+    pub fn feet(&self) -> [FootState; 2] {
+        let mut feet = [FootState::default(); 2];
+        let positions = self.data.geom_xpos();
+        for (slot, geom) in self.foot_geoms.iter().enumerate() {
+            if let Some(geom) = geom {
+                let position = positions[*geom];
+                feet[slot].position = [position[0] as f32, position[1] as f32, position[2] as f32];
+            }
+        }
+
+        if self.foot_bodies.iter().all(Option::is_none) {
+            return feet;
+        }
+        let bodies = self.data.model().geom_bodyid();
+        for (index, contact) in self.data.contact().iter().enumerate() {
+            let geom1 = contact.geom1 as usize;
+            let geom2 = contact.geom2 as usize;
+            let body1 = bodies.get(geom1).copied();
+            let body2 = bodies.get(geom2).copied();
+            for (slot, foot) in self.foot_bodies.iter().enumerate() {
+                let Some(foot) = foot else { continue };
+                let foot_id = Some(*foot as i32);
+                let on_ground = (body1 == foot_id && body2 == Some(0))
+                    || (body2 == foot_id && body1 == Some(0));
+                if !on_ground {
+                    continue;
+                }
+                feet[slot].contact = true;
+                feet[slot].force += self
+                    .data
+                    .try_contact_force(index)
+                    .map_or(0.0, |force| force[0] as f32);
+            }
+        }
+        feet
     }
 
     fn sensor(&self, address: SensorAddress) -> &[f64] {

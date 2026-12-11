@@ -14,6 +14,7 @@ use ndarray_npy::NpzReader;
 #[cfg(feature = "policy")]
 use std::fs::File;
 
+use crate::protocol::Pose;
 use crate::{Error, JOINT_COUNT, Result};
 
 /// Values in one observation frame: positions then velocities.
@@ -24,6 +25,8 @@ pub const FRAME_LEN: usize = 2 * JOINT_COUNT;
 pub struct MotionClip {
     fps: i32,
     frames: Vec<[f32; FRAME_LEN]>,
+    /// World pose of the base at frame 0, when the clip records it.
+    start_base: Option<Pose>,
 }
 
 impl MotionClip {
@@ -32,7 +35,20 @@ impl MotionClip {
         if frames.is_empty() {
             return Err(Error::Policy("motion clip has no frames".into()));
         }
-        Ok(Self { fps, frames })
+        Ok(Self {
+            fps,
+            frames,
+            start_base: None,
+        })
+    }
+
+    /// World pose of the base at the first frame.
+    ///
+    /// Get-up clips are recorded from a lying start, and the base pose is what
+    /// makes that start reproducible; a clip without `body_pos_w`/
+    /// `body_quat_w` cannot say where it begins.
+    pub fn start_base(&self) -> Option<Pose> {
+        self.start_base
     }
 
     /// Read a `.npz` clip.
@@ -77,7 +93,13 @@ impl MotionClip {
             })
             .collect();
 
-        Self::from_frames(fps, frames)
+        let start_base = read_start_base(&mut npz);
+
+        Ok(Self {
+            fps,
+            frames,
+            start_base,
+        })
     }
 
     /// Frames per second as recorded in the clip; `0` when it was not readable.
@@ -104,9 +126,59 @@ impl MotionClip {
 fn read_matrix(npz: &mut NpzReader<File>, path: &Path, name: &str) -> Result<Array2<f32>> {
     npz.by_name(name).map_err(|error| {
         Error::Policy(format!(
-            "{}: no readable `{name}` array ({error}); expected a frames×{JOINT_COUNT} float array",
-            path.display()
+            "{}: no readable `{name}` array ({error}); expected a frames×{JOINT_COUNT} float \
+             array (the archive holds: {})",
+            path.display(),
+            entry_names(path)
         ))
+    })
+}
+
+/// Entry names in the archive, for the error message when an array is missing.
+///
+/// Reading the directory also proves the archive itself is usable, which is
+/// the usual failure: an upstream clip compressed with a codec this build does
+/// not carry.
+#[cfg(feature = "policy")]
+fn entry_names(path: &Path) -> String {
+    let Ok(file) = File::open(path) else {
+        return "unreadable file".to_string();
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return "not a zip archive".to_string();
+    };
+    let names: Vec<String> = (0..archive.len())
+        .filter_map(|index| {
+            archive
+                .by_index(index)
+                .ok()
+                .map(|entry| entry.name().to_string())
+        })
+        .collect();
+    if names.is_empty() {
+        "nothing".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Base pose at the first frame, from Isaac Lab's `body_*_w` arrays.
+///
+/// Those arrays are `frames × bodies × values` and hold `w, x, y, z`
+/// quaternions; the protocol uses ROS `x, y, z, w`. Missing arrays are not an
+/// error — only get-up and motion-tracking scenarios need them.
+#[cfg(feature = "policy")]
+fn read_start_base(npz: &mut NpzReader<File>) -> Option<Pose> {
+    use ndarray::Ix3;
+
+    let positions = npz.by_name::<OwnedRepr<f32>, Ix3>("body_pos_w").ok()?;
+    let quaternions = npz.by_name::<OwnedRepr<f32>, Ix3>("body_quat_w").ok()?;
+    let position = positions.index_axis(ndarray::Axis(0), 0);
+    let quaternion = quaternions.index_axis(ndarray::Axis(0), 0);
+    let (p, q) = (position.row(0), quaternion.row(0));
+    Some(Pose {
+        position: [p[0], p[1], p[2]],
+        orientation: [q[1], q[2], q[3], q[0]],
     })
 }
 
