@@ -4638,6 +4638,7 @@ dependencies = [
  "bytemuck",
  "clap",
  "eframe",
+ "futures-util",
  "glam",
  "png",
  "robospace-core",
@@ -4646,8 +4647,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "ureq 2.12.1",
 ]
 
 [[package]]

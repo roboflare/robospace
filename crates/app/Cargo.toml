@@ -34,7 +34,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# The end-to-end tests talk to a spawned `serve` over its real HTTP and
+# WebSocket surface; `ureq` is already in the graph for `assets fetch`.
+futures-util.workspace = true
 tempfile = "3"
+tokio-tungstenite = "0.29"
+ureq.workspace = true
 
 [features]
 # The desktop app is what `cargo run -p robospace` starts, so it is on by

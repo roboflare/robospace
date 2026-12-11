@@ -52,6 +52,25 @@ jobs:
       - name: test
         run: cargo test --workspace --features robospace/mujoco
 
+  # End-to-end: spawn the real binaries and drive them over HTTP, WebSocket, a
+  # PTY and the TCP relay. The suites skip themselves when the pinned bundle is
+  # absent, so this job fetches it and sets ROBOSPACE_E2E_REQUIRED to turn a
+  # skip into a failure.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: fetch the pinned assets
+        run: cargo run -p robospace -- assets fetch rpo
+      - name: end-to-end
+        env:
+          ROBOSPACE_E2E_REQUIRED: "1"
+        run: |
+          cargo test -p robospace --test e2e
+          cargo test -p robospace-agent --test e2e
+
   web:
     runs-on: ubuntu-latest
     steps:
