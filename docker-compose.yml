@@ -1,0 +1,67 @@
+# robospace web service: `robospace serve` plus the SPA, in one container.
+#
+#   export ROBOSPACE_TOKEN=$(openssl rand -hex 16)
+#   docker compose up -d --build
+#   echo "http://127.0.0.1:8770/?token=$ROBOSPACE_TOKEN"
+#
+# The token is mandatory: the container listens on 0.0.0.0 so the published port
+# can reach it, and the API drives the robot, so `serve` refuses to start
+# without one.
+#
+# Optional environment variables:
+#   ROBOSPACE_PORT         host port to publish (default 8770)
+#   ROBOSPACE_BIND         host address to publish on (default 127.0.0.1)
+#   ROBOSPACE_FETCH_ASSETS 0 to skip the first-run asset download (default 1)
+#   ROBOSPACE_ROS          1 to start the ROS bridge on the default router
+#   ROBOSPACE_ROS_ENDPOINT zenoh router, e.g. tcp/host.docker.internal:7447
+#   CARGO_FEATURES         cargo features to build (default mujoco,policy,ros)
+
+services:
+  robospace:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_FEATURES: ${CARGO_FEATURES:-mujoco,policy,ros}
+    image: robospace:${ROBOSPACE_TAG:-local}
+    restart: unless-stopped
+    ports:
+      # Loopback by default: the SPA is a control surface, not a public site.
+      - "${ROBOSPACE_BIND:-127.0.0.1}:${ROBOSPACE_PORT:-8770}:8770"
+    environment:
+      ROBOSPACE_HOST: 0.0.0.0
+      ROBOSPACE_PORT: "8770"
+      ROBOSPACE_TOKEN: ${ROBOSPACE_TOKEN:-}
+      ROBOSPACE_ASSETS_DIR: /data/assets
+      ROBOSPACE_FETCH_ASSETS: ${ROBOSPACE_FETCH_ASSETS:-1}
+      ROBOSPACE_ROS: ${ROBOSPACE_ROS:-0}
+      ROBOSPACE_ROS_ENDPOINT: ${ROBOSPACE_ROS_ENDPOINT:-}
+    volumes:
+      # Asset cache (~/.cache/robospace/assets by default) and an optional
+      # robospace.yaml. A bind mount works too, but then the directory has to
+      # be writable by uid 10001.
+      - robospace-data:/data
+    # Lets the container reach a zenoh router running on the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 15s
+    # Extra flags for `robospace serve`, appended to --host/--port/--token.
+    # command: ["--scenario", "walk-omni", "--publish-hz", "30"]
+
+  # ROS 2 bridge, only with `--profile ros`. It needs host networking to see
+  # DDS peers on the host, so the simulator reaches it through the docker
+  # gateway: ROBOSPACE_ROS_ENDPOINT=tcp/host.docker.internal:7447
+  #
+  #   ROBOSPACE_TOKEN=... ROBOSPACE_ROS_ENDPOINT=tcp/host.docker.internal:7447 \
+  #     docker compose --profile ros up -d
+  zenoh:
+    image: eclipse/zenoh-bridge-ros2dds:1.10.2
+    profiles: ["ros"]
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      # Without it the bridge assumes iron and mis-parses humble discovery.
+      ROS_DISTRO: humble
+
+volumes:
+  robospace-data:
