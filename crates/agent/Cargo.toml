@@ -8,5 +8,19 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "robospace-agent"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+# The relay protocol lives in core, so both ends share one message layout.
+# `policy` is off: the agent has no use for ONNX inference.
+robospace-core = { workspace = true, default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix.workspace = true
+socketcan.workspace = true
+
 [lints]
 workspace = true

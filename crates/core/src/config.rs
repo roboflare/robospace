@@ -529,6 +529,82 @@ impl Default for MotorConfig {
     }
 }
 
+/// Interface override written by `sim up --config-out`.
+///
+/// When the simulator stands in for the hardware only the two wiring sections
+/// change, so this mirrors `robot.yaml: imu` and `robot.yaml: motors` and
+/// nothing else; the deploy stack merges it over its own configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterfaceOverride {
+    pub imu: ImuInterfaceOverride,
+    pub motors: MotorInterfaceOverride,
+}
+
+/// `robot.yaml: imu` with only the fields a simulated port changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImuInterfaceOverride {
+    pub imu_interface_type: String,
+    /// Device the HIPNUC frames appear on, e.g. `/dev/pts/7`.
+    pub imu_interface: String,
+    /// Baud the driver configures; irrelevant on a PTY, kept so the driver's
+    /// termios call matches the real hardware.
+    pub baudrate: u32,
+}
+
+/// `robot.yaml: motors` with only the interface list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotorInterfaceOverride {
+    pub motor_interface_type: Vec<String>,
+    pub motor_interface: Vec<String>,
+}
+
+impl InterfaceOverride {
+    /// Build an override for `motor_interface` and `imu_interface`.
+    pub fn new(motor_interface: Vec<String>, imu_interface: impl Into<String>) -> Result<Self> {
+        if motor_interface.len() != CAN_CHANNELS {
+            return Err(Error::Config(format!(
+                "motor_interface must list {CAN_CHANNELS} channels, got {}",
+                motor_interface.len()
+            )));
+        }
+        if motor_interface.iter().any(|name| name.trim().is_empty()) {
+            return Err(Error::Config(
+                "motor_interface names must not be empty".into(),
+            ));
+        }
+        let imu_interface = imu_interface.into();
+        if imu_interface.trim().is_empty() {
+            return Err(Error::Config("imu_interface must not be empty".into()));
+        }
+        Ok(Self {
+            imu: ImuInterfaceOverride {
+                imu_interface_type: default_serial(),
+                imu_interface,
+                baudrate: default_baudrate(),
+            },
+            motors: MotorInterfaceOverride {
+                motor_interface_type: vec!["can".to_string(); CAN_CHANNELS],
+                motor_interface,
+            },
+        })
+    }
+
+    /// The document as YAML, in the same shape as `robot.yaml`.
+    pub fn to_yaml(&self) -> Result<String> {
+        serde_yaml_ng::to_string(self)
+            .map_err(|error| Error::Config(format!("writing the override config: {error}")))
+    }
+
+    /// Write the override to `path`, replacing whatever is there.
+    pub fn write(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        std::fs::write(path, self.to_yaml()?).map_err(|error| Error::io(path, error))
+    }
+}
+
 /// Body wiring, mirroring `robot.yaml: robot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1491,6 +1567,34 @@ robot:
         config
             .validate()
             .expect("token makes a public listener valid");
+    }
+
+    #[test]
+    fn an_override_maps_every_channel_to_the_simulated_interface() {
+        let override_config = InterfaceOverride::new(
+            ["can0", "can1", "can2", "can3"]
+                .map(str::to_string)
+                .to_vec(),
+            "/dev/pts/7",
+        )
+        .expect("a four channel override");
+        let yaml = override_config.to_yaml().expect("yaml");
+        assert!(yaml.contains("imu:"), "{yaml}");
+        assert!(yaml.contains("motors:"), "{yaml}");
+        assert!(yaml.contains("/dev/pts/7"), "{yaml}");
+
+        let parsed: InterfaceOverride = serde_yaml_ng::from_str(&yaml).expect("round trip");
+        assert_eq!(parsed, override_config);
+        assert_eq!(parsed.motors.motor_interface.len(), CAN_CHANNELS);
+        assert_eq!(parsed.imu.baudrate, 921_600);
+    }
+
+    #[test]
+    fn an_override_needs_one_name_per_channel() {
+        let short = InterfaceOverride::new(vec!["can0".to_string()], "/dev/pts/1");
+        assert!(short.unwrap_err().to_string().contains("4 channels"));
+        let empty = InterfaceOverride::new(vec![String::new(); CAN_CHANNELS], "/dev/pts/1");
+        assert!(empty.unwrap_err().to_string().contains("must not be empty"));
     }
 
     #[test]

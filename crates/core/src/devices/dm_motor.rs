@@ -293,6 +293,80 @@ pub fn decode_feedback(bytes: &[u8; 8], limits: DmLimits, zero_offset: f32) -> D
     }
 }
 
+/// Unpack a MIT command. `position` comes back in motor coordinates, i.e.
+/// without the zero offset: the sender already applied it.
+pub fn decode_mit(bytes: &[u8; 8], limits: DmLimits) -> MitCommand {
+    let position_raw = (u16::from(bytes[0]) << 8) | u16::from(bytes[1]);
+    let velocity_raw = (u16::from(bytes[2]) << 4) | ((u16::from(bytes[3]) & 0xF0) >> 4);
+    let kp_raw = ((u16::from(bytes[3]) & 0x0F) << 8) | u16::from(bytes[4]);
+    let kd_raw = (u16::from(bytes[5]) << 4) | ((u16::from(bytes[6]) & 0xF0) >> 4);
+    let torque_raw = ((u16::from(bytes[6]) & 0x0F) << 8) | u16::from(bytes[7]);
+
+    MitCommand {
+        position: range_map(
+            f32::from(position_raw),
+            0.0,
+            POSITION_BITS_MAX,
+            -limits.position,
+            limits.position,
+        ),
+        velocity: range_map(
+            f32::from(velocity_raw),
+            0.0,
+            SMALL_BITS_MAX,
+            -limits.velocity,
+            limits.velocity,
+        ),
+        kp: range_map(f32::from(kp_raw), 0.0, SMALL_BITS_MAX, 0.0, limits.kp),
+        kd: range_map(f32::from(kd_raw), 0.0, SMALL_BITS_MAX, 0.0, limits.kd),
+        torque: range_map(
+            f32::from(torque_raw),
+            0.0,
+            SMALL_BITS_MAX,
+            -limits.torque,
+            limits.torque,
+        ),
+    }
+}
+
+/// Pack a feedback frame. Values are in motor coordinates (no zero offset), the
+/// inverse of [`decode_feedback`] with `zero_offset = 0`.
+pub fn encode_feedback(feedback: &DmFeedback, limits: DmLimits) -> [u8; 8] {
+    let position = range_map(
+        feedback.position.clamp(-limits.position, limits.position),
+        -limits.position,
+        limits.position,
+        0.0,
+        POSITION_BITS_MAX,
+    ) as u16;
+    let velocity = range_map(
+        feedback.velocity.clamp(-limits.velocity, limits.velocity),
+        -limits.velocity,
+        limits.velocity,
+        0.0,
+        SMALL_BITS_MAX,
+    ) as u16;
+    let torque = range_map(
+        feedback.torque.clamp(-limits.torque, limits.torque),
+        -limits.torque,
+        limits.torque,
+        0.0,
+        SMALL_BITS_MAX,
+    ) as u16;
+    let error = feedback.error.unwrap_or(DmError::Enabled).code();
+
+    [
+        error << 4,
+        (position >> 8) as u8,
+        position as u8,
+        (velocity >> 4) as u8,
+        (((velocity & 0x0F) << 4) | (torque >> 8)) as u8,
+        torque as u8,
+        feedback.mos_temp_c.clamp(0.0, 255.0) as u8,
+        feedback.rotor_temp_c.clamp(0.0, 255.0) as u8,
+    ]
+}
+
 /// Lumped joint-space motor model.
 ///
 /// `I * q̈ = τ + τ_ext − d * q̇ − τ_fric`, with `τ` produced by the on-board
@@ -385,6 +459,14 @@ impl DmMotor {
         self.temperature_c
     }
 
+    /// Report the measured state, for a model that is not integrating its own
+    /// dynamics (the bridge feeds it from the physics backend every tick).
+    pub fn set_state(&mut self, position: f32, velocity: f32, torque: f32) {
+        self.position = position;
+        self.velocity = velocity;
+        self.torque = torque;
+    }
+
     /// Override the reported temperature (fault injection and tests).
     pub fn set_temperature_c(&mut self, temperature_c: f32) {
         self.temperature_c = temperature_c;
@@ -397,6 +479,27 @@ impl DmMotor {
             ..*command
         };
         encode_mit(&shifted, self.limits)
+    }
+
+    /// Unpack a command frame into joint coordinates (zero offset added back).
+    pub fn decode_command(&self, bytes: &[u8; 8]) -> MitCommand {
+        let command = decode_mit(bytes, self.limits);
+        MitCommand {
+            position: command.position + self.zero_offset,
+            ..command
+        }
+    }
+
+    /// Pack the motor's current state as the feedback frame the driver reads.
+    pub fn encode_feedback(&self) -> [u8; 8] {
+        let feedback = self.feedback();
+        encode_feedback(
+            &DmFeedback {
+                position: feedback.position - self.zero_offset,
+                ..feedback
+            },
+            self.limits,
+        )
     }
 
     /// Decode a feedback frame into joint coordinates.
@@ -625,6 +728,67 @@ mod tests {
     fn feedback_id_uses_the_master_offset() {
         let motor = DmMotor::new(23, DmModel::Dm10010l48v, 0.0);
         assert_eq!(motor.feedback_id(16), 39);
+    }
+
+    #[test]
+    fn mit_commands_round_trip_through_the_wire() {
+        let limits = DmModel::Dm10010l48v.limits();
+        let command = MitCommand {
+            position: 0.8,
+            velocity: -1.5,
+            kp: 120.0,
+            kd: 2.5,
+            torque: -3.0,
+        };
+        let decoded = decode_mit(&encode_mit(&command, limits), limits);
+        assert!((decoded.position - command.position).abs() < 1e-3);
+        assert!((decoded.velocity - command.velocity).abs() < 0.02);
+        assert!((decoded.kp - command.kp).abs() < 0.3);
+        assert!((decoded.kd - command.kd).abs() < 0.01);
+        assert!((decoded.torque - command.torque).abs() < 0.1);
+    }
+
+    #[test]
+    fn feedback_round_trips_through_the_wire() {
+        let limits = DmModel::Dm4340p48v.limits();
+        let feedback = DmFeedback {
+            error: Some(DmError::Enabled),
+            position: -0.42,
+            velocity: 2.5,
+            torque: -6.0,
+            mos_temp_c: 41.0,
+            rotor_temp_c: 47.0,
+        };
+        let decoded = decode_feedback(&encode_feedback(&feedback, limits), limits, 0.0);
+        assert_eq!(decoded.error, Some(DmError::Enabled));
+        assert!((decoded.position - feedback.position).abs() < 1e-3);
+        assert!((decoded.velocity - feedback.velocity).abs() < 0.02);
+        assert!((decoded.torque - feedback.torque).abs() < 0.02);
+        assert_eq!(decoded.mos_temp_c, 41.0);
+        assert_eq!(decoded.rotor_temp_c, 47.0);
+    }
+
+    #[test]
+    fn a_motor_packs_its_own_state_with_the_offset_applied() {
+        let motor = DmMotor::new(13, DmModel::Dm4340p48v, 2.093);
+        // The joint frame sits at the offset, so the wire carries motor zero.
+        let wire = decode_feedback(&motor.encode_feedback(), motor.limits(), 0.0);
+        assert!(wire.position.abs() < 1e-3, "{wire:?}");
+        // The driver adds the offset back and recovers the joint position.
+        let joint = decode_feedback(&motor.encode_feedback(), motor.limits(), 2.093);
+        assert!((joint.position - 2.093).abs() < 1e-3, "{joint:?}");
+    }
+
+    #[test]
+    fn decode_command_adds_the_zero_offset_back() {
+        let motor = DmMotor::new(1, DmModel::Dm4340p48v, 1.5);
+        let command = MitCommand {
+            position: 1.7,
+            kp: 100.0,
+            ..MitCommand::default()
+        };
+        let decoded = motor.decode_command(&motor.encode_command(&command));
+        assert!((decoded.position - command.position).abs() < 1e-3);
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub mod sim;
 pub use assets::{AssetLayout, AssetStatus};
 pub use boards::{BoardKind, BoardSpec, PortKind, RdkX5, TriOne};
 pub use cmd::{ClipRange, CmdLimiter, VelocitySource};
-pub use config::{AppConfig, PolicySpec, RobotConfig};
+pub use config::{AppConfig, InterfaceOverride, PolicySpec, RobotConfig};
 pub use errors::{Error, Result};
 pub use metrics::{GaitMetrics, GaitTracker, OdomMode, Odometry};
 pub use policy::PdController;

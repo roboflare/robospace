@@ -1,0 +1,121 @@
+//! `robospace-agent`: bridge a real RDK X5 CAN/IMU stack to the simulator.
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use robospace_agent::loopback;
+
+#[cfg(target_os = "linux")]
+use robospace_agent::{RELAY_VERSION, RelayMessage, relay};
+#[cfg(target_os = "linux")]
+use robospace_core::bus::tcp;
+#[cfg(target_os = "linux")]
+use std::net::TcpStream;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+
+#[derive(Parser, Debug)]
+#[command(name = "robospace-agent", version, about = None, long_about = None)]
+struct Cli {
+    /// Simulator relay address.
+    #[arg(long, default_value = "127.0.0.1:8771")]
+    host: String,
+
+    /// CAN interfaces, in channel order.
+    #[arg(long, value_delimiter = ',', default_value = "can0,can1,can2,can3")]
+    can: Vec<String>,
+
+    /// IMU serial port; pass `none` to run without one.
+    #[arg(long, default_value = "/dev/ttyUSB0")]
+    imu: String,
+
+    /// IMU baud rate.
+    #[arg(long, default_value_t = 921_600)]
+    baud: u32,
+
+    /// Run the in-process round trip and exit; needs no hardware.
+    #[arg(long)]
+    loopback: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    if cli.loopback {
+        loopback().map_err(|error| format!("loopback failed: {error}"))?;
+        println!("loopback ok: a CAN frame crossed the relay both ways");
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let imu = if cli.imu.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            Some(PathBuf::from(&cli.imu))
+        };
+        let imu_label = imu
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "off".to_string());
+        let mut transport =
+            robospace_agent::linux::HardwareTransport::open(&cli.can, imu.as_deref(), cli.baud)?;
+        let mut stream = connect(&cli.host)?;
+        tcp::write_message(
+            &mut stream,
+            &RelayMessage::Hello {
+                version: RELAY_VERSION,
+                can: cli.can.clone(),
+                imu: imu.map(|path| path.display().to_string()),
+            },
+        )
+        .map_err(|error| format!("sending the hello: {error}"))?;
+        println!(
+            "relay connected to {} ({} CAN interfaces, imu {imu_label})",
+            cli.host,
+            cli.can.len(),
+        );
+        relay(stream, &mut transport).map_err(|error| format!("relay stopped: {error}"))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Naming the requested setup keeps the CLI identical on every host and
+        // says what the Linux build would have done with it.
+        Err(format!(
+            "the hardware transport needs Linux (the RDK X5): --host {} --can {} --imu {} --baud \
+             {}; use --loopback here",
+            cli.host,
+            cli.can.join(","),
+            cli.imu,
+            cli.baud
+        ))
+    }
+}
+
+/// Connect with a short retry, because `sim up` may not be listening yet.
+#[cfg(target_os = "linux")]
+fn connect(host: &str) -> Result<TcpStream, String> {
+    let mut last = String::new();
+    for _ in 0..30 {
+        match TcpStream::connect(host) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => {
+                last = error.to_string();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    Err(format!("connecting to {host}: {last}"))
+}

@@ -25,6 +25,15 @@ ndarray = { workspace = true, optional = true }
 ndarray-npy = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 
+# The hardware transports are platform specific: SocketCAN only exists on
+# Linux and `openpty` only on unix, so neither dependency is compiled on
+# Windows and `sim up --mode topic` keeps working everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+socketcan.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
 [dev-dependencies]
 insta.workspace = true
 

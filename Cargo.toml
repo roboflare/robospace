@@ -23,6 +23,11 @@ mime_guess = "2"
 mujoco-rs = "7.2"
 ndarray = "0.16"
 ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
+# Safe wrappers for the two Linux/unix transports: `socketcan` for the vcan
+# link and `nix` for `openpty` and termios. Both are safe APIs, which the
+# workspace-wide `unsafe_code = "forbid"` requires.
+nix = { version = "0.30", features = ["term", "fs"] }
+socketcan = "4"
 # `ndarray-npy` reads `.npz` through `zip`; upstream clips are deflate-compressed,
 # so the decoder has to be enabled somewhere in the graph.
 zip = { version = "2", default-features = false, features = ["deflate"] }

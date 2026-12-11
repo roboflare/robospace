@@ -5,14 +5,14 @@
 //! inference tick consumes one frame and holds the last frame at the end of the
 //! clip, which is the deploy stack's behaviour.
 
-use std::path::Path;
-
 #[cfg(feature = "policy")]
 use ndarray::{Array2, Ix0, OwnedRepr};
 #[cfg(feature = "policy")]
 use ndarray_npy::NpzReader;
 #[cfg(feature = "policy")]
 use std::fs::File;
+#[cfg(feature = "policy")]
+use std::path::Path;
 
 use crate::protocol::Pose;
 use crate::{Error, JOINT_COUNT, Result};

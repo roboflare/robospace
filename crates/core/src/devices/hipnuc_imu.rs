@@ -263,6 +263,34 @@ impl Hi81 {
         f32::from(self.yaw) * ANGLE_SCALE
     }
 
+    /// Build the frame the sensor would send for a simulated sample.
+    ///
+    /// Inverse of [`Hi81::sample`]: the quaternion goes back to `w, x, y, z`
+    /// with the `1e-4` quantum, and the Euler angles are derived from it so a
+    /// reader that uses either representation sees the same attitude.
+    pub fn from_sample(sample: &ImuSample) -> Self {
+        let [x, y, z, w] = sample.orientation;
+        let quantise =
+            |value: f32, scale: f32| (value / scale).round().clamp(-32767.0, 32767.0) as i16;
+        let (roll, pitch, yaw) = euler_deg(x, y, z, w);
+        Self {
+            quat: [
+                quantise(w, QUAT_SCALE),
+                quantise(x, QUAT_SCALE),
+                quantise(y, QUAT_SCALE),
+                quantise(z, QUAT_SCALE),
+            ],
+            gyro: sample.gyro.map(|value| quantise(value, GYRO_SCALE)),
+            accel: sample.accel.map(|value| quantise(value, ACCEL_SCALE)),
+            temperature_c: sample.temperature_c.round().clamp(-128.0, 127.0) as i8,
+            roll: (roll / ANGLE_SCALE).round().clamp(-32767.0, 32767.0) as i16,
+            pitch: (pitch / ANGLE_SCALE).round().clamp(-32767.0, 32767.0) as i16,
+            // Heading wraps: 360 deg and 0 deg are the same attitude.
+            yaw: (yaw.rem_euclid(360.0) / ANGLE_SCALE).round() as u16,
+            ..Self::default()
+        }
+    }
+
     /// Absolute pressure in pascals.
     pub fn pressure_pa(&self) -> f32 {
         f32::from(self.air_pressure) + PRESSURE_OFFSET_PA
@@ -351,6 +379,14 @@ fn find_sync(buffer: &[u8]) -> Option<usize> {
     buffer
         .windows(2)
         .position(|pair| pair[0] == SYNC1 && pair[1] == SYNC2)
+}
+
+/// Roll, pitch and yaw in degrees from an `x, y, z, w` quaternion.
+fn euler_deg(x: f32, y: f32, z: f32, w: f32) -> (f32, f32, f32) {
+    let roll = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
+    let pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin();
+    let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+    (roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees())
 }
 
 fn put_u16(out: &mut [u8], offset: usize, value: u16) {
@@ -539,5 +575,50 @@ mod tests {
         let mut payload = [0u8; Hi81::WIRE_SIZE];
         payload[0] = 0x91;
         assert!(Hi81::decode(&payload).is_err());
+    }
+
+    #[test]
+    fn a_simulated_sample_survives_the_round_trip() {
+        let sample = ImuSample {
+            orientation: [0.0, 0.0, 0.258_819, 0.965_926],
+            gyro: [0.12, -0.34, 0.56],
+            accel: [0.0, 1.2, 9.81],
+            temperature_c: 36.0,
+        };
+        let frame = Hi81::from_sample(&sample);
+        let decoded = frame.sample();
+        for axis in 0..4 {
+            assert!(
+                (decoded.orientation[axis] - sample.orientation[axis]).abs() < 1e-3,
+                "quaternion axis {axis}: {decoded:?}"
+            );
+        }
+        for axis in 0..3 {
+            assert!((decoded.gyro[axis] - sample.gyro[axis]).abs() < 2e-3);
+            assert!((decoded.accel[axis] - sample.accel[axis]).abs() < 6e-3);
+        }
+        assert_eq!(decoded.temperature_c, 36.0);
+        // The derived heading matches a 30 degree yaw.
+        assert!(
+            (frame.yaw_deg() - 30.0).abs() < 0.05,
+            "yaw = {}",
+            frame.yaw_deg()
+        );
+    }
+
+    #[test]
+    fn an_encoded_sample_parses_back_through_the_streaming_decoder() {
+        let sample = ImuSample {
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            gyro: [0.01, 0.02, 0.03],
+            accel: [0.0, 0.0, 9.8],
+            temperature_c: 25.0,
+        };
+        let bytes = Hi81::from_sample(&sample).encode();
+        let mut parser = HipnucParser::new();
+        let frames = parser.push(&bytes);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(parser.crc_errors, 0);
+        assert!((frames[0].sample().accel[2] - 9.8).abs() < 0.01);
     }
 }

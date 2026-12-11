@@ -8,6 +8,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,7 +17,7 @@ use clap::{Args, Parser, Subcommand};
 use robospace_core::assets::{AssetLayout, ModelSelection};
 use robospace_core::bench::{self, BenchCase, BenchJob, Expectations};
 use robospace_core::boards;
-use robospace_core::config::{FallbackAction, RobotConfig};
+use robospace_core::config::{FallbackAction, RobotConfig, SimMode};
 use robospace_core::metrics::OdomMode;
 use robospace_core::policy::{self, ActuatorMode, MotionClip, PolicyRequest, StandController};
 use robospace_core::protocol::{CmdVel, PolicySource};
@@ -27,6 +28,7 @@ use robospace_server::{
     AssetIndex, Auth, EngineBuilder, HostOptions, RunRequest, ServerState, SimHost, WebSource,
 };
 
+mod bringup;
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(feature = "gui")]
@@ -60,7 +62,7 @@ enum CliCommand {
     Sim(SimArgs),
     /// Batch benchmark across velocities, terrains and seeds.
     Bench(BenchArgs),
-    /// TCP relay agent for a real RDK X5. Not implemented yet (P7).
+    /// Explain where the relay agent lives; it ships as its own binary.
     Agent(AgentArgs),
     /// Check the environment, boards and asset readiness.
     Doctor(DoctorArgs),
@@ -196,12 +198,25 @@ struct SimRunArgs {
 
 #[derive(Args, Debug)]
 struct SimUpArgs {
-    /// topic, vcan, pty or tcp.
-    #[arg(long, default_value = "topic")]
-    mode: String,
+    /// topic, vcan, pty or tcp; defaults to `sim.mode` from the config.
+    #[arg(long, value_parser = SimMode::from_str)]
+    mode: Option<SimMode>,
     /// Write the deploy-side override config here.
     #[arg(long, value_name = "PATH")]
     config_out: Option<PathBuf>,
+    /// Relay listen address, `--mode tcp` only.
+    #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8771")]
+    bind: String,
+    /// CAN interfaces, in channel order, `--mode vcan` only.
+    #[arg(long, value_delimiter = ',', default_value = "can0,can1,can2,can3")]
+    can: Vec<String>,
+    /// Bitrate the setup hint names for the CAN interfaces.
+    #[arg(long, default_value_t = bringup::DEFAULT_BITRATE)]
+    bitrate: u32,
+    /// Everything `sim run` accepts; `sim up` builds the same engine. Its
+    /// `--duration` bounds the bring-up loop; `0` runs until interrupted.
+    #[command(flatten)]
+    run: SimRunArgs,
 }
 
 #[derive(Args, Debug)]
@@ -364,7 +379,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         CliCommand::Bench(args) => run_bench(args, &cli.config, json),
         CliCommand::Record(args) => run_record(args, &cli.config, json),
         CliCommand::Replay(args) => run_replay(args, json),
-        CliCommand::Agent(_) => not_implemented("agent", "P7", "the TCP relay agent"),
+        CliCommand::Agent(_) => bail!(
+            "the relay agent is the `robospace-agent` binary (crates/agent), so it can run on the \
+             robot without this crate; try `robospace-agent --help`"
+        ),
     }
 }
 
@@ -382,12 +400,45 @@ fn run_gui(_args: GuiArgs, _config_path: &Option<PathBuf>) -> Result<ExitCode> {
 fn run_sim(args: SimArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
     match args.command {
         SimCommand::Run(run) => run_scenario(run, config_path, json),
-        SimCommand::Up(_) => not_implemented(
-            "sim up",
-            "P7",
-            "vcan/PTY bring-up for an external ROS stack",
-        ),
+        SimCommand::Up(up) => run_sim_up(up, config_path, json),
     }
+}
+
+/// `sim up`: run the engine with no policy and answer the deploy stack.
+fn run_sim_up(args: SimUpArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
+    let config = AppConfig::load_or_default(config_path.as_deref())?;
+    let mode = args.mode.unwrap_or(config.sim.mode);
+
+    let layout = AssetLayout::discover();
+    let robot_config = RobotConfig::load(layout.bundle_dir().join("robot.yaml"))
+        .context("loading robot.yaml from the asset bundle")?;
+
+    // `stand` attaches no policy: the deploy stack's inference node is the
+    // controller in this mode, so the engine only has to answer its commands.
+    let prepared = prepare_run(&args.run, &config, "stand")?;
+    // `sim up` is interactive: no `--duration` means "until interrupted".
+    let duration = args.run.duration.unwrap_or(0.0);
+
+    let summary = bringup::run(
+        prepared.engine,
+        bringup::Options {
+            mode,
+            config_out: args.config_out,
+            bind: args.bind,
+            can: args.can,
+            bitrate: args.bitrate,
+            duration,
+            motor_interface: robot_config.motors.motor_interface.clone(),
+            master_offset: robot_config.motors.master_id_offset,
+        },
+    )?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        bringup::print_summary(&summary);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Everything a scenario needs, built once for `sim run` and `record`.
@@ -1168,10 +1219,6 @@ fn parse_cmd_vel(text: &str) -> Result<CmdVel> {
         }),
         _ => bail!("`{text}` must have exactly three values: vx,vy,yaw"),
     }
-}
-
-fn not_implemented(what: &str, stage: &str, detail: &str) -> Result<ExitCode> {
-    bail!("`{what}` is not implemented in this build (planned for {stage}: {detail})")
 }
 
 fn init_tracing() {
