@@ -621,4 +621,55 @@ mod tests {
         assert_eq!(parser.crc_errors, 0);
         assert!((frames[0].sample().accel[2] - 9.8).abs() < 0.01);
     }
+
+    #[test]
+    fn a_zero_quaternion_falls_back_to_identity() {
+        let mut frame = sample_frame();
+        frame.quat = [0; 4];
+        assert_eq!(frame.sample().orientation, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn the_magnetic_field_is_reported_in_microtesla() {
+        let mag = sample_frame().mag_ut();
+        assert!((mag[0] - 10.0 * MAG_SCALE).abs() < 1e-6);
+        assert!((mag[1] - 20.0 * MAG_SCALE).abs() < 1e-6);
+        assert!((mag[2] - 30.0 * MAG_SCALE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_half_header_waits_for_the_rest_of_the_frame() {
+        let mut parser = HipnucParser::new();
+        assert!(parser.push(&[SYNC1, SYNC2]).is_empty());
+        assert_eq!(parser.buffered(), 2);
+
+        let bytes = sample_frame().encode();
+        assert_eq!(parser.push(&bytes[2..]).len(), 1);
+        assert_eq!(parser.buffered(), 0);
+    }
+
+    #[test]
+    fn a_zero_length_header_is_counted_and_dropped() {
+        let mut parser = HipnucParser::new();
+        assert!(
+            parser
+                .push(&[SYNC1, SYNC2, 0x00, 0x00, 0x00, 0x00])
+                .is_empty()
+        );
+        assert_eq!(parser.crc_errors, 1);
+        assert_eq!(parser.buffered(), 0);
+    }
+
+    #[test]
+    fn a_payload_that_is_not_an_hi81_frame_counts_as_a_crc_error() {
+        let payload = [0u8];
+        let mut bytes = vec![SYNC1, SYNC2, payload.len() as u8, 0x00];
+        let crc = crc16_continue(crc16(&bytes), &payload);
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let mut parser = HipnucParser::new();
+        assert!(parser.push(&bytes).is_empty());
+        assert_eq!(parser.crc_errors, 1);
+    }
 }

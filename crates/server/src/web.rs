@@ -133,6 +133,105 @@ proxy to this server.</p>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body_util::BodyExt;
+
+    fn dist(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, contents) in files {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, contents).unwrap();
+        }
+        dir
+    }
+
+    async fn get(
+        source: &Arc<WebSource>,
+        path: &str,
+    ) -> (StatusCode, Option<String>, String, String) {
+        let response = serve(source.clone(), path.parse().unwrap()).await;
+        let status = response.status();
+        let header = |name: header::HeaderName| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_type = header(header::CONTENT_TYPE);
+        let cache = header(header::CACHE_CONTROL).unwrap_or_default();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            content_type,
+            cache,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_root_serves_the_shell_and_revalidates_it() {
+        let dir = dist(&[("index.html", "<html>shell</html>")]);
+        let source = Arc::new(WebSource::Dir(dir.path().to_path_buf()));
+        let (status, content_type, cache, body) = get(&source, "/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type.as_deref(), Some("text/html"));
+        assert_eq!(cache, "no-cache");
+        assert_eq!(body, "<html>shell</html>");
+    }
+
+    #[tokio::test]
+    async fn hashed_assets_are_cached_forever() {
+        let dir = dist(&[
+            ("index.html", "<html></html>"),
+            ("assets/app-abc123.js", "console.log(1)"),
+            ("assets/app-abc123.css", "body{}"),
+        ]);
+        let source = Arc::new(WebSource::Dir(dir.path().to_path_buf()));
+        let (status, content_type, cache, body) = get(&source, "/assets/app-abc123.js").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            content_type.as_deref(),
+            Some("text/javascript"),
+            "the mime comes from the extension"
+        );
+        assert_eq!(cache, "public, max-age=31536000, immutable");
+        assert_eq!(body, "console.log(1)");
+
+        let (_, content_type, _, _) = get(&source, "/assets/app-abc123.css").await;
+        assert_eq!(content_type.as_deref(), Some("text/css"));
+    }
+
+    #[tokio::test]
+    async fn unknown_routes_fall_back_to_the_shell() {
+        let dir = dist(&[("index.html", "<html>shell</html>")]);
+        let source = Arc::new(WebSource::Dir(dir.path().to_path_buf()));
+        let (status, _, cache, body) = get(&source, "/walk/omni").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache, "no-cache");
+        assert_eq!(body, "<html>shell</html>");
+    }
+
+    #[tokio::test]
+    async fn an_unbuilt_bundle_explains_itself() {
+        let dir = dist(&[]);
+        let source = Arc::new(WebSource::Dir(dir.path().to_path_buf()));
+        let (status, content_type, _, body) = get(&source, "/").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(content_type.as_deref(), Some("text/html; charset=utf-8"));
+        assert!(body.contains("Web UI not built"));
+        assert!(body.contains("pnpm -C web build"));
+    }
+
+    #[tokio::test]
+    async fn a_traversing_path_never_leaves_the_root() {
+        let dir = dist(&[("index.html", "<html>shell</html>")]);
+        let source = Arc::new(WebSource::Dir(dir.path().to_path_buf()));
+        // The shell is served instead of the file outside the root.
+        let (status, _, _, body) = get(&source, "/../Cargo.toml").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "<html>shell</html>");
+    }
 
     #[test]
     fn traversal_is_rejected() {

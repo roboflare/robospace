@@ -996,4 +996,91 @@ mod tests {
         let position = sim.positions()[0];
         assert!((position - 0.4).abs() < 0.05, "position {position}");
     }
+
+    #[test]
+    fn position_mode_leaves_motors_it_cannot_rewrite_alone() {
+        let source = "<mujoco><actuator>\n  <motor name=\"x\"/>\n  \
+                      <motor name=\"y\" joint=\"unknown\"/>\n</actuator></mujoco>";
+        let text = position_actuators(source, &position_options().gains);
+        assert!(text.contains("<motor name=\"x\"/>"), "{text}");
+        assert!(
+            text.contains("<motor name=\"y\" joint=\"unknown\"/>"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn removing_the_free_joint_takes_its_indented_line_with_it() {
+        let text = format!(
+            "<mujoco>\n  <worldbody>\n    <body name=\"base\">\n      \
+             <joint name=\"{BASE_JOINT}\" type=\"free\"/>\n    </body>\n  </worldbody>\n</mujoco>"
+        );
+        let stripped = remove_free_joint(&text).expect("the free joint is there");
+        assert!(!stripped.contains(BASE_JOINT), "{stripped}");
+        assert!(!stripped.contains("      \n"), "{stripped:?}");
+        assert!(stripped.contains("<body name=\"base\">"), "{stripped}");
+    }
+
+    #[test]
+    fn zero_gravity_replaces_an_existing_gravity_attribute() {
+        let text = zero_gravity("<mujoco><option gravity=\"0 0 -9.81\"/></mujoco>");
+        assert!(text.contains("gravity=\"0 0 0\""), "{text}");
+        assert!(!text.contains("-9.81"), "{text}");
+    }
+
+    #[test]
+    fn zero_gravity_adds_an_option_when_the_document_has_none() {
+        let text = zero_gravity("<mujoco model=\"x\"><worldbody/></mujoco>");
+        assert!(text.contains("<option gravity=\"0 0 0\"/>"), "{text}");
+        assert!(text.starts_with("<mujoco model=\"x\">"), "{text}");
+    }
+
+    #[test]
+    fn zero_gravity_leaves_a_document_it_cannot_edit_alone() {
+        let text = "not xml at all";
+        assert_eq!(zero_gravity(text), text);
+    }
+
+    #[test]
+    fn the_debug_output_names_the_bindings() {
+        let sim = sim(&MujocoOptions::default());
+        let text = format!("{sim:?}");
+        assert!(text.contains("MujocoSim"), "{text}");
+        assert!(text.contains("joints"), "{text}");
+    }
+
+    #[test]
+    fn a_control_vector_of_the_wrong_length_is_reported() {
+        let mut sim = sim(&MujocoOptions::default());
+        let error = sim.set_torque(&[1.0, 2.0]).unwrap_err().to_string();
+        assert!(error.contains("torque"), "{error}");
+        assert!(error.contains("expected 1"), "{error}");
+    }
+
+    #[test]
+    fn a_fixed_base_reports_a_default_pose_and_velocity() {
+        let sim = sim(&MujocoOptions::default());
+        assert_eq!(sim.base_pose(), Pose::default());
+        assert_eq!(sim.base_velocity(), ([0.0; 3], [0.0; 3]));
+        // No foot geometry is bound, so the feet stay at their defaults.
+        assert_eq!(sim.feet(), [FootState::default(); 2]);
+    }
+
+    #[test]
+    fn a_model_without_the_imu_sensors_is_reported() {
+        let source = PENDULUM.replace(
+            "<sensor>\n    <framequat name=\"orientation\" objtype=\"site\" objname=\"imu\"/>\n    \
+             <gyro name=\"angular-velocity\" site=\"imu\"/>\n    \
+             <accelerometer name=\"linear-acceleration\" site=\"imu\"/>\n  </sensor>",
+            "",
+        );
+        assert!(
+            !source.contains("<sensor>"),
+            "the fixture must lose its sensors"
+        );
+        let model = MjModel::from_xml_string(&source).expect("test model");
+        let error = MujocoSim::from_model(model, &["swing"], &MujocoOptions::default(), false)
+            .expect_err("a model without the IMU sensors must be refused");
+        assert!(error.to_string().contains("sensor"), "{error}");
+    }
 }

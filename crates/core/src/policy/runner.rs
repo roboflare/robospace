@@ -316,6 +316,7 @@ impl PolicyRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::motion::FRAME_LEN;
 
     /// A backend that returns a fixed action, so the shaping is observable.
     struct FixedBackend {
@@ -515,5 +516,76 @@ inference_node:
         runner.ramp(0.004);
         let moved = (runner.targets()[JOINT_COUNT - 1] - settled[JOINT_COUNT - 1]).abs();
         assert!(moved > 0.0 && moved < 0.01, "moved {moved}");
+    }
+
+    #[test]
+    fn the_debug_view_names_the_backend() {
+        let spec = spec(1, "");
+        let runner = runner(&spec, [0.0; JOINT_COUNT]);
+        let text = format!("{runner:?}");
+        assert!(text.contains("fixed"), "{text}");
+        assert!(text.contains("obs_dim"), "{text}");
+        assert_eq!(runner.backend_name(), "fixed");
+        assert_eq!(runner.action_dim(), JOINT_COUNT);
+        assert_eq!(runner.obs_dim(), 49);
+        assert!((runner.period() - 0.02).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_motion_clip_advances_at_its_own_frame_rate() {
+        let spec = spec(1, "");
+        let mut runner = runner(&spec, [0.0; JOINT_COUNT]);
+        assert!(!runner.has_motion());
+        assert!(runner.motion_reference().is_none());
+        assert!(runner.motion_start_base().is_none());
+
+        // A 30 fps clip advances 0.6 frames per 50 Hz inference.
+        let mut frames = vec![[0.0f32; FRAME_LEN]; 3];
+        for (index, frame) in frames.iter_mut().enumerate() {
+            frame[0] = index as f32;
+        }
+        runner.set_motion(MotionClip::from_frames(30, frames).unwrap());
+        assert!(runner.has_motion());
+        assert!(runner.motion_start_base().is_none());
+
+        let infer = |runner: &mut PolicyRunner| {
+            runner
+                .infer(&joints(), [0.0, 0.0, 0.0, 1.0], [0.0; 3], [0.0; 3], false)
+                .unwrap();
+        };
+
+        // The clip is in model order, so model joint 0 is canonical joint 22.
+        assert!((runner.motion_reference().unwrap()[JOINT_COUNT - 1]).abs() < 1e-6);
+        infer(&mut runner);
+        assert!((runner.motion_reference().unwrap()[JOINT_COUNT - 1]).abs() < 1e-6);
+        infer(&mut runner);
+        assert!((runner.motion_reference().unwrap()[JOINT_COUNT - 1] - 1.0).abs() < 1e-6);
+        infer(&mut runner);
+        assert!((runner.motion_reference().unwrap()[JOINT_COUNT - 1] - 1.0).abs() < 1e-6);
+        infer(&mut runner);
+        assert!((runner.motion_reference().unwrap()[JOINT_COUNT - 1] - 2.0).abs() < 1e-6);
+
+        // A clip without an fps entry advances one frame per inference.
+        runner.set_motion(MotionClip::from_frames(0, vec![[0.0f32; FRAME_LEN]; 2]).unwrap());
+        infer(&mut runner);
+        assert!(runner.has_motion());
+    }
+
+    #[test]
+    fn the_ramp_settles_exactly_on_the_action() {
+        let spec = spec(1, "");
+        let mut action = [0.0f32; JOINT_COUNT];
+        action[0] = 0.4;
+        let mut runner = runner(&spec, action);
+        runner
+            .infer(&joints(), [0.0, 0.0, 0.0, 1.0], [0.0; 3], [0.0; 3], false)
+            .unwrap();
+        // Past the transition the target is the action itself, not a blend.
+        for _ in 0..200 {
+            runner.ramp(0.004);
+        }
+        assert_eq!(runner.transition_elapsed, TRANSITION_SECONDS);
+        assert_eq!(runner.targets(), runner.act);
+        assert!((runner.targets()[JOINT_COUNT - 1] - 0.1).abs() < 1e-6);
     }
 }

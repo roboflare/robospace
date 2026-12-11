@@ -318,4 +318,21 @@ mod tests {
         assert_eq!(bus.load(), 0.0);
         assert_eq!(bus.snapshot().frames_per_s, 0);
     }
+
+    #[test]
+    fn a_channel_reports_its_configuration() {
+        let channel = bus();
+        assert_eq!(channel.name(), "can0");
+        assert_eq!(channel.bitrate(), 1_000_000);
+        assert_eq!(channel.now_us(), 0);
+        assert!(!channel.is_bus_off());
+        assert_eq!(channel.stats(), CanStats::default());
+        assert_eq!(channel.drop_rate(), 0.0);
+
+        let mut channel = bus();
+        channel.set_drop_rate(2.0);
+        assert_eq!(channel.drop_rate(), 1.0, "the rate is clamped");
+        channel.set_drop_rate(-1.0);
+        assert_eq!(channel.drop_rate(), 0.0);
+    }
 }

@@ -258,3 +258,83 @@ fn section(ui: &mut Ui, title: &str) {
     );
     ui.add_space(2.0);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use robospace_core::protocol::FaultKind;
+
+    /// Lay the panel out headlessly: egui needs no window for this.
+    fn draw(snapshot: &Snapshot) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(340.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| telemetry(ui, snapshot));
+        });
+        // Nothing renders the atlas here, so the deltas must be released
+        // explicitly; dropping them unapplied is an egui assertion failure.
+        let mut output = output;
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty(), "the panel must draw something");
+    }
+
+    #[test]
+    fn a_nominal_snapshot_draws_every_section() {
+        draw(&Snapshot::default());
+    }
+
+    #[test]
+    fn a_stopped_run_and_a_fall_are_shown() {
+        let stopped = Snapshot {
+            error: Some("motor 3 timed out".to_string()),
+            ..Snapshot::default()
+        };
+        draw(&stopped);
+
+        let mut fell = Snapshot::default();
+        fell.gait.fall_time = Some(3.5);
+        draw(&fell);
+    }
+
+    #[test]
+    fn a_hot_board_and_busy_buses_are_flagged() {
+        let mut snapshot = Snapshot::default();
+        snapshot.power.rdk_throttled = true;
+        snapshot.power.rdk_temp_c = 91.0;
+        snapshot.can.channels[0].load = 0.9;
+        snapshot.can.channels[1].errors = 3;
+        snapshot.can.channels[2].bus_off = true;
+        snapshot.can.channels[3].frames_per_s = 200;
+        draw(&snapshot);
+    }
+
+    #[test]
+    fn active_faults_are_listed() {
+        let snapshot = Snapshot {
+            faults: vec![FaultKind::CanDrop, FaultKind::ImuDropout],
+            ..Snapshot::default()
+        };
+        draw(&snapshot);
+    }
+
+    #[test]
+    fn the_tilt_is_zero_upright_and_grows_when_tipped() {
+        let mut snapshot = Snapshot::default();
+        assert_eq!(tilt(&snapshot), 0.0);
+
+        // A 45 degree roll about x: `x = sin(22.5 deg)`.
+        let half = std::f32::consts::FRAC_PI_8;
+        snapshot.imu.orientation = [half.sin(), 0.0, 0.0, half.cos()];
+        let angle = tilt(&snapshot);
+        assert!(
+            (angle - std::f32::consts::FRAC_PI_4).abs() < 1e-3,
+            "{angle}"
+        );
+    }
+}

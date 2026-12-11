@@ -296,4 +296,13 @@ mod tests {
         let error = joint_targets(&command).unwrap_err().to_string();
         assert!(error.contains("unknown joint"), "{error}");
     }
+
+    #[tokio::test]
+    async fn a_malformed_endpoint_is_rejected_before_a_session_opens() {
+        let error = match Bridge::open("not a locator").await {
+            Ok(_) => panic!("a malformed endpoint must not open a session"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("zenoh"), "{error}");
+    }
 }

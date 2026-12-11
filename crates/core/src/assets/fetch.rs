@@ -61,16 +61,23 @@ pub fn fetch(
 
     #[cfg(feature = "fetch")]
     {
-        fetch_impl(layout, models, motions, force)
+        fetch_with(
+            layout,
+            manifest::selection(models, motions),
+            force,
+            download,
+        )
     }
 }
 
+/// The body of [`fetch`], with the file list and the transfer injected so the
+/// verification and the atomic rename can be tested without a network.
 #[cfg(feature = "fetch")]
-fn fetch_impl(
+fn fetch_with<'a>(
     layout: &AssetLayout,
-    models: ModelSelection,
-    motions: bool,
+    files: impl IntoIterator<Item = &'a PinnedFile>,
     force: bool,
+    transfer: impl Fn(&PinnedFile) -> Result<Vec<u8>>,
 ) -> Result<FetchReport> {
     let bundle = layout.bundle_dir();
     std::fs::create_dir_all(&bundle).map_err(|error| Error::io(&bundle, error))?;
@@ -80,14 +87,14 @@ fn fetch_impl(
         ..FetchReport::default()
     };
 
-    for file in manifest::selection(models, motions) {
+    for file in files {
         let target = bundle.join(file.bundle_path);
         if !force && matches_existing(&target, file) {
             report.skipped += 1;
             continue;
         }
 
-        let bytes = download(file)?;
+        let bytes = transfer(file)?;
         if bytes.len() as u64 != file.size {
             return Err(Error::Asset(format!(
                 "{}: expected {} bytes, received {}",
@@ -194,5 +201,155 @@ mod tests {
                     || file.url().contains(manifest::DESCRIPTION_COMMIT)
             );
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "fetch")))]
+mod without_network {
+    use super::*;
+    use crate::assets::manifest::ModelSelection;
+
+    #[test]
+    fn fetch_explains_that_this_build_cannot_download() {
+        let layout = AssetLayout::at(std::env::temp_dir().join("robospace-no-fetch"));
+        let error = fetch(&layout, ModelSelection::Default, false, false).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("no network support"), "{text}");
+        assert!(text.contains("`fetch` feature"), "{text}");
+    }
+}
+
+#[cfg(all(test, feature = "fetch"))]
+mod with_network {
+    use super::*;
+    use crate::assets::manifest::{AssetGroup, Repo};
+    use crate::assets::tests_support::scratch;
+
+    /// A synthetic pinned file: sha256 of `b"hello"`.
+    static TINY: PinnedFile = PinnedFile {
+        bundle_path: "models/tiny.bin",
+        repo: Repo::Inference,
+        repo_path: "models/tiny.bin",
+        sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        size: 5,
+        group: AssetGroup::Model,
+    };
+
+    fn transfer_ok(file: &PinnedFile) -> Result<Vec<u8>> {
+        assert_eq!(file.bundle_path, TINY.bundle_path);
+        Ok(b"hello".to_vec())
+    }
+
+    #[test]
+    fn a_verified_file_is_renamed_into_place() {
+        let root = scratch("fetch-ok");
+        let layout = AssetLayout::at(&root);
+        let report = fetch_with(&layout, [&TINY], false, transfer_ok).unwrap();
+
+        assert_eq!(report.downloaded, 1);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.bytes, 5);
+        assert_eq!(report.bundle, layout.bundle_dir().display().to_string());
+
+        let target = layout.bundle_dir().join(TINY.bundle_path);
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+        assert!(
+            !target.with_extension("part").exists(),
+            "the temporary file must be renamed away"
+        );
+        assert!(layout.bundle_dir().join("manifest.json").is_file());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_matching_file_is_skipped_unless_forced() {
+        let root = scratch("fetch-skip");
+        let layout = AssetLayout::at(&root);
+        fetch_with(&layout, [&TINY], false, transfer_ok).unwrap();
+
+        let again = fetch_with(&layout, [&TINY], false, |_| {
+            panic!("an up-to-date file must not be transferred again")
+        })
+        .unwrap();
+        assert_eq!(again.downloaded, 0);
+        assert_eq!(again.skipped, 1);
+        assert_eq!(again.bytes, 0);
+
+        let forced = fetch_with(&layout, [&TINY], true, transfer_ok).unwrap();
+        assert_eq!(forced.downloaded, 1);
+        assert_eq!(forced.skipped, 0);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_stale_file_is_replaced() {
+        let root = scratch("fetch-stale");
+        let layout = AssetLayout::at(&root);
+        let target = layout.bundle_dir().join(TINY.bundle_path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"stale").unwrap();
+
+        let report = fetch_with(&layout, [&TINY], false, transfer_ok).unwrap();
+        assert_eq!(report.downloaded, 1);
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_wrong_length_is_rejected_before_writing() {
+        let root = scratch("fetch-short");
+        let layout = AssetLayout::at(&root);
+        let error = fetch_with(&layout, [&TINY], false, |_| Ok(b"hi".to_vec())).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("expected 5 bytes, received 2"), "{text}");
+        assert!(!layout.bundle_dir().join(TINY.bundle_path).exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_wrong_hash_is_rejected_before_writing() {
+        let root = scratch("fetch-hash");
+        let layout = AssetLayout::at(&root);
+        let error = fetch_with(&layout, [&TINY], false, |_| Ok(b"world".to_vec())).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("sha256 mismatch"), "{text}");
+        assert!(text.contains(TINY.sha256), "{text}");
+        assert!(!layout.bundle_dir().join(TINY.bundle_path).exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_transfer_failure_is_propagated() {
+        let root = scratch("fetch-error");
+        let layout = AssetLayout::at(&root);
+        let error = fetch_with(&layout, [&TINY], false, |_| {
+            Err(Error::Asset("connection reset".into()))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("connection reset"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_empty_selection_still_writes_the_metadata() {
+        let root = scratch("fetch-empty");
+        let layout = AssetLayout::at(&root);
+        let report = fetch_with(&layout, [], false, |_| {
+            panic!("nothing was selected, so nothing should be transferred")
+        })
+        .unwrap();
+        assert_eq!(report.downloaded, 0);
+        assert!(layout.bundle_dir().join("manifest.json").is_file());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_failed_transfer_leaves_no_partial_bundle() {
+        let root = scratch("fetch-partial");
+        let layout = AssetLayout::at(&root);
+        let error = fetch_with(&layout, [&TINY], false, |_| Ok(b"hell".to_vec())).unwrap_err();
+        assert!(error.to_string().contains("expected 5 bytes"), "{error}");
+        assert!(!layout.bundle_dir().join("manifest.json").exists());
+        std::fs::remove_dir_all(&root).ok();
     }
 }

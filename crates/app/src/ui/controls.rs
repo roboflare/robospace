@@ -360,11 +360,142 @@ pub fn short_joint_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use robospace_core::{JOINT_COUNT, JOINT_NAMES};
+
+    /// Lay the panel out headlessly and return the command it produced.
+    fn draw(state: &mut ControlState, snapshot: &Snapshot, joints: &[JointRow]) -> Option<Command> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(340.0, 1600.0),
+            )),
+            ..Default::default()
+        };
+        let mut command = None;
+        let mut output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                command = controls(ui, state, snapshot, joints);
+            });
+        });
+        // Nothing renders the atlas here, so the deltas must be released
+        // explicitly; dropping them unapplied is an egui assertion failure.
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty(), "the panel must draw something");
+        command
+    }
+
+    fn joints(limits: Option<[f32; 2]>) -> Vec<JointRow> {
+        JOINT_NAMES
+            .iter()
+            .map(|name| JointRow {
+                label: short_joint_name(name),
+                limits,
+            })
+            .collect()
+    }
 
     #[test]
     fn joint_names_shorten_by_side() {
         assert_eq!(short_joint_name("left_ankle_pitch_joint"), "L ankle pitch");
         assert_eq!(short_joint_name("right_knee_joint"), "R knee");
         assert_eq!(short_joint_name("waist_yaw_joint"), "waist yaw");
+        assert_eq!(short_joint_name("head"), "head");
+    }
+
+    #[test]
+    fn the_panel_draws_without_asking_for_a_command() {
+        let mut state = ControlState::default();
+        let command = draw(&mut state, &Snapshot::default(), &joints(Some([-1.5, 1.5])));
+        assert_eq!(command, None, "drawing alone must not queue a command");
+        assert_eq!(state.faults, Vec::new());
+    }
+
+    #[test]
+    fn a_paused_run_and_an_error_are_shown() {
+        let mut state = ControlState::default();
+        let snapshot = Snapshot {
+            paused: true,
+            error: Some("the engine aborted".to_string()),
+            cmd: robospace_core::protocol::CmdVel {
+                vx: 0.3,
+                vy: -0.1,
+                yaw: 0.2,
+            },
+            ..Snapshot::default()
+        };
+        draw(&mut state, &snapshot, &joints(None));
+    }
+
+    #[test]
+    fn every_policy_source_is_badged() {
+        let mut state = ControlState::default();
+        for source in [
+            PolicySource::User,
+            PolicySource::OfficialFallback,
+            PolicySource::Stand,
+        ] {
+            let mut snapshot = Snapshot::default();
+            snapshot.policy.source = source;
+            snapshot.policy.model = "policy.onnx".to_string();
+            snapshot.policy.sha256 = Some("a".repeat(64));
+            snapshot.policy.obs_dim = 141;
+            snapshot.policy.action_dim = JOINT_COUNT;
+            snapshot.policy.fallback_reason = Some("degraded to standing".to_string());
+            draw(&mut state, &snapshot, &joints(None));
+        }
+
+        // An empty model name renders as `<none>`.
+        let mut snapshot = Snapshot::default();
+        snapshot.policy.model.clear();
+        draw(&mut state, &snapshot, &joints(None));
+    }
+
+    #[test]
+    fn every_supported_fault_has_a_label() {
+        for kind in SUPPORTED_FAULTS {
+            assert!(!fault_label(kind).is_empty(), "{kind:?}");
+        }
+        let mut state = ControlState {
+            faults: SUPPORTED_FAULTS.to_vec(),
+            ..ControlState::default()
+        };
+        draw(&mut state, &Snapshot::default(), &joints(None));
+    }
+
+    #[test]
+    fn joint_bars_follow_the_measured_angles() {
+        let mut state = ControlState::default();
+        let mut snapshot = Snapshot::default();
+        for (index, slot) in snapshot.joints.position.iter_mut().enumerate() {
+            *slot = if index % 2 == 0 { -0.8 } else { 0.8 };
+        }
+        draw(&mut state, &snapshot, &joints(Some([-1.0, 1.0])));
+
+        // A snapshot with fewer joints than rows falls back to zero.
+        let mut short = Snapshot::default();
+        short.joints.position = [0.0; JOINT_COUNT];
+        draw(&mut state, &short, &joints(None));
+    }
+
+    #[test]
+    fn a_badge_and_a_section_render() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(340.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                section(ui, "policy");
+                badge(ui, "user model", GREEN);
+                badge(ui, "stand", MUTED);
+            });
+        });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
     }
 }

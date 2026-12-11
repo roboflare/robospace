@@ -222,4 +222,70 @@ mod tests {
         assert!("servo".parse::<ActuatorMode>().is_err());
         assert_eq!(ActuatorMode::default(), ActuatorMode::PdTorque);
     }
+
+    fn spec() -> PolicySpec {
+        let zeros = vec!["0.0"; JOINT_COUNT].join(", ");
+        let ones = vec!["1.0"; JOINT_COUNT].join(", ");
+        let limits = vec!["-1.5, 1.5"; JOINT_COUNT].join(", ");
+        let permutation = (0..JOINT_COUNT)
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let yaml = format!(
+            r#"
+inference_node:
+  ros__parameters:
+    model_names: ["policy.onnx"]
+    obs_layouts: ["ang_vel:3"]
+    frame_stacks: [1]
+    action_scale: [{zeros}]
+    usd2urdf: [{permutation}]
+    clip_cmd: [-0.4, 0.6, -0.4, 0.4, -0.8, 0.8]
+    joint_default_angle: [{zeros}]
+    kp: [{ones}]
+    kd: [{zeros}]
+    joint_limits: [{limits}]
+"#
+        );
+        PolicySpec::from_yaml_str(&yaml).expect("spec")
+    }
+
+    #[test]
+    fn from_spec_reads_the_gains_and_the_motor_torque() {
+        let robot = crate::sim::robot::tests::canonical_model();
+        let controller = PdController::from_spec(&spec(), &robot).unwrap();
+
+        assert_eq!(controller.kp(), [1.0; JOINT_COUNT]);
+        assert_eq!(controller.kd(), [0.0; JOINT_COUNT]);
+        assert_eq!(controller.default_angle(), [0.0; JOINT_COUNT]);
+        assert_eq!(controller.limits(), [[-1.5, 1.5]; JOINT_COUNT]);
+        // The torque ceiling comes from each joint's motor model, not the spec.
+        let expected: Vec<f32> = (0..JOINT_COUNT)
+            .map(|index| robot.binding(index).unwrap().model.limits().torque)
+            .collect();
+        assert_eq!(controller.torque_limit().to_vec(), expected);
+        assert!(expected.contains(&28.0) && expected.contains(&200.0));
+    }
+
+    #[test]
+    fn from_spec_names_a_missing_joint_limit() {
+        let robot = crate::sim::robot::tests::canonical_model();
+        let mut broken = spec();
+        broken.inference_node.parameters.joint_limits.truncate(2);
+        let error = PdController::from_spec(&broken, &robot)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("joint_limits"), "{error}");
+    }
+
+    #[test]
+    fn the_actuator_modes_have_stable_names() {
+        assert_eq!(ActuatorMode::PdTorque.as_str(), "pd-torque");
+        assert_eq!(ActuatorMode::Position.as_str(), "position");
+        assert_eq!(ActuatorMode::Position.to_string(), "position");
+        assert_eq!(
+            "pd".parse::<ActuatorMode>().unwrap(),
+            ActuatorMode::PdTorque
+        );
+    }
 }

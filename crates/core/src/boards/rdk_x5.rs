@@ -131,4 +131,19 @@ mod tests {
         assert!(board.is_throttled(limit));
         assert!(board.is_throttled(limit + 5.0));
     }
+
+    #[test]
+    fn shuts_down_at_the_documented_temperature() {
+        let board = RdkX5::load().unwrap();
+        let limit = board.spec().limits.shutdown_temp_c;
+        assert!(!board.is_shutdown(limit - 0.1));
+        assert!(board.is_shutdown(limit));
+        assert!(board.is_shutdown(limit + 5.0));
+    }
+
+    #[test]
+    fn a_zero_length_step_holds_the_temperature() {
+        let board = RdkX5::load().unwrap();
+        assert_eq!(board.thermal_step(41.0, 12.0, 25.0, 0.0), 41.0);
+    }
 }

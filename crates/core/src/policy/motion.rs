@@ -197,7 +197,7 @@ fn read_fps(npz: &mut NpzReader<File>) -> i32 {
 #[cfg(all(test, feature = "policy"))]
 mod tests {
     use super::*;
-    use ndarray::Array0;
+    use ndarray::{Array0, Array3};
     use ndarray_npy::NpzWriter;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -257,6 +257,118 @@ mod tests {
         npz.finish().unwrap();
         let error = MotionClip::load(&path).unwrap_err().to_string();
         assert!(error.contains("joint_pos"), "{error}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn builds_a_clip_from_frames() {
+        let clip = MotionClip::from_frames(50, vec![[0.0; FRAME_LEN]; 2]).unwrap();
+        assert_eq!(clip.fps(), 50);
+        assert_eq!(clip.len(), 2);
+        assert!(!clip.is_empty());
+        assert!(clip.start_base().is_none());
+        assert!(clip.frame(0).iter().all(|value| *value == 0.0));
+
+        let error = MotionClip::from_frames(50, Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no frames"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_clip_whose_arrays_disagree() {
+        let path = scratch("mismatch");
+        let file = File::create(&path).unwrap();
+        let mut npz = NpzWriter::new(file);
+        let positions = Array2::from_elem((2, JOINT_COUNT), 0.0f32);
+        let velocities = Array2::from_elem((3, JOINT_COUNT), 0.0f32);
+        npz.add_array("joint_pos", &positions).unwrap();
+        npz.add_array("joint_vel", &velocities).unwrap();
+        npz.finish().unwrap();
+
+        let error = MotionClip::load(&path).unwrap_err().to_string();
+        assert!(error.contains("joint_pos has 2 frames"), "{error}");
+        assert!(error.contains("joint_vel has 3"), "{error}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn names_the_arrays_the_archive_holds() {
+        let path = scratch("only-pos");
+        let file = File::create(&path).unwrap();
+        let mut npz = NpzWriter::new(file);
+        npz.add_array("joint_pos", &Array2::from_elem((1, JOINT_COUNT), 0.0f32))
+            .unwrap();
+        npz.finish().unwrap();
+
+        let error = MotionClip::load(&path).unwrap_err().to_string();
+        assert!(error.contains("joint_vel"), "{error}");
+        assert!(error.contains("joint_pos"), "{error}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn reads_the_recorded_base_pose_and_a_64_bit_fps() {
+        let path = scratch("base");
+        let file = File::create(&path).unwrap();
+        let mut npz = NpzWriter::new(file);
+        npz.add_array("fps", &Array0::from_elem((), 60i64)).unwrap();
+        npz.add_array("joint_pos", &Array2::from_elem((2, JOINT_COUNT), 0.0f32))
+            .unwrap();
+        npz.add_array("joint_vel", &Array2::from_elem((2, JOINT_COUNT), 0.0f32))
+            .unwrap();
+        let positions = Array3::from_shape_fn((2, 1, 3), |(_, _, axis)| axis as f32 + 1.0);
+        let quaternions = Array3::from_shape_fn(
+            (2, 1, 4),
+            |(_, _, axis)| {
+                if axis == 0 { 1.0f32 } else { 0.0f32 }
+            },
+        );
+        npz.add_array("body_pos_w", &positions).unwrap();
+        npz.add_array("body_quat_w", &quaternions).unwrap();
+        npz.finish().unwrap();
+
+        let clip = MotionClip::load(&path).unwrap();
+        assert_eq!(clip.fps(), 60);
+        let base = clip.start_base().expect("base pose");
+        assert_eq!(base.position, [1.0, 2.0, 3.0]);
+        // Isaac Lab stores `w, x, y, z`; the protocol uses `x, y, z, w`.
+        assert_eq!(base.orientation, [0.0, 0.0, 0.0, 1.0]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_clip_without_an_fps_array_reports_zero() {
+        let path = scratch("no-fps");
+        let file = File::create(&path).unwrap();
+        let mut npz = NpzWriter::new(file);
+        npz.add_array("joint_pos", &Array2::from_elem((1, JOINT_COUNT), 0.0f32))
+            .unwrap();
+        npz.add_array("joint_vel", &Array2::from_elem((1, JOINT_COUNT), 0.0f32))
+            .unwrap();
+        npz.finish().unwrap();
+
+        let clip = MotionClip::load(&path).unwrap();
+        assert_eq!(clip.fps(), 0);
+        assert_eq!(clip.len(), 1);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn entry_names_explains_an_unreadable_archive() {
+        assert_eq!(
+            entry_names(Path::new("/nonexistent/robospace/none.npz")),
+            "unreadable file"
+        );
+
+        let path = scratch("not-a-zip");
+        std::fs::write(&path, b"plain text").unwrap();
+        assert_eq!(entry_names(&path), "not a zip archive");
+
+        let path = scratch("empty-zip");
+        let file = File::create(&path).unwrap();
+        NpzWriter::new(file).finish().unwrap();
+        assert_eq!(entry_names(&path), "nothing");
         std::fs::remove_file(&path).ok();
     }
 }

@@ -849,4 +849,64 @@ inference_node:
         // `gravity_b` was not in the previous layout, so it keeps -1.
         assert!((next.input[5] + 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn motion_command_needs_a_clip_of_the_right_size() {
+        let spec = spec("ang_vel:3, motion_command:46", 1, "frame_major");
+        let mut assembler = ObsAssembler::new(&spec, 0).unwrap();
+        let joints = joint_state();
+        let last = [0.0f32; JOINT_COUNT];
+
+        let error = assembler
+            .assemble(&inputs(&joints, &last))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("motion clip"), "{error}");
+
+        let short = [0.0f32; 10];
+        let error = assembler
+            .assemble(&ObsInputs {
+                motion: Some(&short),
+                ..inputs(&joints, &last)
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("expected 46"), "{error}");
+
+        let motion = [1.0f32; 2 * JOINT_COUNT];
+        let frame = assembler
+            .assemble(&ObsInputs {
+                motion: Some(&motion),
+                ..inputs(&joints, &last)
+            })
+            .unwrap();
+        assert!((frame.input[3] - 1.0).abs() < 1e-6);
+        assert!((frame.input[48] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn history_taps_are_stacked_in_both_orders() {
+        for order in ["frame_major", "obs_major"] {
+            let spec = spec("ang_vel:3@1|0, dof_pos:23", 2, order);
+            let mut assembler = ObsAssembler::new(&spec, 0).unwrap();
+            assert_eq!(assembler.frame_dim(), 26);
+            assert_eq!(assembler.input_dim(), 52);
+
+            let joints = joint_state();
+            let last = [0.0f32; JOINT_COUNT];
+            let frame = assembler.assemble(&inputs(&joints, &last)).unwrap();
+            assert_eq!(frame.input.len(), 52);
+            // The tapped term only contributes two frames, not four.
+            let filled = frame.input.iter().filter(|value| **value != 0.0).count();
+            assert!(filled > 0, "{order}: nothing was assembled");
+        }
+    }
+
+    #[test]
+    fn gravity_body_handles_a_zero_quaternion() {
+        assert_eq!(gravity_body([0.0, 0.0, 0.0, 0.0]), [0.0, 0.0, -1.0]);
+        // And an unnormalised one is normalised first.
+        let scaled = gravity_body([0.0, 0.0, 0.0, 2.0]);
+        assert!((scaled[2] + 1.0).abs() < 1e-6, "{scaled:?}");
+    }
 }

@@ -668,4 +668,207 @@ inference_node:
             .to_string();
         assert!(error.contains("assets fetch"), "{error}");
     }
+
+    #[test]
+    fn a_resolved_policy_exposes_its_runner() {
+        let (root, layout) = bundle("runner", true);
+        let resolution = resolve_with(&PolicyRequest::default(), &layout, &loader).unwrap();
+        assert!(resolution.spec_path().ends_with("default.yaml"));
+        let runner = resolution.into_runner().expect("a policy has a runner");
+        assert!(format!("{runner:?}").contains("zero"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn the_standing_fallback_has_no_runner() {
+        let (root, layout) = bundle("stand-runner", false);
+        let resolution = resolve_with(&PolicyRequest::default(), &layout, &loader).unwrap();
+        assert!(resolution.into_runner().is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_spec_name_with_an_extension_is_accepted() {
+        let (root, layout) = bundle("spec-ext", true);
+        let request = PolicyRequest {
+            spec: Some("default.yaml".to_string()),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::User);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_bare_model_name_selects_the_spec_that_declares_it() {
+        let (root, layout) = bundle("model-name", true);
+        let request = PolicyRequest {
+            model: Some("policy.onnx".to_string()),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::User);
+        assert_eq!(resolution.state().spec, "default");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_model_listed_by_a_secondary_spec_is_found() {
+        let (root, layout) = bundle("secondary", true);
+        let bundle_dir = root.join(manifest::BUNDLE_ID);
+        std::fs::write(
+            bundle_dir.join("configs").join("bbb.yaml"),
+            spec_yaml().replace("policy.onnx", "extra.onnx"),
+        )
+        .unwrap();
+        std::fs::write(bundle_dir.join("models").join("extra.onnx"), b"onnx").unwrap();
+
+        let request = PolicyRequest {
+            policy: Some(PathBuf::from("extra.onnx")),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.state().spec, "bbb");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_broken_config_is_skipped_while_looking_for_a_model() {
+        let (root, layout) = bundle("broken-config", true);
+        let bundle_dir = root.join(manifest::BUNDLE_ID);
+        std::fs::write(bundle_dir.join("configs").join("aaa.yaml"), "not: [a spec").unwrap();
+
+        let request = PolicyRequest {
+            model: Some("policy.onnx".to_string()),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.state().spec, "default");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_unknown_model_degrades_through_the_default_spec() {
+        let (root, layout) = bundle("unknown-model", true);
+        let request = PolicyRequest {
+            model: Some("nope.onnx".to_string()),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::OfficialFallback);
+        let reason = resolution.state().fallback_reason.expect("reason");
+        assert!(reason.contains("nope.onnx"), "{reason}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_depth_spec_is_refused_and_explained() {
+        let (root, layout) = bundle("depth", true);
+        let bundle_dir = root.join(manifest::BUNDLE_ID);
+        let yaml = spec_yaml().replace(
+            "model_names: [\"policy.onnx\"]",
+            "model_names: [\"policy.onnx\"]\n    use_depth: true\n    perception_obs_topic: \"/depth\"",
+        );
+        std::fs::write(bundle_dir.join("configs").join("depth.yaml"), yaml).unwrap();
+
+        let request = PolicyRequest {
+            spec: Some("depth".to_string()),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::OfficialFallback);
+        let reason = resolution.state().fallback_reason.expect("reason");
+        assert!(reason.contains("depth"), "{reason}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_model_path_outside_the_bundle_is_read_directly() {
+        let (root, layout) = bundle("outside", true);
+        let dir = root.join("elsewhere");
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("policy.onnx");
+        std::fs::write(&model, b"onnx").unwrap();
+
+        let request = PolicyRequest {
+            policy: Some(model),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::User);
+        assert_eq!(resolution.state().model, "policy.onnx");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_multi_component_model_path_is_used_as_given() {
+        let (root, layout) = bundle("relative-model", true);
+        let request = PolicyRequest {
+            policy: Some(PathBuf::from("models/policy.onnx")),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        // The path is relative to the process, not the bundle, so it is missing
+        // and the official model takes over.
+        assert_eq!(resolution.source(), PolicySource::OfficialFallback);
+        let reason = resolution.state().fallback_reason.expect("reason");
+        assert!(reason.contains("models/policy.onnx"), "{reason}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_model_is_found_in_the_active_bundle_when_the_spec_has_none() {
+        let (root, layout) = bundle("cache-model", true);
+        let elsewhere = root.join("outside");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let spec = elsewhere.join("custom.yaml");
+        std::fs::write(&spec, spec_yaml()).unwrap();
+
+        let request = PolicyRequest {
+            policy: Some(spec),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::User);
+        assert_eq!(resolution.state().spec, "custom");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn both_broken_candidates_appear_in_the_reason() {
+        let (root, layout) = bundle("double-broken", false);
+        let request = PolicyRequest {
+            policy: Some(root.join("nope.yaml")),
+            ..PolicyRequest::default()
+        };
+        let resolution = resolve_with(&request, &layout, &loader).unwrap();
+        assert_eq!(resolution.source(), PolicySource::Stand);
+        let reason = resolution.state().fallback_reason.expect("reason");
+        assert!(reason.contains("nope.yaml"), "{reason}");
+        assert!(reason.contains(FALLBACK_MODEL), "{reason}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_spec_name_without_a_bundle_is_reported() {
+        let root = crate::assets::tests_support::scratch("fallback-empty");
+        let layout = AssetLayout::at(&root);
+        let request = PolicyRequest {
+            spec: Some("default".to_string()),
+            ..PolicyRequest::default()
+        };
+        let error = resolve_with(&request, &layout, &loader)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("assets fetch"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_path_without_a_file_name_falls_back_to_the_whole_path() {
+        assert_eq!(file_name(Path::new("/")), "/");
+        assert_eq!(file_stem(Path::new("/")), "/");
+        assert_eq!(file_name(Path::new("/tmp/x.onnx")), "x.onnx");
+        assert_eq!(file_stem(Path::new("/tmp/x.onnx")), "x");
+    }
 }

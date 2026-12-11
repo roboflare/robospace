@@ -951,4 +951,74 @@ mod tests {
         );
         assert_eq!(nodes[0].parent, None);
     }
+
+    #[test]
+    fn a_joint_whose_parent_is_missing_is_skipped() {
+        let mut scene = scene();
+        scene.joints[0].parent_link = "nowhere".to_string();
+        let (nodes, base) = build_tree(&scene);
+        assert_eq!(base, 0);
+        assert_eq!(nodes[1].parent, None, "the orphan joint is not attached");
+
+        // An unknown base link falls back to the first node.
+        scene.base_link = "nowhere".to_string();
+        let (_, base) = build_tree(&scene);
+        assert_eq!(base, 0);
+    }
+
+    #[test]
+    fn a_zero_length_axis_defaults_to_z() {
+        let mut scene = scene();
+        scene.joints[0].axis = [0.0; 3];
+        let (nodes, _) = build_tree(&scene);
+        let axis = nodes[1].joint.as_ref().expect("joint").axis;
+        assert_eq!(axis, Vec3::Z);
+    }
+
+    #[test]
+    fn the_base_transform_follows_the_pose() {
+        let mut snapshot = Snapshot::default();
+        snapshot.base.pose.position = [1.0, 2.0, 3.0];
+        let matrix = base_transform(&snapshot);
+        assert_eq!(
+            matrix.transform_point3(Vec3::ZERO),
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn a_screenshot_is_written_as_a_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        let image = egui::ColorImage::new([3, 2], vec![egui::Color32::from_rgb(1, 2, 3); 6]);
+        write_png(&path, &image).expect("write");
+
+        let bytes = std::fs::read(&path).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().expect("a PNG");
+        assert_eq!(reader.info().width, 3);
+        assert_eq!(reader.info().height, 2);
+        let mut buffer = vec![0u8; reader.output_buffer_size().expect("a buffer")];
+        reader.next_frame(&mut buffer).expect("a frame");
+        assert_eq!(&buffer[..4], &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn a_mesh_loads_from_the_pinned_bundle() {
+        let layout = AssetLayout::discover();
+        let entry = manifest::FILES
+            .iter()
+            .find(|file| file.bundle_path.ends_with(".STL") || file.bundle_path.ends_with(".stl"))
+            .expect("the pinned bundle declares a mesh");
+        if !layout.bundle_dir().join(entry.bundle_path).is_file() {
+            eprintln!("skipping a_mesh_loads_from_the_pinned_bundle: no bundle installed");
+            return;
+        }
+        let mesh = load_mesh(&layout, entry.sha256).expect("the pinned mesh loads");
+        assert!(!mesh.vertices.is_empty());
+        assert!(!mesh.indices.is_empty());
+
+        let error = load_mesh(&layout, "no-such-hash").unwrap_err();
+        assert!(error.contains("no pinned asset"), "{error}");
+    }
 }

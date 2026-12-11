@@ -535,4 +535,301 @@ ports:
         let error = BoardSpec::from_yaml_str(&yaml).unwrap_err().to_string();
         assert!(error.contains("power_in"), "unexpected error: {error}");
     }
+
+    fn valid() -> BoardSpec {
+        BoardSpec {
+            id: "demo".to_string(),
+            name: "Demo board".to_string(),
+            kind: BoardKind::Compute,
+            dimensions_mm: [10.0, 10.0, 2.0],
+            rails: vec![
+                Rail {
+                    id: "vin".to_string(),
+                    voltage_v: 5.0,
+                    max_current_a: 8.0,
+                    parent: None,
+                    converter: None,
+                    source: "test".to_string(),
+                },
+                Rail {
+                    id: "vcore".to_string(),
+                    voltage_v: 0.9,
+                    max_current_a: 20.0,
+                    parent: Some("vin".to_string()),
+                    converter: Some(Converter {
+                        efficiency: 0.9,
+                        max_current_a: 20.0,
+                    }),
+                    source: "test".to_string(),
+                },
+            ],
+            ports: vec![
+                Port {
+                    id: "usbc".to_string(),
+                    kind: PortKind::PowerIn,
+                    direction: PortDirection::In,
+                    rail: "vin".to_string(),
+                    max_current_a: 8.0,
+                    count: 1,
+                    connector: "USB-C".to_string(),
+                    source: "test".to_string(),
+                },
+                Port {
+                    id: "usb_out".to_string(),
+                    kind: PortKind::Usb,
+                    direction: PortDirection::Out,
+                    rail: "vin".to_string(),
+                    max_current_a: 1.0,
+                    count: 2,
+                    connector: "USB-A".to_string(),
+                    source: "test".to_string(),
+                },
+            ],
+            limits: Limits {
+                power_idle_w: 1.0,
+                power_peak_w: 5.0,
+                ..Limits::default()
+            },
+            can: None,
+            sources: vec!["test".to_string()],
+            notes: Vec::new(),
+        }
+    }
+
+    fn rejection(board: &BoardSpec) -> String {
+        board.validate().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_valid_board_answers_lookups() {
+        let board = valid();
+        board.validate().unwrap();
+        assert!(board.rail("vin").is_some());
+        assert!(board.rail("nope").is_none());
+        assert!(board.port("usbc").is_some());
+        assert!(board.port("nope").is_none());
+        assert_eq!(board.rail_load_a("vin"), 0.0);
+        assert_eq!(board.rail_load_a("vcore"), 0.0);
+    }
+
+    #[test]
+    fn rejects_empty_and_malformed_identifiers() {
+        let mut board = valid();
+        board.id = "  ".to_string();
+        assert!(rejection(&board).contains("must not be empty"));
+
+        board.id = "Demo".to_string();
+        assert!(rejection(&board).contains("lower_snake_case"));
+
+        board.id = "demo".to_string();
+        board.name = String::new();
+        assert!(rejection(&board).contains("has no name"));
+
+        board.name = "Demo board".to_string();
+        board.rails.clear();
+        assert!(rejection(&board).contains("has no rails"));
+    }
+
+    #[test]
+    fn rejects_duplicate_rails_and_ports() {
+        let mut board = valid();
+        let duplicate = board.rails[0].clone();
+        board.rails.push(duplicate);
+        assert!(rejection(&board).contains("declares rail"));
+
+        let mut board = valid();
+        let duplicate = board.ports[0].clone();
+        board.ports.push(duplicate);
+        assert!(rejection(&board).contains("declares port"));
+    }
+
+    #[test]
+    fn rejects_invalid_rail_numbers() {
+        let mut board = valid();
+        board.rails[0].voltage_v = 0.0;
+        assert!(rejection(&board).contains("invalid voltage"));
+
+        let mut board = valid();
+        board.rails[0].voltage_v = f32::NAN;
+        assert!(rejection(&board).contains("invalid voltage"));
+
+        let mut board = valid();
+        board.rails[0].max_current_a = -1.0;
+        assert!(rejection(&board).contains("invalid current limit"));
+    }
+
+    #[test]
+    fn rejects_unknown_or_lower_voltage_parents() {
+        let mut board = valid();
+        board.rails[1].parent = Some("ghost".to_string());
+        assert!(rejection(&board).contains("unknown parent"));
+
+        let mut board = valid();
+        board.rails[0].parent = Some("vcore".to_string());
+        board.rails[0].converter = None;
+        assert!(rejection(&board).contains("lower voltage parent"));
+    }
+
+    #[test]
+    fn rejects_a_converter_without_a_parent() {
+        let mut board = valid();
+        board.rails[0].converter = Some(Converter {
+            efficiency: 0.9,
+            max_current_a: 8.0,
+        });
+        assert!(rejection(&board).contains("converter but no parent rail"));
+    }
+
+    #[test]
+    fn rejects_converter_numbers_out_of_range() {
+        for efficiency in [0.0, 1.5] {
+            let mut board = valid();
+            board.rails[1].converter = Some(Converter {
+                efficiency,
+                max_current_a: 20.0,
+            });
+            assert!(
+                rejection(&board).contains("efficiency outside"),
+                "{efficiency}"
+            );
+        }
+
+        let mut board = valid();
+        board.rails[1].converter = Some(Converter {
+            efficiency: 0.9,
+            max_current_a: 30.0,
+        });
+        assert!(rejection(&board).contains("converter is limited to"));
+    }
+
+    #[test]
+    fn rejects_a_voltage_change_without_a_converter() {
+        let mut board = valid();
+        board.rails[1].converter = None;
+        assert!(rejection(&board).contains("without a converter"));
+    }
+
+    #[test]
+    fn rejects_a_parent_cycle_of_one() {
+        let mut board = valid();
+        board.rails[0].parent = Some("vin".to_string());
+        assert!(rejection(&board).contains("parent cycle"));
+    }
+
+    #[test]
+    fn rejects_ports_with_bad_numbers() {
+        let mut board = valid();
+        board.ports[1].count = 0;
+        assert!(rejection(&board).contains("zero connectors"));
+
+        let mut board = valid();
+        board.ports[1].max_current_a = f32::NAN;
+        assert!(rejection(&board).contains("invalid current rating"));
+
+        let mut board = valid();
+        board.ports[1].max_current_a = 9.0;
+        assert!(rejection(&board).contains("which only supplies"));
+    }
+
+    #[test]
+    fn rejects_power_ports_pointing_the_wrong_way() {
+        let mut board = valid();
+        board.ports[0].direction = PortDirection::Out;
+        assert!(rejection(&board).contains("power_in"));
+
+        let mut board = valid();
+        board.ports[1].kind = PortKind::PowerOut;
+        board.ports[1].direction = PortDirection::In;
+        assert!(rejection(&board).contains("power_out"));
+    }
+
+    #[test]
+    fn power_boards_need_an_input_but_a_battery_does_not() {
+        let mut board = valid();
+        board.ports.retain(|port| port.id != "usbc");
+        assert!(rejection(&board).contains("has no power input"));
+
+        board.kind = BoardKind::Battery;
+        board.validate().unwrap();
+    }
+
+    #[test]
+    fn a_can_bus_needs_channels_bitrate_and_ports() {
+        let can = CanBus {
+            channels: 4,
+            bitrate: 1_000_000,
+            protocol: "DM".to_string(),
+            master_id_offset: 16,
+        };
+
+        let mut board = valid();
+        board.can = Some(CanBus {
+            channels: 0,
+            ..can.clone()
+        });
+        assert!(rejection(&board).contains("zero channels"));
+
+        let mut board = valid();
+        board.can = Some(CanBus {
+            bitrate: 0,
+            ..can.clone()
+        });
+        assert!(rejection(&board).contains("zero bitrate"));
+
+        let mut board = valid();
+        board.can = Some(can);
+        assert!(rejection(&board).contains("no CAN ports"));
+
+        board.ports.push(Port {
+            id: "can_a".to_string(),
+            kind: PortKind::Can,
+            direction: PortDirection::Bidirectional,
+            rail: "vin".to_string(),
+            max_current_a: 0.5,
+            count: 1,
+            connector: "GH1.25".to_string(),
+            source: "test".to_string(),
+        });
+        board.validate().unwrap();
+    }
+
+    #[test]
+    fn rail_load_sums_every_output_connector() {
+        let mut board = valid();
+        board.ports.push(Port {
+            id: "xt30".to_string(),
+            kind: PortKind::PowerOut,
+            direction: PortDirection::Out,
+            rail: "vin".to_string(),
+            max_current_a: 2.0,
+            count: 3,
+            connector: "XT30".to_string(),
+            source: "test".to_string(),
+        });
+        assert!((board.rail_load_a("vin") - 6.0).abs() < 1e-6);
+        board.validate().unwrap();
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let yaml = format!("{MINIMAL}\nunknown_key: 1\n");
+        assert!(BoardSpec::from_yaml_str(&yaml).is_err());
+    }
+
+    #[test]
+    fn every_kind_has_a_name() {
+        assert_eq!(BoardKind::Compute.as_str(), "compute");
+        assert_eq!(BoardKind::PowerHub.as_str(), "power_hub");
+        assert_eq!(BoardKind::Battery.as_str(), "battery");
+        assert_eq!(BoardKind::Sensor.as_str(), "sensor");
+
+        assert_eq!(PortKind::PowerIn.as_str(), "power_in");
+        assert_eq!(PortKind::PowerOut.as_str(), "power_out");
+        assert_eq!(PortKind::Can.as_str(), "can");
+        assert_eq!(PortKind::Ethernet.as_str(), "ethernet");
+        assert_eq!(PortKind::Usb.as_str(), "usb");
+        assert_eq!(PortKind::Serial.as_str(), "serial");
+        assert_eq!(PortKind::Fan.as_str(), "fan");
+        assert_eq!(PortKind::Debug.as_str(), "debug");
+    }
 }

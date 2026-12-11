@@ -224,4 +224,23 @@ mod tests {
             offset += bytes.len();
         }
     }
+
+    #[test]
+    fn the_master_reads_what_the_driver_writes() {
+        let mut pty = PtySerial::open().expect("a PTY pair");
+        let mut buffer = [0u8; 16];
+        // Nothing has been written yet, so the non-blocking read returns zero.
+        assert_eq!(pty.read(&mut buffer).expect("read"), 0);
+
+        let path = pty.slave_path().to_path_buf();
+        let mut writer = File::options()
+            .write(true)
+            .open(&path)
+            .expect("opening the slave for writing");
+        writer.write_all(b"hello").expect("write");
+        writer.flush().expect("flush");
+
+        let count = pty.read(&mut buffer).expect("read");
+        assert_eq!(&buffer[..count], b"hello");
+    }
 }

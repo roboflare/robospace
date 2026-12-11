@@ -803,4 +803,108 @@ mod tests {
             assert_eq!(frame[7], tail);
         }
     }
+
+    #[test]
+    fn every_error_code_round_trips_and_is_named() {
+        for error in [
+            DmError::Disabled,
+            DmError::Enabled,
+            DmError::OverVoltage,
+            DmError::UnderVoltage,
+            DmError::OverCurrent,
+            DmError::MosOverTemp,
+            DmError::CoilOverTemp,
+            DmError::LostConnection,
+            DmError::OverLoad,
+            DmError::Unknown(0x42),
+        ] {
+            assert_eq!(DmError::from_code(error.code()), error);
+            assert!(!error.as_str().is_empty());
+        }
+        assert_eq!(DmError::Unknown(0x42).as_str(), "unknown");
+        assert_eq!(DmError::from_code(0x42), DmError::Unknown(0x42));
+        assert!(!DmError::Enabled.is_fault());
+        assert!(!DmError::Disabled.is_fault());
+        assert!(DmError::OverLoad.is_fault());
+
+        assert_eq!(DmModel::Dm4340p48v.name(), "DM4340P_48V");
+        assert_eq!(DmModel::Dm10010l48v.name(), "DM10010L_48V");
+    }
+
+    #[test]
+    fn a_motor_reports_its_state_and_coasts_when_disabled() {
+        let mut motor = DmMotor::new(3, DmModel::Dm4340p48v, 0.25);
+        assert_eq!(motor.id(), 3);
+        assert_eq!(motor.model(), DmModel::Dm4340p48v);
+        assert_eq!(motor.limits(), DmModel::Dm4340p48v.limits());
+        assert_eq!(motor.zero_offset(), 0.25);
+        assert!(!motor.is_enabled());
+        assert_eq!(motor.temperature_c(), 25.0);
+
+        motor.set_state(0.1, 0.2, 0.3);
+        assert_eq!(motor.position(), 0.1);
+        assert_eq!(motor.velocity(), 0.2);
+        assert_eq!(motor.torque(), 0.3);
+        motor.set_temperature_c(60.0);
+        assert_eq!(motor.temperature_c(), 60.0);
+
+        // A disabled motor ignores the command and coasts to rest.
+        let feedback = motor.step(
+            0.01,
+            &MitCommand {
+                position: 1.0,
+                kp: 100.0,
+                ..MitCommand::default()
+            },
+            0.0,
+        );
+        assert_eq!(feedback.error, Some(DmError::Disabled));
+        assert_eq!(motor.torque(), 0.0);
+        assert!(
+            motor.velocity() <= 0.2,
+            "the joint must slow down: {}",
+            motor.velocity()
+        );
+
+        // A non-positive step reports the state without integrating.
+        let before = motor.position();
+        let feedback = motor.step(0.0, &MitCommand::default(), 0.0);
+        assert_eq!(motor.position(), before);
+        assert_eq!(feedback.position, before + 0.25);
+        assert!(
+            motor
+                .step(f32::NAN, &MitCommand::default(), 0.0)
+                .position
+                .is_finite()
+        );
+
+        // Disabling an enabled motor drops the torque immediately.
+        motor.set_enabled(true);
+        assert!(motor.is_enabled());
+        motor.step(
+            0.001,
+            &MitCommand {
+                kp: 100.0,
+                position: 1.0,
+                ..MitCommand::default()
+            },
+            0.0,
+        );
+        motor.set_enabled(false);
+        assert_eq!(motor.torque(), 0.0);
+
+        // Feedback survives a round trip through the wire format; both the
+        // encoder and the decoder report the joint frame plus the zero offset.
+        let expected = motor.feedback();
+        let decoded = motor.decode(&motor.encode_feedback());
+        assert!(
+            (decoded.position - expected.position).abs() < 1e-3,
+            "{decoded:?}"
+        );
+        assert!(
+            (decoded.velocity - expected.velocity).abs() < 0.05,
+            "{decoded:?}"
+        );
+        assert_eq!(decoded.mos_temp_c, 60.0);
+    }
 }

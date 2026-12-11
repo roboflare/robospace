@@ -38,6 +38,8 @@ nix.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 default = ["policy"]

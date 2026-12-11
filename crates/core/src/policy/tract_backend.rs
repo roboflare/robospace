@@ -135,4 +135,59 @@ mod tests {
             .to_string();
         assert!(error.contains("policy.onnx"), "{error}");
     }
+
+    #[test]
+    fn a_file_that_is_not_a_model_is_reported_with_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.onnx");
+        std::fs::write(&path, b"not a protobuf").unwrap();
+        let error = TractBackend::load(&path).unwrap_err().to_string();
+        assert!(error.contains("broken.onnx"), "{error}");
+    }
+
+    /// The official policy, when the pinned bundle is installed.
+    fn published_policy() -> Option<std::path::PathBuf> {
+        let layout = crate::assets::AssetLayout::discover();
+        let path = layout.bundle_dir().join("models/policy.onnx");
+        path.is_file().then_some(path)
+    }
+
+    #[test]
+    fn a_published_policy_loads_runs_and_reports_its_shape() {
+        let Some(path) = published_policy() else {
+            eprintln!(
+                "skipping a_published_policy_loads_runs_and_reports_its_shape: no bundle installed"
+            );
+            return;
+        };
+        let mut backend = TractBackend::load(&path).expect("the official policy loads");
+        assert_eq!(backend.name(), "tract");
+        assert!(format!("{backend:?}").contains("TractBackend"));
+
+        let input_dim = backend.input_dim();
+        let output_dim = backend.output_dim();
+        assert!(input_dim > 0 && output_dim > 0);
+
+        let mut values = vec![0.0f32; output_dim];
+        backend
+            .run(&vec![0.0f32; input_dim], &mut values)
+            .expect("inference");
+        assert!(values.iter().all(|value| value.is_finite()));
+
+        // An input of the wrong width is refused by the graph rather than run.
+        let error = backend
+            .run(&vec![0.0f32; input_dim + 1], &mut values)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("model"), "{error}");
+
+        if output_dim > 1 {
+            let mut short = vec![0.0f32; output_dim - 1];
+            let error = backend
+                .run(&vec![0.0f32; input_dim], &mut short)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("expected"), "{error}");
+        }
+    }
 }

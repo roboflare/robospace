@@ -564,3 +564,25 @@ impl ModelSelection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ModelSelection;
+
+    #[test]
+    fn a_selection_parses_from_its_flag_value() {
+        assert_eq!(ModelSelection::parse("none").unwrap(), ModelSelection::None);
+        assert_eq!(
+            ModelSelection::parse("default").unwrap(),
+            ModelSelection::Default
+        );
+        assert_eq!(ModelSelection::parse("all").unwrap(), ModelSelection::All);
+    }
+
+    #[test]
+    fn an_unknown_selection_names_the_three_accepted_values() {
+        let error = ModelSelection::parse("everything").unwrap_err().to_string();
+        assert!(error.contains("unknown model selection"), "{error}");
+        assert!(error.contains("none, default or all"), "{error}");
+    }
+}

@@ -315,5 +315,144 @@ mod tests {
         assert!(read_asset("/api/assets/abc", &layout).is_err());
         assert!(read_asset("/api/assets/abc/def/extra", &layout).is_err());
         assert!(read_asset("not-a-url", &layout).is_err());
+        assert!(read_asset("/api/assets/unknown/thing.png", &layout).is_err());
+    }
+
+    /// A PNG encoded in memory, so the decoder is tested without the bundle.
+    fn png_bytes(
+        width: u32,
+        height: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(data).expect("png data");
+        }
+        out
+    }
+
+    #[test]
+    fn an_eight_bit_height_field_decodes_to_unit_samples() {
+        let bytes = png_bytes(
+            2,
+            2,
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            &[0, 51, 102, 255],
+        );
+        let (width, height, samples) = decode_heights(&bytes).unwrap();
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(samples[0], 0.0);
+        assert!((samples[1] - 0.2).abs() < 1e-6);
+        assert!((samples[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_sixteen_bit_height_field_decodes_to_unit_samples() {
+        let mut data = Vec::new();
+        for value in [0u16, 32_767, 65_535] {
+            data.extend_from_slice(&value.to_be_bytes());
+        }
+        let bytes = png_bytes(
+            3,
+            1,
+            png::ColorType::Grayscale,
+            png::BitDepth::Sixteen,
+            &data,
+        );
+        let (_, _, samples) = decode_heights(&bytes).unwrap();
+        assert_eq!(samples[0], 0.0);
+        assert!((samples[1] - 0.5).abs() < 1e-3);
+        assert!((samples[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_channel_layout_uses_the_first_channel() {
+        for (color, channels) in [
+            (png::ColorType::Grayscale, 1usize),
+            (png::ColorType::GrayscaleAlpha, 2),
+            (png::ColorType::Rgb, 3),
+            (png::ColorType::Rgba, 4),
+        ] {
+            let data: Vec<u8> = (0..4u8)
+                .flat_map(|index| {
+                    let mut pixel = vec![0u8; channels];
+                    pixel[0] = index * 60;
+                    pixel
+                })
+                .collect();
+            let bytes = png_bytes(2, 2, color, png::BitDepth::Eight, &data);
+            let (_, _, samples) = decode_heights(&bytes).unwrap();
+            assert_eq!(samples.len(), 4, "{color:?}");
+            assert!((samples[2] - 120.0 / 255.0).abs() < 1e-6, "{color:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_png_is_reported() {
+        let error = decode_heights(b"not a png").unwrap_err();
+        assert!(error.contains("not a PNG"), "{error}");
+    }
+
+    #[test]
+    fn an_unsupported_bit_depth_is_reported() {
+        let bytes = png_bytes(
+            2,
+            2,
+            png::ColorType::Grayscale,
+            png::BitDepth::Four,
+            &[0x00, 0x0F],
+        );
+        let error = decode_heights(&bytes).unwrap_err();
+        assert!(error.contains("bit depth"), "{error}");
+    }
+
+    #[test]
+    fn a_height_field_without_an_image_is_reported() {
+        let scene = TerrainScene {
+            terrain: Terrain::Rough,
+            kind: TerrainKind::Hfield,
+            image: None,
+            size: [4.0, 4.0, 0.3, 0.1],
+            position: [0.0; 3],
+            boxes: Vec::new(),
+        };
+        let layout = AssetLayout::discover();
+        let error = build_terrain(&scene, &layout).unwrap_err();
+        assert!(error.contains("no image"), "{error}");
+    }
+
+    #[test]
+    fn the_pinned_height_field_builds_a_mesh() {
+        let layout = AssetLayout::discover();
+        let entry = manifest::FILES
+            .iter()
+            .find(|file| file.bundle_path.ends_with(".png"))
+            .expect("the pinned bundle declares a height field");
+        if !layout.bundle_dir().join(entry.bundle_path).is_file() {
+            eprintln!("skipping the_pinned_height_field_builds_a_mesh: no bundle installed");
+            return;
+        }
+        // The URL's last segment has to be the file's own name: the loader
+        // checks it against the pinned path for that hash.
+        let name = entry.bundle_path.rsplit('/').next().expect("a file name");
+        let scene = TerrainScene {
+            terrain: Terrain::Rough,
+            kind: TerrainKind::Hfield,
+            image: Some(format!("/api/assets/{}/{name}", entry.sha256)),
+            size: [4.0, 4.0, 0.3, 0.1],
+            position: [0.0; 3],
+            boxes: Vec::new(),
+        };
+        let mesh = build_terrain(&scene, &layout).expect("the height field builds");
+        assert!(!mesh.vertices.is_empty());
+        assert!(!mesh.indices.is_empty());
+        assert!(mesh.vertices.iter().all(|vertex| vertex.normal[2] > 0.0));
     }
 }

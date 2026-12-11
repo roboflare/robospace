@@ -122,4 +122,27 @@ mod tests {
         assert!(frame.dlc == 8);
         assert_eq!(frame.payload(), &[1, 2, 3, 4, 5, 6, 7, 8]);
     }
+
+    #[test]
+    fn a_wire_frame_converts_to_the_bus_frame() {
+        let standard = socketcan::CanFrame::new(
+            Id::Standard(StandardId::new(0x13).unwrap()),
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+        )
+        .unwrap();
+        let frame = convert(&standard);
+        assert_eq!(frame.id, 0x13);
+        assert_eq!(frame.dlc, 8);
+        assert_eq!(frame.payload(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+        let extended = socketcan::CanFrame::new(
+            Id::Extended(ExtendedId::new(0x1FFF_FFFF).unwrap()),
+            &[9, 10],
+        )
+        .unwrap();
+        let frame = convert(&extended);
+        assert_eq!(frame.id, 0x1FFF_FFFF);
+        assert_eq!(frame.dlc, 2);
+        assert_eq!(frame.payload(), &[9, 10]);
+    }
 }

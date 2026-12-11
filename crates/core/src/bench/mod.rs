@@ -374,4 +374,138 @@ mod tests {
         assert_eq!(cases[3].velocity, 0.6);
         assert_eq!(cases[3].seed, 1);
     }
+
+    #[test]
+    fn a_failed_case_keeps_the_error_and_the_identity() {
+        let case = case(0.4, 7);
+        let failed = BenchCaseResult::failed(
+            &case,
+            Scenario::WalkTurn,
+            Error::Policy("the policy aborted".to_string()),
+        );
+
+        assert!(!failed.passed());
+        assert!(!failed.fell);
+        assert_eq!(failed.scenario, "walk-turn");
+        assert_eq!(failed.velocity, 0.4);
+        assert_eq!(failed.seed, 7);
+        assert_eq!(failed.terrain, Terrain::Flat);
+        assert_eq!(failed.distance_m, 0.0);
+        assert_eq!(failed.gait, GaitMetrics::default());
+        assert_eq!(failed.odom, OdomState::default());
+        assert_eq!(failed.policy, PolicyState::default());
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("the policy aborted"),
+            "{:?}",
+            failed.error
+        );
+    }
+
+    #[test]
+    fn the_report_round_trips_through_json() {
+        let report = report(vec![result(0.3, 1.5, false)]);
+        let text = report.to_json().unwrap();
+        assert!(text.contains("\"scenario\": \"walk-straight\""), "{text}");
+        let parsed: BenchReport = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, report);
+    }
+
+    #[test]
+    fn an_empty_grid_is_rejected() {
+        let job = BenchJob {
+            layout: AssetLayout::at(std::env::temp_dir().join("robospace-bench-empty")),
+            request: PolicyRequest::default(),
+            scenario: Scenario::WalkStraight,
+            cases: Vec::new(),
+            expectations: Expectations::default(),
+            obs_noise: BenchJob::DEFAULT_OBS_NOISE,
+            act_latency_ms: BenchJob::DEFAULT_ACT_LATENCY_MS,
+            init_jitter: BenchJob::DEFAULT_INIT_JITTER,
+            jobs: 1,
+        };
+        let error = run(&job).unwrap_err().to_string();
+        assert!(error.contains("no cases"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_bundle_fails_before_any_physics_runs() {
+        let root = crate::assets::tests_support::scratch("bench-missing");
+        let job = BenchJob {
+            layout: AssetLayout::at(&root),
+            request: PolicyRequest::default(),
+            scenario: Scenario::WalkStraight,
+            cases: vec![case(0.3, 1)],
+            expectations: Expectations::default(),
+            obs_noise: BenchJob::DEFAULT_OBS_NOISE,
+            act_latency_ms: BenchJob::DEFAULT_ACT_LATENCY_MS,
+            init_jitter: BenchJob::DEFAULT_INIT_JITTER,
+            jobs: 1,
+        };
+        let error = run(&job).unwrap_err().to_string();
+        assert!(error.contains("no asset bundle"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_default_worker_count_stays_within_the_memory_budget() {
+        let jobs = BenchJob::default_jobs();
+        assert!((1..=4).contains(&jobs), "{jobs}");
+    }
+
+    /// The full path needs the pinned bundle and MuJoCo; without either the
+    /// test reports why it was skipped, like the other acceptance tests.
+    #[cfg(feature = "mujoco")]
+    #[test]
+    fn a_one_case_grid_runs_end_to_end() {
+        let layout = AssetLayout::discover();
+        let installed = layout
+            .verify(crate::assets::ModelSelection::Default, false)
+            .map(|report| report.is_ok())
+            .unwrap_or(false);
+        if !installed {
+            eprintln!(
+                "skipping a_one_case_grid_runs_end_to_end: no verified bundle under {}",
+                layout.root().display()
+            );
+            return;
+        }
+
+        let job = BenchJob {
+            layout,
+            request: PolicyRequest::default(),
+            scenario: Scenario::StandBalance,
+            cases: vec![BenchCase {
+                velocity: 0.0,
+                terrain: Terrain::Flat,
+                seed: 3,
+                duration_s: 0.2,
+            }],
+            expectations: Expectations {
+                min_distance_m: 0.0,
+                ..Expectations::default()
+            },
+            obs_noise: BenchJob::DEFAULT_OBS_NOISE,
+            act_latency_ms: BenchJob::DEFAULT_ACT_LATENCY_MS,
+            init_jitter: BenchJob::DEFAULT_INIT_JITTER,
+            jobs: 1,
+        };
+
+        let report = run(&job).unwrap();
+        assert_eq!(report.schema, SCHEMA_VERSION);
+        assert_eq!(report.scenario, "stand-balance");
+        assert_eq!(report.cases.len(), 1);
+        assert_eq!(report.cases[0].seed, 3);
+        assert_eq!(report.cases[0].terrain, Terrain::Flat);
+        assert!(
+            report.cases[0].error.is_none(),
+            "the case must run: {:?}",
+            report.cases[0].error
+        );
+        assert_eq!(report.expectations.len(), 8);
+        assert!(report.ok(), "{:?}", report.failures().collect::<Vec<_>>());
+    }
 }

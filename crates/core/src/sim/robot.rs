@@ -595,7 +595,7 @@ fn apply_element(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SNIPPET: &str = r#"
@@ -690,10 +690,331 @@ mod tests {
         assert_eq!(parse_vector("1 2 3", [0.0; 3]), [1.0, 2.0, 3.0]);
         assert_eq!(parse_vector("1 2", [9.0; 3]), [1.0, 2.0, 9.0]);
         assert_eq!(parse_vector("", [7.0; 3]), [7.0; 3]);
+        // A chunk that is not a number keeps the default for that axis.
+        assert_eq!(parse_vector("1 x 3", [9.0; 3]), [1.0, 9.0, 3.0]);
+    }
+
+    #[test]
+    fn an_empty_joint_element_is_collected_and_other_empty_elements_are_ignored() {
+        let robot = parse_urdf(
+            r#"
+<robot name="empties">
+  <link name="base_link"/>
+  <joint name="fixed_joint" type="fixed"/>
+  <gazebo/>
+</robot>
+"#,
+        )
+        .unwrap();
+        assert_eq!(robot.name, "empties");
+        assert_eq!(robot.links.len(), 1);
+        assert_eq!(robot.joints.len(), 1);
+        assert_eq!(robot.joints[0].name, "fixed_joint");
+        assert_eq!(robot.joints[0].kind, "fixed");
+    }
+
+    #[test]
+    fn a_short_motor_model_table_is_reported() {
+        let mut config = config();
+        config.motors.motor_model.truncate(1);
+        let error = binding_for(JOINT_COUNT - 1, &config)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("motor_model"), "{error}");
     }
 
     #[test]
     fn rejects_malformed_xml() {
         assert!(parse_urdf("<robot name='x'><link></robot>").is_err());
+    }
+
+    /// A configuration whose tables are long enough for every joint.
+    pub(crate) fn config() -> RobotConfig {
+        let mut config = RobotConfig::default();
+        config.motors.motor_id = (1..=JOINT_COUNT as u16).collect();
+        config.motors.motor_num = vec![6, 7, 5, 5];
+        config.motors.motor_model = (0..JOINT_COUNT as u8).map(|index| index % 2).collect();
+        config.motors.motor_zero_offset = vec![0.0; JOINT_COUNT];
+        config.robot.motor_sign = vec![1; JOINT_COUNT];
+        config.robot.urdf2motor = (0..JOINT_COUNT).collect();
+        config.robot.close_chain_motor_idx = vec![21, 22];
+        config
+    }
+
+    /// A mesh that really is in the pinned bundle, referenced the way the URDF
+    /// references it (`../meshes/<name>`).
+    fn mesh_entry() -> &'static assets::manifest::PinnedFile {
+        assets::manifest::FILES
+            .iter()
+            .find(|file| file.bundle_path.starts_with("description/meshes/"))
+            .expect("the pinned bundle has at least one mesh")
+    }
+
+    fn mesh_filename() -> String {
+        format!("../{}", &mesh_entry().bundle_path["description/".len()..])
+    }
+
+    fn revolute(name: &str, parent: &str, child: &str) -> RawJoint {
+        RawJoint {
+            name: name.to_string(),
+            kind: "revolute".to_string(),
+            parent: parent.to_string(),
+            child: child.to_string(),
+            axis: [0.0, 1.0, 0.0],
+            origin_xyz: [0.0, 0.0, -0.1],
+            origin_rpy: [0.0, 0.0, 0.0],
+            lower: Some(-1.0),
+            upper: Some(1.0),
+            effort: Some(60.0),
+            velocity: Some(20.0),
+        }
+    }
+
+    /// `JOINT_COUNT` actuated joints in canonical order, one fixed joint, and
+    /// every link sharing one mesh.
+    fn canonical() -> RawRobot {
+        let mut links = vec![RawLink {
+            name: "base_link".to_string(),
+            mass: 5.0,
+            com: [0.0, 0.0, 0.1],
+            mesh: Some(mesh_filename()),
+        }];
+        let mut joints = Vec::new();
+        for (index, name) in JOINT_NAMES.iter().enumerate() {
+            links.push(RawLink {
+                name: format!("link_{index}"),
+                mass: 0.5,
+                com: [0.0; 3],
+                mesh: Some(mesh_filename()),
+            });
+            joints.push(revolute(name, "base_link", &format!("link_{index}")));
+        }
+        joints.push(RawJoint {
+            name: "tool_joint".to_string(),
+            kind: "fixed".to_string(),
+            parent: "link_0".to_string(),
+            child: "tool_link".to_string(),
+            ..RawJoint::default()
+        });
+        links.push(RawLink {
+            name: "tool_link".to_string(),
+            mass: 0.2,
+            com: [0.0; 3],
+            mesh: None,
+        });
+        RawRobot {
+            name: "demo".to_string(),
+            links,
+            joints,
+        }
+    }
+
+    /// A complete model other modules' tests can build without the bundle.
+    pub(crate) fn canonical_model() -> RobotModel {
+        RobotModel::from_parts(canonical(), &config()).expect("canonical description")
+    }
+
+    #[test]
+    fn builds_a_model_from_a_canonical_description() {
+        let model = RobotModel::from_parts(canonical(), &config()).unwrap();
+
+        assert_eq!(model.name, "demo");
+        assert_eq!(model.base_link, "base_link");
+        assert_eq!(model.links.len(), JOINT_COUNT + 2);
+        assert_eq!(model.joints.len(), JOINT_COUNT + 1);
+        assert_eq!(model.actuated().count(), JOINT_COUNT);
+        assert!((model.total_mass() - (5.0 + 0.5 * JOINT_COUNT as f32 + 0.2)).abs() < 1e-6);
+
+        let joint = model.joint(JOINT_NAMES[3]).expect("joint by name");
+        assert_eq!(joint.index, Some(3));
+        assert_eq!(joint.kind, "revolute");
+        assert_eq!(joint.limits, Some([-1.0, 1.0]));
+        assert_eq!(joint.axis, [0.0, 1.0, 0.0]);
+        assert!(model.joint("no_such_joint").is_none());
+
+        let fixed = model.joint("tool_joint").expect("fixed joint");
+        assert_eq!(fixed.index, None);
+        assert_eq!(fixed.limits, None);
+        assert!(fixed.motor.is_none());
+
+        let binding = model.binding(0).expect("motor binding");
+        assert_eq!(binding.id, 1);
+        assert_eq!(binding.channel, 0);
+        assert_eq!(binding.sign, 1.0);
+        assert_eq!(binding.zero_offset, 0.0);
+        assert!(!binding.close_chain);
+        assert!(model.binding(JOINT_COUNT).is_none());
+        assert!(model.binding(21).unwrap().close_chain);
+        assert_eq!(model.limits(0), Some([-1.0, 1.0]));
+        assert!(model.limits(JOINT_COUNT).is_none());
+
+        // Every link shares one mesh, so the scene deduplicates it.
+        assert_eq!(model.scene.meshes.len(), 1);
+        let mesh = &model.scene.meshes[0];
+        assert_eq!(mesh.sha256, mesh_entry().sha256);
+        assert_eq!(mesh.path, mesh_entry().bundle_path);
+        assert_eq!(
+            mesh.url,
+            format!(
+                "/api/assets/{}/{}",
+                mesh_entry().sha256,
+                mesh_entry().bundle_path.rsplit('/').next().unwrap()
+            )
+        );
+        assert_eq!(model.scene.links[0].mesh, Some(0));
+        assert_eq!(
+            model.scene.links.last().unwrap().mesh,
+            None,
+            "a link without a visual mesh has no scene mesh"
+        );
+        assert_eq!(model.scene.base_link, "base_link");
+        assert_eq!(model.scene.joints.len(), JOINT_COUNT + 1);
+        assert_eq!(model.scene.joints[0].index, Some(0));
+        assert_eq!(model.scene.joints[0].motor_id, Some(1));
+        assert_eq!(model.scene.joints[0].can_channel, Some(0));
+        assert_eq!(model.scene.joints[0].default_angle, 0.0);
+    }
+
+    #[test]
+    fn rejects_a_description_without_links() {
+        let raw = RawRobot {
+            name: "empty".to_string(),
+            ..RawRobot::default()
+        };
+        let error = RobotModel::from_parts(raw, &config()).unwrap_err();
+        assert!(error.to_string().contains("no links"), "{error}");
+    }
+
+    #[test]
+    fn rejects_the_wrong_number_of_actuated_joints() {
+        let raw = RawRobot {
+            name: "short".to_string(),
+            links: vec![RawLink {
+                name: "base_link".to_string(),
+                ..RawLink::default()
+            }],
+            joints: vec![revolute(JOINT_NAMES[0], "base_link", "link_0")],
+        };
+        let error = RobotModel::from_parts(raw, &config()).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("1 actuated joints"), "{text}");
+        assert!(text.contains(&JOINT_COUNT.to_string()), "{text}");
+    }
+
+    #[test]
+    fn rejects_a_reordered_joint_list() {
+        let mut raw = canonical();
+        raw.joints.swap(0, 1);
+        let error = RobotModel::from_parts(raw, &config()).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("joint order is the ABI"), "{text}");
+        assert!(text.contains(JOINT_NAMES[0]), "{text}");
+    }
+
+    #[test]
+    fn rejects_a_mesh_that_is_not_in_the_pinned_bundle() {
+        let mut raw = canonical();
+        raw.links[0].mesh = Some("../meshes/not_in_the_bundle.STL".to_string());
+        let error = RobotModel::from_parts(raw, &config()).unwrap_err();
+        assert!(
+            error.to_string().contains("not part of the pinned bundle"),
+            "{error}"
+        );
+
+        let mut raw = canonical();
+        raw.links[0].mesh = Some("../../../outside.STL".to_string());
+        let error = RobotModel::from_parts(raw, &config()).unwrap_err();
+        assert!(error.to_string().contains("escapes the bundle"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_description_without_a_base_link() {
+        let mut raw = canonical();
+        // Every link becomes someone's child, so no base can be found.
+        raw.links.truncate(2);
+        raw.links[0].name = "a".to_string();
+        raw.links[1].name = "b".to_string();
+        raw.joints[0].parent = "b".to_string();
+        raw.joints[0].child = "a".to_string();
+        raw.joints[1].parent = "a".to_string();
+        raw.joints[1].child = "b".to_string();
+        let error = RobotModel::from_parts(raw, &config()).unwrap_err();
+        assert!(error.to_string().contains("no base link"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_contract_without_the_motor_tables() {
+        let mut broken = config();
+        broken.robot.urdf2motor.clear();
+        let error = RobotModel::from_parts(canonical(), &broken).unwrap_err();
+        assert!(
+            error.to_string().contains("urdf2motor has no entry"),
+            "{error}"
+        );
+
+        let mut broken = config();
+        broken.motors.motor_id.clear();
+        let error = RobotModel::from_parts(canonical(), &broken).unwrap_err();
+        assert!(
+            error.to_string().contains("motor_id has no entry"),
+            "{error}"
+        );
+
+        let mut broken = config();
+        broken.motors.motor_model.clear();
+        let error = RobotModel::from_parts(canonical(), &broken).unwrap_err();
+        assert!(
+            error.to_string().contains("motor_model has no entry"),
+            "{error}"
+        );
+
+        let mut broken = config();
+        broken.motors.motor_num.clear();
+        let error = RobotModel::from_parts(canonical(), &broken).unwrap_err();
+        assert!(error.to_string().contains("outside the"), "{error}");
+    }
+
+    #[test]
+    fn load_reports_io_and_parse_errors() {
+        let root = assets::tests_support::scratch("robot-load");
+        let missing = RobotModel::load(&root.join("absent.urdf"), &config()).unwrap_err();
+        assert!(missing.to_string().contains("io error"), "{missing}");
+
+        let broken = root.join("broken.urdf");
+        std::fs::write(&broken, "<robot name='x'><link></robot>").unwrap();
+        let error = RobotModel::load(&broken, &config())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("broken.urdf"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn load_parses_the_pinned_description_when_it_is_installed() {
+        let layout = assets::AssetLayout::discover();
+        let urdf = layout.bundle_dir().join("description/urdf/rpo.urdf");
+        let contract = layout.bundle_dir().join("robot.yaml");
+        if !urdf.is_file() || !contract.is_file() {
+            eprintln!(
+                "skipping load_parses_the_pinned_description_when_it_is_installed: \
+                 no bundle under {}",
+                layout.root().display()
+            );
+            return;
+        }
+
+        let config = RobotConfig::load(&contract).unwrap();
+        let model = RobotModel::load(&urdf, &config).unwrap();
+        assert_eq!(model.actuated().count(), JOINT_COUNT);
+        assert_eq!(
+            model
+                .actuated()
+                .map(|joint| joint.name.as_str())
+                .collect::<Vec<_>>(),
+            JOINT_NAMES
+        );
+        assert!(model.total_mass() > 1.0);
+        assert!(model.scene.meshes.len() > 1);
+        assert_eq!(model.scene.schema, crate::SCHEMA_VERSION);
     }
 }

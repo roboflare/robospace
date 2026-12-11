@@ -770,4 +770,140 @@ mod tests {
         );
         insta::assert_snapshot!("ros_cdr_string", hex(&string("hello").expect("encode")));
     }
+
+    #[test]
+    fn a_payload_without_an_encapsulation_header_is_rejected() {
+        let error = Reader::new(&[0x00, 0x01]).unwrap_err().to_string();
+        assert!(error.contains("encapsulation header"), "{error}");
+    }
+
+    #[test]
+    fn an_unsupported_encapsulation_is_rejected() {
+        let mut bytes = CDR_LE.to_vec();
+        bytes[1] = 0x00;
+        let error = Reader::new(&bytes).unwrap_err().to_string();
+        assert!(error.contains("unsupported CDR encapsulation"), "{error}");
+    }
+
+    #[test]
+    fn a_reader_reports_offsets_past_the_end() {
+        let bytes = CDR_LE.to_vec();
+        let mut reader = Reader::new(&bytes).unwrap();
+        let error = reader.take(4).unwrap_err().to_string();
+        assert!(error.contains("more bytes are needed"), "{error}");
+
+        let mut reader = Reader::new(&bytes).unwrap();
+        reader.pos = 1;
+        let error = reader.take(usize::MAX).unwrap_err().to_string();
+        assert!(error.contains("overflow"), "{error}");
+    }
+
+    #[test]
+    fn a_string_must_be_nul_terminated_and_utf8() {
+        let mut writer = Writer::new();
+        writer.u32(0);
+        let bytes = writer.finish();
+        let mut reader = Reader::new(&bytes).unwrap();
+        assert!(
+            reader
+                .string()
+                .unwrap_err()
+                .to_string()
+                .contains("at least its NUL")
+        );
+
+        let mut writer = Writer::new();
+        writer.u32(2);
+        writer.bytes.extend_from_slice(b"ab");
+        let bytes = writer.finish();
+        let mut reader = Reader::new(&bytes).unwrap();
+        assert!(
+            reader
+                .string()
+                .unwrap_err()
+                .to_string()
+                .contains("NUL terminated")
+        );
+
+        let mut writer = Writer::new();
+        writer.u32(2);
+        writer.bytes.extend_from_slice(&[0xFF, 0x00]);
+        let bytes = writer.finish();
+        let mut reader = Reader::new(&bytes).unwrap();
+        assert!(reader.string().unwrap_err().to_string().contains("UTF-8"));
+    }
+
+    #[test]
+    fn an_over_long_sequence_is_rejected() {
+        let mut writer = Writer::new();
+        let error = writer.sequence_len(usize::MAX).unwrap_err().to_string();
+        assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn the_writer_exposes_the_bytes_it_has_written() {
+        let mut writer = Writer::new();
+        writer.u8(0x2A);
+        assert_eq!(writer.as_bytes().last(), Some(&0x2A));
+    }
+
+    #[test]
+    fn scalars_round_trip_through_the_reader() {
+        let mut writer = Writer::new();
+        writer.u8(7);
+        writer.boolean(true);
+        writer.f32(1.5);
+        let bytes = writer.finish();
+
+        let mut reader = Reader::new(&bytes).unwrap();
+        assert_eq!(reader.u8().unwrap(), 7);
+        assert!(reader.boolean().unwrap());
+        assert_eq!(reader.f32().unwrap(), 1.5);
+
+        let mut writer = Writer::new();
+        writer.boolean(false);
+        let bytes = writer.finish();
+        assert!(!Reader::new(&bytes).unwrap().boolean().unwrap());
+    }
+
+    #[test]
+    fn a_pose_splits_into_translation_and_rotation() {
+        let pose = Pose {
+            position: [1.0, 2.0, 3.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+        };
+        let (translation, rotation) = pose_parts(&pose);
+        assert_eq!(translation, [1.0, 2.0, 3.0]);
+        assert_eq!(rotation, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// A `JointState` whose name and position arrays are as long as asked for,
+    /// without the values mattering: the length check fires first.
+    fn joint_state_of_lengths(names: usize, positions: usize) -> Vec<u8> {
+        let mut writer = Writer::new();
+        writer.header(Time { sec: 1, nanosec: 0 }, "base").unwrap();
+        writer.sequence_len(names).unwrap();
+        for _ in 0..names {
+            writer.string("j").unwrap();
+        }
+        writer.sequence_len(positions).unwrap();
+        for _ in 0..positions {
+            writer.f64(0.0);
+        }
+        writer.finish()
+    }
+
+    #[test]
+    fn a_joint_state_naming_more_joints_than_the_robot_has_is_rejected() {
+        let bytes = joint_state_of_lengths(JOINT_COUNT * 4 + 1, 0);
+        let error = decode_joint_state(&bytes).unwrap_err().to_string();
+        assert!(error.contains("more than the"), "{error}");
+    }
+
+    #[test]
+    fn a_joint_state_positioning_more_joints_than_the_robot_has_is_rejected() {
+        let bytes = joint_state_of_lengths(2, JOINT_COUNT * 4 + 1);
+        let error = decode_joint_state(&bytes).unwrap_err().to_string();
+        assert!(error.contains("more than the"), "{error}");
+    }
 }

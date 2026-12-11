@@ -119,3 +119,39 @@ fn connect(host: &str) -> Result<TcpStream, String> {
     }
     Err(format!("connecting to {host}: {last}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_match_the_documented_setup() {
+        let cli = Cli::try_parse_from(["robospace-agent"]).unwrap();
+        assert_eq!(cli.host, "127.0.0.1:8771");
+        assert_eq!(cli.can, ["can0", "can1", "can2", "can3"]);
+        assert_eq!(cli.imu, "/dev/ttyUSB0");
+        assert_eq!(cli.baud, 921_600);
+        assert!(!cli.loopback);
+    }
+
+    #[test]
+    fn the_loopback_flag_runs_the_round_trip() {
+        let cli = Cli::try_parse_from(["robospace-agent", "--loopback"]).unwrap();
+        run(cli).expect("the in-process round trip must succeed");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_missing_can_interface_names_itself_and_the_setup_script() {
+        let cli = Cli::try_parse_from([
+            "robospace-agent",
+            "--can",
+            "robospace-test-missing-can",
+            "--imu",
+            "none",
+        ])
+        .unwrap();
+        let error = run(cli).expect_err("a missing interface must fail");
+        assert!(error.contains("robospace-test-missing-can"), "{error}");
+    }
+}

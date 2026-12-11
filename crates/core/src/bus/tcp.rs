@@ -252,4 +252,68 @@ mod tests {
         assert_eq!(read_message(&mut stream).expect("read"), None);
         server.join().expect("server thread");
     }
+
+    #[test]
+    fn the_server_accepts_an_agent_and_relays_a_message() {
+        let server = RelayServer::bind("127.0.0.1:0").expect("bind");
+        let address = server.local_addr().expect("addr");
+        assert_eq!(address.ip().to_string(), "127.0.0.1");
+
+        let handle = thread::spawn(move || {
+            let mut connection = server.accept().expect("accept");
+            assert!(connection.peer().ip().is_loopback());
+            let message = connection.recv().expect("recv").expect("message");
+            connection.send(&message).expect("echo");
+            message
+        });
+
+        let mut client = TcpStream::connect(address).expect("connect");
+        let message = RelayMessage::Ping { seq: 11 };
+        write_message(&mut client, &message).expect("write");
+        let echoed = read_message(&mut client).expect("read").expect("echo");
+        assert_eq!(echoed, message);
+        assert_eq!(handle.join().expect("thread"), message);
+    }
+
+    #[test]
+    fn an_oversized_length_prefix_is_rejected() {
+        let listener = StdListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .write_all(&(MAX_MESSAGE as u32 + 1).to_be_bytes())
+                .expect("length");
+        });
+
+        let mut stream = TcpStream::connect(address).expect("connect");
+        let error = read_message(&mut stream).expect_err("oversized");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("exceeds"), "{error}");
+        server.join().expect("thread");
+    }
+
+    #[test]
+    fn a_corrupt_body_is_rejected_by_the_reader() {
+        let listener = StdListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.write_all(&3u32.to_be_bytes()).expect("length");
+            stream.write_all(&[0xFF, 0xFF, 0xFF]).expect("body");
+        });
+
+        let mut stream = TcpStream::connect(address).expect("connect");
+        let error = read_message(&mut stream).expect_err("corrupt");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        server.join().expect("thread");
+    }
+
+    #[test]
+    fn binding_an_unusable_address_is_reported() {
+        let error = RelayServer::bind("256.256.256.256:0")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("binding the relay listener"), "{error}");
+    }
 }

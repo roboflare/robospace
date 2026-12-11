@@ -1618,3 +1618,387 @@ fn web_check() -> Check {
         detail: "web/dist not built; run `pnpm -C web install && pnpm -C web build`".to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pinned bundle the engine needs; the tests that build an engine skip
+    /// without it, exactly like the core fixtures do.
+    fn bundle_installed() -> bool {
+        AssetLayout::discover()
+            .bundle_dir()
+            .join("robot.yaml")
+            .is_file()
+    }
+
+    /// `sim run` with every optional flag left at its default.
+    pub(crate) fn run_args() -> SimRunArgs {
+        SimRunArgs {
+            scenario: None,
+            policy: None,
+            spec: None,
+            index: 0,
+            motion: None,
+            duration: None,
+            terrain: None,
+            cmd_vel: None,
+            cmd_ramp: None,
+            no_fallback: false,
+            fixed_base: false,
+            friction: None,
+            slope: None,
+            seed: Some(7),
+            mujoco_timestep: 0.001,
+            substeps: 1,
+            act_latency_ms: 0.0,
+            obs_noise: 0.0,
+            init_jitter: 0.0,
+            rtf: 0.0,
+            backend: BackendChoice::Kinematic,
+            actuator_mode: ActuatorMode::PdTorque,
+            odom_mode: OdomMode::GroundTruth,
+        }
+    }
+
+    #[test]
+    fn speeds_parse_from_a_comma_list() {
+        assert_eq!(
+            parse_velocities("0.2, 0.4 ,0.6").unwrap(),
+            vec![0.2, 0.4, 0.6]
+        );
+        let error = parse_velocities("0.2,fast").unwrap_err().to_string();
+        assert!(error.contains("is not a speed"), "{error}");
+    }
+
+    #[test]
+    fn terrains_parse_from_a_comma_list() {
+        assert_eq!(
+            parse_terrains("flat, rough").unwrap(),
+            vec![Terrain::Flat, Terrain::Rough]
+        );
+        assert!(parse_terrains("flat,moon").is_err());
+    }
+
+    #[test]
+    fn a_cmd_vel_needs_exactly_three_values() {
+        assert_eq!(
+            parse_cmd_vel("0.5,0,0.25").unwrap(),
+            CmdVel {
+                vx: 0.5,
+                vy: 0.0,
+                yaw: 0.25,
+            }
+        );
+        let error = parse_cmd_vel("0.5,0").unwrap_err().to_string();
+        assert!(error.contains("exactly three values"), "{error}");
+        let error = parse_cmd_vel("0.5,x,0").unwrap_err().to_string();
+        assert!(error.contains("vx,vy,yaw"), "{error}");
+    }
+
+    #[test]
+    fn the_enumerated_flags_parse_and_reject_unknown_words() {
+        assert_eq!(parse_backend("Auto").unwrap(), BackendChoice::Auto);
+        assert_eq!(
+            parse_backend("kinematic").unwrap(),
+            BackendChoice::Kinematic
+        );
+        assert_eq!(parse_backend("mujoco").unwrap(), BackendChoice::Mujoco);
+        assert!(
+            parse_backend("gpu")
+                .unwrap_err()
+                .contains("unknown backend")
+        );
+
+        assert_eq!(parse_terrain("rough").unwrap(), Terrain::Rough);
+        assert!(parse_terrain("moon").is_err());
+
+        assert_eq!(
+            parse_actuator_mode("position").unwrap(),
+            ActuatorMode::Position
+        );
+        assert!(parse_actuator_mode("servo").is_err());
+
+        assert_eq!(
+            parse_odom_mode("ground_truth").unwrap(),
+            OdomMode::GroundTruth
+        );
+        assert!(parse_odom_mode("perfect").is_err());
+    }
+
+    #[test]
+    fn the_ros_flags_win_over_the_config_file() {
+        let enabled = RosConfig {
+            enabled: true,
+            ..RosConfig::default()
+        };
+        let disabled = RosConfig {
+            enabled: false,
+            ..RosConfig::default()
+        };
+
+        // No flag: the config decides.
+        assert!(RosArgs::default().resolve(&enabled).is_some());
+        assert!(RosArgs::default().resolve(&disabled).is_none());
+
+        // `--ros` turns a disabled bridge on, `--no-ros` turns it off.
+        let forced = RosArgs {
+            ros: true,
+            no_ros: false,
+        };
+        let resolved = forced.resolve(&disabled).expect("forced on");
+        assert!(resolved.enabled);
+        let muted = RosArgs {
+            ros: false,
+            no_ros: true,
+        };
+        assert!(muted.resolve(&enabled).is_none());
+    }
+
+    #[test]
+    fn boards_prints_its_topologies() {
+        assert_eq!(run_boards(false).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(run_boards(true).unwrap(), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn assets_dir_and_status_report_the_cache() {
+        for json in [false, true] {
+            let dir = AssetsArgs {
+                command: AssetsCommand::Dir,
+            };
+            assert_eq!(run_assets(dir, json).unwrap(), ExitCode::SUCCESS);
+            let status = AssetsArgs {
+                command: AssetsCommand::Status,
+            };
+            assert_eq!(run_assets(status, json).unwrap(), ExitCode::SUCCESS);
+        }
+    }
+
+    #[test]
+    fn every_subcommand_parses() {
+        let lines: [&[&str]; 13] = [
+            &["robospace", "gui", "--terrain", "flat"],
+            &["robospace", "serve", "--port", "0", "--token", "t"],
+            &["robospace", "sim", "run", "--scenario", "stand"],
+            &["robospace", "sim", "up", "--mode", "tcp"],
+            &["robospace", "bench", "--velocities", "0.2,0.4"],
+            &["robospace", "agent"],
+            &["robospace", "doctor", "--strict"],
+            &["robospace", "boards"],
+            &["robospace", "assets", "dir"],
+            &["robospace", "assets", "status"],
+            &["robospace", "assets", "fetch", "rpo", "--models", "all"],
+            &["robospace", "record", "walk.rosrec", "--duration", "1"],
+            &["robospace", "replay", "walk.rosrec", "--trace"],
+        ];
+        for line in lines {
+            let cli = Cli::try_parse_from(line)
+                .unwrap_or_else(|error| panic!("{line:?} must parse: {error}"));
+            assert!(cli.command.is_some(), "{line:?} names a subcommand");
+        }
+    }
+
+    #[test]
+    fn an_absent_subcommand_is_reported() {
+        let cli = Cli {
+            config: None,
+            json: false,
+            command: None,
+        };
+        let error = run(cli).unwrap_err().to_string();
+        assert!(error.contains("no subcommand"), "{error}");
+    }
+
+    #[test]
+    fn the_agent_subcommand_points_at_its_own_binary() {
+        let cli = Cli::try_parse_from(["robospace", "agent"]).unwrap();
+        let error = run(cli).unwrap_err().to_string();
+        assert!(error.contains("robospace-agent"), "{error}");
+    }
+
+    #[test]
+    fn a_run_is_prepared_from_the_arguments() {
+        if !bundle_installed() {
+            eprintln!("skipping a_run_is_prepared_from_the_arguments: no bundle installed");
+            return;
+        }
+        let config = AppConfig::default();
+        let prepared = prepare_run(&run_args(), &config, "stand").expect("prepare");
+        assert_eq!(prepared.spec.name, Scenario::Stand);
+        assert_eq!(prepared.spec.duration_s, 20.0);
+        assert!(prepared.spec.cmd.is_none());
+
+        let mut args = run_args();
+        args.scenario = Some("stand-balance".to_string());
+        args.duration = Some(2.5);
+        args.cmd_vel = Some("0.3,0,0.1".to_string());
+        let prepared = prepare_run(&args, &config, "stand").expect("prepare");
+        assert_eq!(prepared.spec.name, Scenario::StandBalance);
+        assert_eq!(prepared.spec.duration_s, 2.5);
+        assert_eq!(prepared.spec.cmd.expect("cmd").vx, 0.3);
+    }
+
+    #[test]
+    fn an_unknown_scenario_is_reported_before_the_engine_is_built() {
+        if !bundle_installed() {
+            eprintln!(
+                "skipping an_unknown_scenario_is_reported_before_the_engine_is_built: no bundle"
+            );
+            return;
+        }
+        let mut args = run_args();
+        args.scenario = Some("moonwalk".to_string());
+        let error = match prepare_run(&args, &AppConfig::default(), "stand") {
+            Ok(_) => panic!("an unknown scenario must be rejected"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("unknown scenario"), "{error:#}");
+    }
+
+    #[test]
+    fn a_short_run_prints_its_report() {
+        if !bundle_installed() {
+            eprintln!("skipping a_short_run_prints_its_report: no bundle installed");
+            return;
+        }
+        for json in [false, true] {
+            let mut args = run_args();
+            args.duration = Some(0.02);
+            assert_eq!(
+                run_scenario(args, &None, json).expect("run"),
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_can_be_recorded_and_replayed() {
+        if !bundle_installed() {
+            eprintln!("skipping a_run_can_be_recorded_and_replayed: no bundle installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stand.rosrec");
+
+        let mut args = run_args();
+        args.duration = Some(0.02);
+        let record = RecordArgs {
+            path: path.clone(),
+            run: args,
+        };
+        assert_eq!(
+            run_record(record, &None, false).expect("record"),
+            ExitCode::SUCCESS
+        );
+        assert!(path.is_file(), "the recording was written");
+
+        for (trace, json) in [(false, false), (true, false), (false, true)] {
+            let replay = ReplayArgs {
+                path: path.clone(),
+                trace,
+            };
+            assert_eq!(run_replay(replay, json).expect("replay"), ExitCode::SUCCESS);
+        }
+
+        let missing = ReplayArgs {
+            path: dir.path().join("absent.rosrec"),
+            trace: false,
+        };
+        assert!(run_replay(missing, false).is_err());
+    }
+
+    #[test]
+    fn doctor_reports_the_environment_without_failing_on_warnings() {
+        for json in [false, true] {
+            let code = run_doctor(&None, DoctorArgs { strict: false }, json).expect("doctor");
+            assert_eq!(code, ExitCode::SUCCESS, "warnings alone must not fail");
+        }
+
+        // `--strict` promotes any warning to a failure.
+        let strict = run_doctor(&None, DoctorArgs { strict: true }, false).expect("doctor");
+        if !PathBuf::from("web/dist/index.html").is_file() {
+            assert_eq!(
+                strict,
+                ExitCode::FAILURE,
+                "an unbuilt web bundle is a warning"
+            );
+        }
+    }
+
+    #[test]
+    fn a_one_case_benchmark_writes_its_reports() {
+        if !bundle_installed() {
+            eprintln!("skipping a_one_case_benchmark_writes_its_reports: no bundle installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("bench.json");
+        let csv = dir.path().join("bench.csv");
+        let args = BenchArgs {
+            policy: None,
+            scenario: "walk-straight".to_string(),
+            velocities: Some("0.2".to_string()),
+            terrains: Some("flat".to_string()),
+            seeds: Some(1),
+            duration: Some(0.02),
+            obs_noise: 0.0,
+            act_latency_ms: 0.0,
+            init_jitter: 0.0,
+            jobs: 1,
+            // Tests run with the crate root as the working directory.
+            expectations: Some(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/expectations.yaml"),
+            ),
+            out: out.clone(),
+            csv: Some(csv.clone()),
+        };
+        // A 20 ms run cannot meet the walking thresholds, so the exit code is
+        // `FAILURE`; what matters is that the report was produced and written.
+        let code = run_bench(args, &None, false).expect("bench");
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(out.is_file(), "the JSON report was written");
+        assert!(csv.is_file(), "the CSV report was written");
+
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains("walk-straight"), "{written}");
+    }
+
+    #[test]
+    fn a_benchmark_needs_a_walking_scenario() {
+        let args = BenchArgs {
+            policy: None,
+            scenario: "stand".to_string(),
+            velocities: None,
+            terrains: None,
+            seeds: None,
+            duration: None,
+            obs_noise: 0.0,
+            act_latency_ms: 0.0,
+            init_jitter: 0.0,
+            jobs: 0,
+            expectations: None,
+            out: PathBuf::from("bench.json"),
+            csv: None,
+        };
+        let error = match run_bench(args, &None, false) {
+            Ok(_) => panic!("`stand` is not a walking scenario"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("not a walking scenario"), "{error}");
+    }
+
+    #[test]
+    fn the_serve_factory_rebuilds_the_engine_from_a_request() {
+        if !bundle_installed() {
+            eprintln!("skipping the_serve_factory_rebuilds_the_engine_from_a_request: no bundle");
+            return;
+        }
+        let mut factory = ServeFactory {
+            base: run_args(),
+            config: AppConfig::default(),
+        };
+        let engine = factory.build(&RunRequest::new("stand")).expect("engine");
+        assert_eq!(engine.snapshot().scenario.as_deref(), Some("stand"));
+    }
+}

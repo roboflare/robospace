@@ -442,4 +442,202 @@ mod tests {
         assert!(!Scenario::PolicyStand.is_walking());
         assert!(!Scenario::Getup.is_walking());
     }
+
+    #[test]
+    fn each_scenario_names_the_stage_that_owns_it() {
+        assert_eq!(Scenario::Stand.stage(), "P2");
+        assert_eq!(Scenario::StandBalance.stage(), "P3");
+        assert_eq!(Scenario::PolicyStand.stage(), "P3");
+        assert_eq!(Scenario::WalkStraight.stage(), "P4");
+        assert_eq!(Scenario::Getup.stage(), "P4");
+    }
+
+    #[test]
+    fn a_scenario_displays_as_its_flag_name() {
+        assert_eq!(Scenario::WalkCmdStep.to_string(), "walk-cmd-step");
+        assert_eq!(format!("{}", Scenario::MotionTrack), "motion-track");
+    }
+
+    #[test]
+    fn a_scenario_without_a_timed_schedule_gets_none() {
+        assert!(schedule_for(Scenario::Stand, CmdVel::zero(), 0).is_none());
+        assert!(schedule_for(Scenario::WalkStraight, CmdVel::zero(), 0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+    use crate::policy::PdController;
+    use crate::protocol::PolicyState;
+    use crate::sim::engine::{Engine, EngineConfig};
+    use crate::sim::robot::tests::canonical_model;
+
+    fn engine() -> Engine {
+        Engine::new(
+            canonical_model(),
+            PdController::new(
+                [60.0; JOINT_COUNT],
+                [1.0; JOINT_COUNT],
+                [0.0; JOINT_COUNT],
+                [[-0.5, 0.5]; JOINT_COUNT],
+                [40.0; JOINT_COUNT],
+            ),
+            crate::sim::TerrainSpec {
+                terrain: Terrain::Flat,
+                bundle_path: "description/mjcf/rpo.xml".to_string(),
+                path: std::path::PathBuf::from("unused.xml"),
+                friction: None,
+                slope_deg: None,
+            },
+            EngineConfig {
+                realtime_factor: 0.0,
+                ..EngineConfig::default()
+            },
+        )
+        .expect("kinematic engine")
+    }
+
+    /// Publish a neural policy without loading a model, so the scenarios that
+    /// only check the provenance take their real path.
+    fn as_neural(engine: &mut Engine) {
+        engine.set_policy_state(PolicyState {
+            source: PolicySource::User,
+            spec: "test".to_string(),
+            model: "policy.onnx".to_string(),
+            sha256: None,
+            fallback_reason: None,
+            inference_hz: 50.0,
+            obs_dim: 0,
+            action_dim: JOINT_COUNT,
+        });
+    }
+
+    #[test]
+    fn a_zero_duration_is_rejected() {
+        let mut engine = engine();
+        let error = run(&mut engine, &ScenarioSpec::new(Scenario::Stand, 0.0)).unwrap_err();
+        assert!(
+            error.to_string().contains("duration must be positive"),
+            "{error}"
+        );
+        assert!(run(&mut engine, &ScenarioSpec::new(Scenario::Stand, -1.0)).is_err());
+    }
+
+    #[test]
+    fn stand_and_stand_balance_run_to_completion() {
+        let mut standing = engine();
+
+        let report = run(&mut standing, &ScenarioSpec::new(Scenario::Stand, 0.05)).unwrap();
+        assert_eq!(report.scenario, "stand");
+        assert_eq!(report.ticks, 50);
+        assert!(!report.fell);
+
+        let mut balance = engine();
+        let report = run(
+            &mut balance,
+            &ScenarioSpec::new(Scenario::StandBalance, 0.05),
+        )
+        .unwrap();
+        assert_eq!(report.scenario, "stand-balance");
+        assert_eq!(report.ticks, 50);
+    }
+
+    #[test]
+    fn a_controlled_scenario_refuses_the_standing_fallback() {
+        let mut engine = engine();
+        for scenario in [
+            Scenario::PolicyStand,
+            Scenario::WalkStraight,
+            Scenario::Getup,
+            Scenario::MotionTrack,
+        ] {
+            let error = run(&mut engine, &ScenarioSpec::new(scenario, 0.05))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("needs a neural policy"),
+                "{scenario}: {error}"
+            );
+            assert!(error.contains(scenario.as_str()), "{scenario}: {error}");
+        }
+    }
+
+    #[test]
+    fn policy_stand_runs_once_a_policy_is_published() {
+        let mut engine = engine();
+        as_neural(&mut engine);
+
+        let report = run(&mut engine, &ScenarioSpec::new(Scenario::PolicyStand, 0.05)).unwrap();
+        assert_eq!(report.scenario, "policy-stand");
+        assert_eq!(report.ticks, 50);
+        assert_eq!(report.policy.source, PolicySource::User);
+    }
+
+    #[test]
+    fn a_command_step_schedule_holds_still_before_it_walks() {
+        let mut engine = engine();
+        as_neural(&mut engine);
+
+        let mut spec = ScenarioSpec::new(Scenario::WalkCmdStep, 1.0);
+        run(&mut engine, &spec).unwrap();
+        assert!(
+            engine.cmd().is_zero(),
+            "the schedule stands still for the first two seconds: {:?}",
+            engine.cmd()
+        );
+
+        spec.duration_s = 2.5;
+        run(&mut engine, &spec).unwrap();
+        let expected = Scenario::WalkCmdStep.default_cmd().vx;
+        assert!(
+            (engine.cmd().vx - expected).abs() < 1e-6,
+            "the schedule must walk after 2 s: {:?}",
+            engine.cmd()
+        );
+    }
+
+    #[test]
+    fn a_walking_scenario_installs_its_own_schedule() {
+        let mut engine = engine();
+        as_neural(&mut engine);
+
+        let report = run(&mut engine, &ScenarioSpec::new(Scenario::WalkCanDrop, 0.2)).unwrap();
+        assert_eq!(report.scenario, "walk-can-drop");
+        assert!((engine.cmd().vx - Scenario::WalkCanDrop.default_cmd().vx).abs() < 1e-6);
+    }
+
+    #[test]
+    fn getup_and_motion_track_need_a_motion_clip() {
+        let mut engine = engine();
+        as_neural(&mut engine);
+
+        for scenario in [Scenario::Getup, Scenario::MotionTrack] {
+            let error = run(&mut engine, &ScenarioSpec::new(scenario, 0.05))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("needs a motion clip"), "{scenario}: {error}");
+            assert!(error.contains("--motion"), "{scenario}: {error}");
+        }
+    }
+
+    #[test]
+    fn run_each_publishes_a_snapshot_per_tick() {
+        let mut engine = engine();
+        let mut published = 0usize;
+
+        let report = run_each(
+            &mut engine,
+            &ScenarioSpec::new(Scenario::Stand, 0.01),
+            |snapshot| {
+                published += 1;
+                assert_eq!(snapshot.scenario.as_deref(), Some("stand"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(published, 10);
+        assert_eq!(report.ticks, 10);
+    }
 }

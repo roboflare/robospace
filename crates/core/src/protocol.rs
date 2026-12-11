@@ -617,3 +617,188 @@ impl SceneGraph {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terrains_round_trip() {
+        for terrain in Terrain::ALL {
+            assert_eq!(terrain.as_str().parse::<Terrain>().unwrap(), terrain);
+            assert_eq!(terrain.to_string(), terrain.as_str());
+        }
+        assert_eq!(" ROUGH ".parse::<Terrain>().unwrap(), Terrain::Rough);
+        assert_eq!(Terrain::default(), Terrain::Flat);
+        let error = "moon".parse::<Terrain>().unwrap_err().to_string();
+        assert!(error.contains("unknown terrain"), "{error}");
+        assert_eq!(
+            serde_json::to_string(&Terrain::Stairs).unwrap(),
+            r#""stairs""#
+        );
+    }
+
+    #[test]
+    fn policy_sources_accept_every_spelling() {
+        for (text, source) in [
+            ("user", PolicySource::User),
+            ("official_fallback", PolicySource::OfficialFallback),
+            ("official-fallback", PolicySource::OfficialFallback),
+            ("fallback", PolicySource::OfficialFallback),
+            (" STAND ", PolicySource::Stand),
+        ] {
+            assert_eq!(text.parse::<PolicySource>().unwrap(), source, "{text}");
+            assert_eq!(source.to_string(), source.as_str());
+        }
+        assert_eq!(PolicySource::default(), PolicySource::Stand);
+        let error = "neural".parse::<PolicySource>().unwrap_err().to_string();
+        assert!(error.contains("unknown policy source"), "{error}");
+        assert_eq!(
+            serde_json::to_string(&PolicySource::OfficialFallback).unwrap(),
+            r#""official_fallback""#
+        );
+    }
+
+    #[test]
+    fn faults_accept_dashes_and_case() {
+        for kind in FaultKind::ALL {
+            assert_eq!(kind.as_str().parse::<FaultKind>().unwrap(), kind);
+            assert_eq!(
+                kind.as_str()
+                    .replace('_', "-")
+                    .parse::<FaultKind>()
+                    .unwrap(),
+                kind
+            );
+            assert_eq!(kind.to_string(), kind.as_str());
+        }
+        assert_eq!(
+            " EXTERNAL_FORCE ".parse::<FaultKind>().unwrap(),
+            FaultKind::ExternalForce
+        );
+        let error = "sunburn".parse::<FaultKind>().unwrap_err().to_string();
+        assert!(error.contains("unknown fault"), "{error}");
+        assert_eq!(FaultKind::ALL.len(), 6);
+    }
+
+    #[test]
+    fn scenario_actions_serialise_in_snake_case() {
+        for (action, name) in [
+            (ScenarioAction::Start, "start"),
+            (ScenarioAction::Pause, "pause"),
+            (ScenarioAction::Resume, "resume"),
+            (ScenarioAction::Stop, "stop"),
+            (ScenarioAction::Reset, "reset"),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&action).unwrap(),
+                format!("\"{name}\"")
+            );
+        }
+    }
+
+    #[test]
+    fn a_snapshot_is_healthy_until_it_stops_or_falls() {
+        let mut snapshot = Snapshot::default();
+        assert_eq!(snapshot.schema, SCHEMA_VERSION);
+        assert_eq!(snapshot.terrain, Terrain::Flat);
+        assert_eq!(snapshot.cmd, CmdVel::zero());
+        assert!(!snapshot.is_healthy(), "a fresh snapshot is not running");
+
+        snapshot.running = true;
+        assert!(snapshot.is_healthy());
+        snapshot.gait.fall_time = Some(1.5);
+        assert!(!snapshot.is_healthy());
+    }
+
+    #[test]
+    fn a_policy_is_degraded_unless_the_user_policy_runs() {
+        let mut state = PolicyState {
+            source: PolicySource::User,
+            fallback_reason: None,
+            ..PolicyState::default()
+        };
+        assert!(!state.is_degraded());
+        state.source = PolicySource::OfficialFallback;
+        assert!(state.is_degraded());
+        state.source = PolicySource::User;
+        state.fallback_reason = Some("model missing".to_string());
+        assert!(state.is_degraded());
+    }
+
+    #[test]
+    fn commands_round_trip_through_json() {
+        let commands = [
+            Command::cmd_vel(0.2, -0.1, 0.3),
+            Command::JointTargets {
+                position: [0.5; JOINT_COUNT],
+            },
+            Command::SetPolicy {
+                spec: Some("amp".to_string()),
+                model: None,
+                index: Some(2),
+            },
+            Command::SetTerrain {
+                terrain: Terrain::Rough,
+            },
+            Command::Scenario {
+                action: ScenarioAction::Pause,
+                name: Some("walk-omni".to_string()),
+            },
+            Command::Fault {
+                kind: FaultKind::ImuDropout,
+                enabled: true,
+            },
+            Command::Reset { seed: Some(7) },
+        ];
+        for command in commands {
+            let json = serde_json::to_string(&command).unwrap();
+            assert!(json.contains("\"type\""), "{json}");
+            let parsed: Command = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, command);
+        }
+    }
+
+    fn joint(name: &str, index: Option<usize>, motor_id: Option<u16>) -> SceneJoint {
+        SceneJoint {
+            name: name.to_string(),
+            index,
+            parent_link: "base_link".to_string(),
+            child_link: format!("{name}_link"),
+            axis: [0.0, 0.0, 1.0],
+            origin: [0.0; 7],
+            limits: Some([-1.5, 1.5]),
+            motor_id,
+            can_channel: motor_id.map(|_| 0),
+            default_angle: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_scene_graph_orders_joints_by_index() {
+        let mut scene = SceneGraph::default();
+        assert_eq!(scene.schema, SCHEMA_VERSION);
+        assert_eq!(scene.robot, "rpo");
+        assert!(scene.joint("hip").is_none());
+        assert_eq!(scene.actuated().count(), 0);
+
+        scene.joints = vec![
+            joint("fixed_tool", None, None),
+            joint("left_hip_pitch", Some(1), Some(3)),
+            joint("right_hip_pitch", Some(0), Some(1)),
+        ];
+
+        assert!(scene.joint("left_hip_pitch").is_some());
+        // `index` is `Option<usize>`, so fixed joints (`None`) sort first.
+        assert_eq!(
+            scene.joint_names(),
+            vec!["fixed_tool", "right_hip_pitch", "left_hip_pitch"]
+        );
+        assert_eq!(scene.actuated().count(), 2);
+        assert_eq!(
+            scene.actuated().next().unwrap().name,
+            "left_hip_pitch",
+            "actuated keeps declaration order"
+        );
+    }
+}

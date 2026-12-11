@@ -1389,6 +1389,10 @@ fn default_gravity_z_upper() -> f32 {
 mod tests {
     use super::*;
 
+    /// One broken-field case: the mutation to apply and a substring the error
+    /// message must carry.
+    type Case<T> = (fn(&mut T), &'static str);
+
     fn list<T: std::fmt::Display>(values: &[T]) -> String {
         values
             .iter()
@@ -1604,5 +1608,477 @@ robot:
         assert_eq!(config.web.host, "127.0.0.1");
         assert_eq!(config.sim.rate_hz, 1000);
         config.validate().unwrap();
+    }
+    // ---------------------------------------------------------------- modes
+
+    #[test]
+    fn sim_modes_parse_case_insensitively() {
+        for (text, mode) in [
+            ("topic", SimMode::Topic),
+            (" VCAN ", SimMode::Vcan),
+            ("Pty", SimMode::Pty),
+            ("tcp", SimMode::Tcp),
+        ] {
+            assert_eq!(text.parse::<SimMode>().unwrap(), mode);
+            assert_eq!(mode.as_str(), text.trim().to_ascii_lowercase());
+            assert_eq!(mode.to_string(), mode.as_str());
+        }
+        let error = "serial".parse::<SimMode>().unwrap_err().to_string();
+        assert!(error.contains("unknown sim mode"), "{error}");
+    }
+
+    #[test]
+    fn cmd_sources_parse_case_insensitively() {
+        for (text, source) in [
+            ("topic", CmdSource::Topic),
+            ("KEYBOARD", CmdSource::Keyboard),
+            ("joystick", CmdSource::Joystick),
+            ("pad", CmdSource::Joystick),
+        ] {
+            assert_eq!(text.parse::<CmdSource>().unwrap(), source);
+            assert_eq!(source.to_string(), source.as_str());
+        }
+        assert_eq!(
+            "nope".parse::<CmdSource>().unwrap_err().to_string(),
+            "configuration error: unknown cmd source `nope` (expected topic, keyboard or \
+             joystick)"
+        );
+    }
+
+    #[test]
+    fn enums_serialise_with_snake_case() {
+        let json =
+            serde_json::to_string(&(SimMode::Vcan, CmdSource::Joystick, FallbackAction::Fail))
+                .unwrap();
+        assert_eq!(json, r#"["vcan","joystick","fail"]"#);
+        let parsed: (SimMode, CmdSource, FallbackAction) =
+            serde_json::from_str(r#"["pty","keyboard","stand"]"#).unwrap();
+        assert_eq!(
+            parsed,
+            (SimMode::Pty, CmdSource::Keyboard, FallbackAction::Stand)
+        );
+        assert_eq!(RosTransport::default(), RosTransport::Zenoh);
+        assert_eq!(StackOrder::default(), StackOrder::FrameMajor);
+    }
+
+    #[test]
+    fn loopback_detection_covers_the_usual_spellings() {
+        for host in ["127.0.0.1", "::1", "localhost", "LOCALHOST", " 127.0.0.1 "] {
+            let config = WebConfig {
+                host: host.to_string(),
+                ..WebConfig::default()
+            };
+            assert!(config.is_loopback(), "{host} should be loopback");
+        }
+        for host in ["0.0.0.0", "192.168.1.20", "::", ""] {
+            let config = WebConfig {
+                host: host.to_string(),
+                ..WebConfig::default()
+            };
+            assert!(!config.is_loopback(), "{host} should not be loopback");
+        }
+    }
+
+    // ------------------------------------------------------------- app config
+
+    #[test]
+    fn app_config_loads_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("robospace.yaml");
+        std::fs::write(&path, "web: {port: 9001}\nsim: {rate_hz: 500}\n").unwrap();
+
+        let config = AppConfig::load(&path).unwrap();
+        assert_eq!(config.web.port, 9001);
+        assert_eq!(config.sim.rate_hz, 500);
+        assert_eq!(AppConfig::load_or_default(Some(&path)).unwrap(), config);
+
+        std::fs::write(&path, "nope: 1\n").unwrap();
+        let error = AppConfig::load(&path).unwrap_err().to_string();
+        assert!(error.contains("unknown field"), "{error}");
+
+        let missing = AppConfig::load(dir.path().join("absent.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("io error"), "{missing}");
+    }
+
+    #[test]
+    fn load_or_default_falls_back_to_the_built_in_defaults() {
+        // `cargo test` runs in the crate directory, which has no robospace.yaml.
+        if AppConfig::discover().is_none() {
+            assert_eq!(
+                AppConfig::load_or_default(None).unwrap(),
+                AppConfig::default()
+            );
+        }
+    }
+
+    #[test]
+    fn validate_names_every_broken_field() {
+        let cases: [Case<AppConfig>; 10] = [
+            (|c| c.sim.robot.clear(), "sim.robot"),
+            (|c| c.sim.rate_hz = 0, "sim.rate_hz"),
+            (|c| c.sim.realtime_factor = -1.0, "realtime_factor"),
+            (|c| c.sim.realtime_factor = f32::NAN, "realtime_factor"),
+            (|c| c.cmd.ramp_s = -0.1, "cmd.ramp_s"),
+            (|c| c.bench.seeds = 0, "bench.seeds"),
+            (|c| c.bench.duration = 0.0, "bench.duration"),
+            (|c| c.bench.velocities = vec![f32::NAN], "velocities"),
+            (|c| c.web.port = 0, "web.port"),
+            (|c| c.ros.endpoint = " ".to_string(), "ros.endpoint"),
+        ];
+        for (break_it, needle) in cases {
+            let mut config = AppConfig::default();
+            break_it(&mut config);
+            let error = config.validate().unwrap_err().to_string();
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_bridge_does_not_need_an_endpoint() {
+        let mut config = AppConfig::default();
+        config.ros.enabled = false;
+        config.ros.endpoint.clear();
+        config
+            .validate()
+            .expect("a disabled bridge is not validated");
+    }
+
+    // ----------------------------------------------------------- robot config
+
+    /// The smallest `robot.yaml` that passes validation.
+    fn valid_robot() -> RobotConfig {
+        RobotConfig {
+            imu: ImuConfig::default(),
+            motors: MotorConfig {
+                motor_id: (1..=JOINT_COUNT as u16).collect(),
+                motor_num: vec![6, 7, 5, 5],
+                motor_model: vec![0; JOINT_COUNT],
+                motor_zero_offset: vec![0.0; JOINT_COUNT],
+                ..MotorConfig::default()
+            },
+            robot: BodyConfig {
+                motor_sign: vec![1; JOINT_COUNT],
+                close_chain_motor_idx: vec![4, 5, 10, 11],
+                ..BodyConfig::default()
+            },
+        }
+    }
+
+    #[test]
+    fn robot_validation_names_every_broken_field() {
+        valid_robot().validate().expect("the fixture is valid");
+
+        let cases: [Case<RobotConfig>; 18] = [
+            (|c| c.robot.robot_type.clear(), "robot.type"),
+            (|c| c.imu.imu_type = "BNO055".to_string(), "imu type"),
+            (|c| c.imu.baudrate = 0, "baudrate"),
+            (
+                |c| {
+                    c.motors.motor_id.pop();
+                },
+                "motor_id",
+            ),
+            (|c| c.motors.motor_id[3] = 0, "start at 1"),
+            (|c| c.motors.motor_id[3] = 1, "duplicate motor id"),
+            (
+                |c| {
+                    c.motors.motor_num.pop();
+                },
+                "motor_num",
+            ),
+            (|c| c.motors.motor_num[0] = 5, "sums to"),
+            (
+                |c| {
+                    c.motors.motor_interface.pop();
+                },
+                "motor_interface",
+            ),
+            (|c| c.motors.motor_interface[1].clear(), "must not be empty"),
+            (
+                |c| {
+                    c.motors.motor_model.pop();
+                },
+                "motor_model",
+            ),
+            (|c| c.motors.motor_model[2] = 2, "unknown"),
+            (
+                |c| {
+                    c.motors.motor_zero_offset.pop();
+                },
+                "motor_zero_offset",
+            ),
+            (
+                |c| {
+                    c.robot.motor_sign.pop();
+                },
+                "motor_sign",
+            ),
+            (|c| c.robot.motor_sign[0] = 2, "+1 or -1"),
+            (|c| c.robot.urdf2motor[1] = 0, "permutation"),
+            (
+                |c| {
+                    c.robot.urdf2motor.pop();
+                },
+                "permutation",
+            ),
+            (
+                |c| {
+                    c.robot.extrinsic_r.pop();
+                },
+                "extrinsic_R",
+            ),
+        ];
+        for (break_it, needle) in cases {
+            let mut config = valid_robot();
+            break_it(&mut config);
+            let error = config.validate().unwrap_err().to_string();
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_out_of_range_linkage_index_is_rejected() {
+        let mut config = valid_robot();
+        config.robot.close_chain_motor_idx = vec![JOINT_COUNT];
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains("out of range"), "{error}");
+    }
+
+    #[test]
+    fn a_robot_config_loads_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("robot.yaml");
+        let yaml = serde_yaml_ng::to_string(&valid_robot()).unwrap();
+        std::fs::write(&path, yaml).unwrap();
+        assert_eq!(RobotConfig::load(&path).unwrap(), valid_robot());
+
+        std::fs::write(&path, "imu: {imu_type: BNO055}\n").unwrap();
+        let error = RobotConfig::load(&path).unwrap_err().to_string();
+        assert!(error.contains("imu type"), "{error}");
+
+        std::fs::write(&path, "imu: [unclosed\n").unwrap();
+        let error = RobotConfig::load(&path).unwrap_err().to_string();
+        assert!(error.contains("robot.yaml"), "{error}");
+
+        let missing = RobotConfig::load(dir.path().join("absent.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("io error"), "{missing}");
+    }
+
+    #[test]
+    fn an_omitted_enabled_flag_defaults_to_true() {
+        let ros: RosConfig = serde_yaml_ng::from_str("{}").unwrap();
+        assert!(ros.enabled);
+        assert_eq!(ros.endpoint, RosConfig::default().endpoint);
+
+        let fallback: FallbackConfig = serde_yaml_ng::from_str("{}").unwrap();
+        assert!(fallback.enabled);
+    }
+
+    #[test]
+    fn motor_lookups_report_missing_entries() {
+        let mut config = valid_robot();
+        config.robot.urdf2motor = vec![0; JOINT_COUNT];
+        assert_eq!(config.motor_index_of_joint(0).unwrap(), 0);
+        assert!(config.motor_index_of_joint(JOINT_COUNT).is_err());
+
+        config.motors.motor_id.clear();
+        let error = config.motor_id_of_joint(0).unwrap_err().to_string();
+        assert!(error.contains("motor_id has no entry"), "{error}");
+    }
+
+    // ---------------------------------------------------------- policy config
+
+    fn valid_spec() -> PolicySpec {
+        PolicySpec::from_yaml_str(&policy_yaml()).expect("the fixture parses")
+    }
+
+    #[test]
+    fn policy_validation_names_every_broken_field() {
+        let cases: [Case<InferenceParams>; 15] = [
+            (|p| p.model_names.clear(), "model_names"),
+            (|p| p.joint_num = 12, "joint_num"),
+            (|p| p.usd2urdf[0] = 99, "usd2urdf"),
+            (|p| p.action_scale.clear(), "action_scale"),
+            (|p| p.kp = vec![1.0; 5], "kp"),
+            (|p| p.kd = vec![0.0; 5], "kd"),
+            (|p| p.joint_default_angle.clear(), "joint_default_angle"),
+            (
+                |p| {
+                    p.joint_limits.pop();
+                },
+                "joint_limits",
+            ),
+            (
+                |p| {
+                    p.clip_cmd.pop();
+                },
+                "clip_cmd",
+            ),
+            (|p| p.obs_layouts.clear(), "obs_layouts"),
+            (|p| p.frame_stacks.clear(), "frame_stacks"),
+            (
+                |p| p.obs_stack_orders = vec![StackOrder::FrameMajor; 2],
+                "obs_stack_orders",
+            ),
+            (|p| p.dt = 0.0, "dt"),
+            (|p| p.decimation = 0, "decimation"),
+            (|p| p.act_alpha = 1.5, "act_alpha"),
+        ];
+        for (break_it, needle) in cases {
+            let mut spec = valid_spec();
+            break_it(&mut spec.inference_node.parameters);
+            let error = spec.validate().unwrap_err().to_string();
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+    }
+
+    #[test]
+    fn history_taps_must_address_existing_frames() {
+        let mut spec = valid_spec();
+        let params = &mut spec.inference_node.parameters;
+        params.obs_layouts = vec!["ang_vel:3@10, gravity_b:3".to_string()];
+        params.frame_stacks = vec![10];
+        let error = spec.validate().unwrap_err().to_string();
+        assert!(error.contains("taps frame 10"), "{error}");
+    }
+
+    #[test]
+    fn frame_major_taps_must_descend() {
+        let mut spec = valid_spec();
+        let params = &mut spec.inference_node.parameters;
+        params.obs_layouts = vec!["ang_vel:3@2|1|0, gravity_b:3".to_string()];
+        params.frame_stacks = vec![10];
+        spec.validate()
+            .expect("descending taps are the frame_major contract");
+
+        let params = &mut spec.inference_node.parameters;
+        params.obs_layouts = vec!["ang_vel:3@0|1, gravity_b:3".to_string()];
+        let error = spec.validate().unwrap_err().to_string();
+        assert!(error.contains("strictly descending"), "{error}");
+
+        // `obs_major` groups by term, so ascending taps are fine there.
+        let params = &mut spec.inference_node.parameters;
+        params.obs_stack_orders = vec![StackOrder::ObsMajor];
+        spec.validate().expect("obs_major accepts ascending taps");
+    }
+
+    #[test]
+    fn a_policy_spec_loads_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("default.yaml");
+        std::fs::write(&path, policy_yaml()).unwrap();
+        let spec = PolicySpec::load(&path).unwrap();
+        assert_eq!(spec.obs_sources().unwrap()[0], "ang_vel");
+        assert!(!spec.requires_depth());
+
+        let missing = PolicySpec::load(dir.path().join("absent.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("io error"), "{missing}");
+
+        std::fs::write(&path, "inference_node:\n  ros__parameters: {}\n").unwrap();
+        let error = PolicySpec::load(&path).unwrap_err().to_string();
+        assert!(error.contains("model_names"), "{error}");
+
+        std::fs::write(&path, "inference_node: [unclosed\n").unwrap();
+        let error = PolicySpec::load(&path).unwrap_err().to_string();
+        assert!(error.contains("default.yaml"), "{error}");
+    }
+
+    #[test]
+    fn a_depth_spec_is_flagged() {
+        let mut spec = valid_spec();
+        spec.inference_node.parameters.use_depth = true;
+        spec.inference_node.parameters.perception_obs_topic = Some("/depth".to_string());
+        assert!(spec.requires_depth());
+    }
+
+    #[test]
+    fn inference_params_handle_missing_vectors() {
+        let params = InferenceParams::default();
+        assert!(
+            params
+                .layout_for(0)
+                .unwrap_err()
+                .to_string()
+                .contains("obs_layouts")
+        );
+        assert!(
+            params
+                .frame_stack_for(0)
+                .unwrap_err()
+                .to_string()
+                .contains("frame_stacks")
+        );
+        assert_eq!(params.stack_order_for(0).unwrap(), StackOrder::FrameMajor);
+        assert_eq!(params.joint_limit(0), None);
+        assert!(params.clip_cmd_range().is_err());
+        assert!(params.action_scale().is_err());
+        assert!(params.default_angle().is_err());
+        assert!((params.inference_period() - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn observation_terms_validate_their_own_size() {
+        assert_eq!(ObsTerm::parse(" ang_vel : 3 ").unwrap().size, 3);
+        for (text, needle) in [
+            ("", "empty observation term"),
+            ("ang_vel", "missing"),
+            (":3", "empty name"),
+            ("ang_vel:x", "non-numeric"),
+            ("ang_vel:0", "non-zero"),
+        ] {
+            let error = ObsTerm::parse(text).unwrap_err().to_string();
+            assert!(error.contains(needle), "{text}: {error}");
+        }
+
+        for (name, size) in [
+            ("ang_vel", 3),
+            ("gravity_b", 3),
+            ("cmd_vel", 3),
+            ("dof_pos", JOINT_COUNT),
+            ("dof_vel", JOINT_COUNT),
+            ("last_action", JOINT_COUNT),
+            ("motion_command", 2 * JOINT_COUNT),
+            ("interrupt", 1),
+            ("perception", 128),
+            ("latent", 256),
+        ] {
+            let term = ObsTerm::parse(&format!("{name}:{size}")).unwrap();
+            assert_eq!(term.expected_size().unwrap(), size, "{name}");
+        }
+        let unknown = ObsTerm::parse("depth:128")
+            .unwrap()
+            .expected_size()
+            .unwrap_err()
+            .to_string();
+        assert!(unknown.contains("unknown observation term"), "{unknown}");
+        assert!(
+            ObsLayout::parse("  ,  ")
+                .unwrap_err()
+                .to_string()
+                .contains("empty")
+        );
+    }
+
+    #[test]
+    fn an_override_is_written_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("override.yaml");
+        let override_config =
+            InterfaceOverride::new(vec!["can0".to_string(); CAN_CHANNELS], "/dev/pts/3").unwrap();
+        override_config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let parsed: InterfaceOverride = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(parsed, override_config);
+
+        let error = InterfaceOverride::new(vec!["can0".to_string(); CAN_CHANNELS], " ")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("imu_interface"), "{error}");
     }
 }

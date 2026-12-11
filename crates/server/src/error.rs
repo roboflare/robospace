@@ -60,3 +60,59 @@ impl From<robospace_core::Error> for ApiError {
         Self::internal(error.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    async fn body(response: Response) -> serde_json::Value {
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_constructor_maps_to_its_status() {
+        let cases = [
+            (ApiError::bad_request("bad input"), StatusCode::BAD_REQUEST),
+            (ApiError::unauthorized(), StatusCode::UNAUTHORIZED),
+            (ApiError::not_found("no such thing"), StatusCode::NOT_FOUND),
+            (
+                ApiError::internal("boom"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                ApiError::new(StatusCode::IM_A_TEAPOT, "short and stout"),
+                StatusCode::IM_A_TEAPOT,
+            ),
+        ];
+        for (error, expected) in cases {
+            let response = error.into_response();
+            assert_eq!(response.status(), expected);
+            let value = body(response).await;
+            assert_eq!(value["ok"], false);
+            assert!(
+                value["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_unauthorized_message_names_both_token_forms() {
+        let value = body(ApiError::unauthorized().into_response()).await;
+        let message = value["error"].as_str().unwrap();
+        assert!(message.contains("?token="));
+        assert!(message.contains("Authorization: Bearer"));
+    }
+
+    #[tokio::test]
+    async fn core_errors_are_internal_and_keep_their_prefix() {
+        let error: ApiError = robospace_core::Error::Config("bad yaml".into()).into();
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let value = body(response).await;
+        assert_eq!(value["error"], "configuration error: bad yaml");
+    }
+}

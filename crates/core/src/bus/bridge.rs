@@ -313,6 +313,7 @@ impl HardwareBridge {
 mod tests {
     use super::*;
     use crate::devices::dm_motor::DmError;
+    use crate::sim::MotorBinding;
 
     fn specs() -> Vec<MotorSlotSpec> {
         vec![
@@ -473,5 +474,49 @@ mod tests {
         assert_eq!(outcome.control, Some(Control::ClearError));
         assert!(!bridge.enabled());
         assert!(bridge.faulted().is_empty());
+    }
+
+    #[test]
+    fn a_slot_spec_mirrors_the_hardware_binding() {
+        let binding = MotorBinding {
+            id: 7,
+            channel: 2,
+            model: DmModel::Dm4340p48v,
+            sign: -1.0,
+            zero_offset: 0.5,
+            close_chain: true,
+        };
+        let slot = MotorSlotSpec::from_binding(5, &binding);
+        assert_eq!(slot.joint, 5);
+        assert_eq!(slot.id, 7);
+        assert_eq!(slot.channel, 2);
+        assert_eq!(slot.model, DmModel::Dm4340p48v);
+        assert_eq!(slot.sign, -1.0);
+        assert_eq!(slot.zero_offset, 0.5);
+    }
+
+    #[test]
+    fn the_bridge_reports_its_motors_and_watchdog() {
+        let mut bridge = bridge();
+        assert_eq!(bridge.motors(), 2);
+        assert_eq!(bridge.received(), 0);
+        assert_eq!(bridge.online(0), 0);
+        assert!(bridge.offline(0).is_empty(), "no command was ever sent");
+        assert!(bridge.faulted().is_empty());
+        assert_eq!(bridge.zero_offsets()[12], 2.093);
+        assert_eq!(bridge.targets(), [0.0; JOINT_COUNT]);
+
+        // A command brings the motor online until the watchdog expires.
+        let command = CanFrame::from_payload(1, &[0u8; 8]);
+        let outcome = bridge.ingest(&command, &joints(), 1_000);
+        assert_eq!(outcome.commands, 1);
+        assert_eq!(bridge.online(1_000), 1);
+        assert_eq!(bridge.received(), 1);
+        assert_eq!(bridge.offline(1_000), Vec::<usize>::new());
+        assert_eq!(
+            bridge.offline(1_000 + OFFLINE_TIMEOUT_US + 1),
+            vec![0],
+            "only the commanded motor can go quiet"
+        );
     }
 }

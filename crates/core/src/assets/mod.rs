@@ -393,11 +393,11 @@ pub fn is_within(root: &Path, candidate: &Path) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests_support {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -407,7 +407,7 @@ mod tests {
         dir
     }
 
-    fn write(path: &Path) {
+    pub(super) fn write(path: &Path) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
@@ -483,5 +483,158 @@ mod tests {
 
         std::fs::remove_file(&outside).ok();
         std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::tests_support::*;
+    use super::*;
+
+    #[test]
+    fn every_bundle_path_helper_follows_the_active_bundle() {
+        let root = scratch("paths");
+        let bundle = root.join(manifest::BUNDLE_ID);
+        write(&bundle.join("configs").join(FALLBACK_SPEC));
+
+        let layout = AssetLayout::at(&root);
+        assert_eq!(
+            layout.model("policy.onnx"),
+            Some(bundle.join("models").join("policy.onnx"))
+        );
+        assert_eq!(
+            layout.description("urdf/rpo.urdf"),
+            Some(bundle.join("description").join("urdf/rpo.urdf"))
+        );
+        assert_eq!(
+            layout.motion("wave.npz"),
+            Some(bundle.join("motions").join("wave.npz"))
+        );
+
+        let empty = AssetLayout::at(scratch("paths-empty"));
+        assert!(empty.model("policy.onnx").is_none());
+        assert!(empty.description("urdf/rpo.urdf").is_none());
+        assert!(empty.motion("wave.npz").is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn verify_reports_missing_and_mismatched_files() {
+        let root = scratch("verify");
+        let bundle = root.join(manifest::BUNDLE_ID);
+        let first = &manifest::FILES[0];
+        let path = bundle.join(first.bundle_path);
+        write(&path);
+        std::fs::write(&path, b"not the pinned bytes").unwrap();
+
+        let report = AssetLayout::at(&root)
+            .verify(ModelSelection::None, false)
+            .unwrap();
+        assert!(!report.is_ok());
+        assert!(report.mismatched.contains(&first.bundle_path.to_string()));
+        assert!(
+            report.summary().contains("mismatched"),
+            "{}",
+            report.summary()
+        );
+
+        let report = AssetLayout::at(scratch("verify-empty"))
+            .verify(ModelSelection::None, false)
+            .unwrap();
+        assert!(report.missing.contains(&first.bundle_path.to_string()));
+        assert!(report.summary().contains("missing"), "{}", report.summary());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_real_bundle_verifies_when_it_is_installed() {
+        let layout = AssetLayout::discover();
+        let installed = layout
+            .verify(ModelSelection::Default, false)
+            .map(|report| report.is_ok())
+            .unwrap_or(false);
+        if installed {
+            let report = layout.verify(ModelSelection::Default, false).unwrap();
+            assert!(report.is_ok());
+            assert_eq!(
+                report.summary(),
+                format!("{} files verified", report.verified)
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_names_the_pinned_commits() {
+        let root = scratch("metadata");
+        let layout = AssetLayout::at(&root);
+        layout.write_metadata().unwrap();
+
+        let bundle = layout.bundle_dir();
+        let manifest_text = std::fs::read_to_string(bundle.join("manifest.json")).unwrap();
+        let manifest_json: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
+        assert_eq!(manifest_json["bundle"], manifest::BUNDLE_ID);
+        assert_eq!(
+            manifest_json["inference_commit"],
+            manifest::INFERENCE_COMMIT
+        );
+        assert_eq!(
+            manifest_json["files"].as_array().unwrap().len(),
+            manifest::FILES.len()
+        );
+
+        let notices = std::fs::read_to_string(bundle.join("THIRD_PARTY_NOTICES.md")).unwrap();
+        assert!(notices.contains("CERN-OHL-W-2.0"), "{notices}");
+        assert!(notices.contains("GPL-3.0"), "{notices}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_populated_status_summarises_every_part() {
+        let root = scratch("status");
+        let bundle = root.join(manifest::BUNDLE_ID);
+        for path in [
+            bundle.join("description").join("mjcf").join("rpo.xml"),
+            bundle.join("configs").join(FALLBACK_SPEC),
+            bundle.join("models").join(FALLBACK_MODEL),
+            bundle.join("manifest.json"),
+        ] {
+            write(&path);
+        }
+        std::fs::create_dir_all(bundle.join("motions")).unwrap();
+
+        let status = AssetLayout::at(&root).status();
+        assert!(!status.is_empty());
+        assert!(status.description, "the MJCF counts as a description");
+        assert!(status.motions);
+        let summary = status.summary();
+        assert!(summary.contains("description: ok"), "{summary}");
+        assert!(summary.contains("motions: ok"), "{summary}");
+        assert!(summary.contains("fallback: ready"), "{summary}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_incomplete_status_says_what_is_missing() {
+        let root = scratch("status-partial");
+        write(&root.join("configs").join(FALLBACK_SPEC));
+        let summary = AssetLayout::at(&root).status().summary();
+        assert!(summary.contains("models: missing"), "{summary}");
+        assert!(summary.contains("fallback: incomplete"), "{summary}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn is_within_reports_a_missing_path() {
+        let root = scratch("missing");
+        let error = is_within(&root, &root.join("absent.txt")).unwrap_err();
+        assert!(error.to_string().contains("io error"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_default_layout_matches_the_cache_directory() {
+        let layout = AssetLayout::default();
+        assert_eq!(layout.root(), default_root());
+        assert!(default_root().ends_with("robospace/assets/rpo"));
     }
 }

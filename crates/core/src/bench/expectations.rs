@@ -154,6 +154,10 @@ fn gate(name: &str, value: f32, limit: f32, at_least: bool) -> ExpectationResult
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SCHEMA_VERSION;
+    use crate::bench::BenchCaseResult;
+    use crate::metrics::GaitMetrics;
+    use crate::protocol::{OdomState, PolicyState, Terrain};
 
     #[test]
     fn a_partial_file_falls_back_to_the_defaults() {
@@ -174,5 +178,178 @@ mod tests {
         assert!(!gate("distance", 3.0, 4.0, true).ok);
         assert!(gate("tilt", 0.2, 0.5, false).ok);
         assert!(!gate("tilt", 0.9, 0.5, false).ok);
+    }
+
+    #[test]
+    fn the_defaults_are_the_documented_limits() {
+        let expectations = Expectations::default();
+        assert_eq!(expectations.min_distance_m, 2.0);
+        assert_eq!(expectations.max_fall_rate, 0.0);
+        assert_eq!(expectations.max_rmse, [0.4, 0.4, 0.8]);
+        assert_eq!(expectations.max_tilt_rad, 0.8);
+        assert_eq!(expectations.max_slip_m, 3.0);
+        assert_eq!(expectations.max_yaw_drift_rad, 1.0);
+    }
+
+    #[test]
+    fn loads_from_a_file_and_reports_io_and_parse_errors() {
+        let root = crate::assets::tests_support::scratch("expectations");
+        let path = root.join("expect.yaml");
+        std::fs::write(&path, "min_distance_m: 4.5\nmax_fall_rate: 0.25\n").unwrap();
+
+        let expectations = Expectations::load(&path).unwrap();
+        assert_eq!(expectations.min_distance_m, 4.5);
+        assert_eq!(expectations.max_fall_rate, 0.25);
+        assert_eq!(expectations.max_tilt_rad, 0.8);
+
+        let missing = Expectations::load(&root.join("absent.yaml")).unwrap_err();
+        assert!(missing.to_string().contains("io error"), "{missing}");
+
+        std::fs::write(&path, "not_a_gate: 1\n").unwrap();
+        let broken = Expectations::load(&path).unwrap_err().to_string();
+        assert!(broken.contains("expect.yaml"), "{broken}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn case(distance: f32, fell: bool, gait: GaitMetrics, error: Option<&str>) -> BenchCaseResult {
+        BenchCaseResult {
+            scenario: "walk-straight".to_string(),
+            velocity: 0.3,
+            terrain: Terrain::Flat,
+            seed: 1,
+            fell,
+            fall_time: None,
+            distance_m: distance,
+            gait,
+            odom: OdomState::default(),
+            policy: PolicyState::default(),
+            error: error.map(str::to_string),
+        }
+    }
+
+    fn report(cases: Vec<BenchCaseResult>) -> BenchReport {
+        BenchReport {
+            schema: SCHEMA_VERSION,
+            scenario: "walk-straight".to_string(),
+            policy: PolicyState::default(),
+            cases,
+            expectations: Vec::new(),
+        }
+    }
+
+    fn gate_named<'a>(gates: &'a [ExpectationResult], name: &str) -> &'a ExpectationResult {
+        gates
+            .iter()
+            .find(|gate| gate.name == name)
+            .unwrap_or_else(|| panic!("no gate named {name}"))
+    }
+
+    #[test]
+    fn check_gates_every_metric_and_ignores_aborted_cases() {
+        let good = GaitMetrics {
+            distance_m: 3.0,
+            rmse: [0.1, 0.2, 0.3],
+            max_tilt_rad: 0.2,
+            slip_m: 1.0,
+            yaw_drift_rad: 0.5,
+            ..GaitMetrics::default()
+        };
+        let bad = GaitMetrics {
+            distance_m: 1.0,
+            rmse: [0.5, 0.1, 0.9],
+            max_tilt_rad: 0.9,
+            slip_m: 5.0,
+            yaw_drift_rad: -1.2,
+            ..GaitMetrics::default()
+        };
+        let aborted = GaitMetrics {
+            distance_m: 1000.0,
+            rmse: [9.0, 9.0, 9.0],
+            max_tilt_rad: 9.0,
+            slip_m: 900.0,
+            yaw_drift_rad: 90.0,
+            ..GaitMetrics::default()
+        };
+        let report = report(vec![
+            case(3.0, false, good, None),
+            case(1.0, true, bad, None),
+            case(1000.0, false, aborted, Some("joint 11 outside its range")),
+        ]);
+
+        let gates = Expectations {
+            min_distance_m: 2.0,
+            max_fall_rate: 0.4,
+            max_rmse: [0.4, 0.4, 0.8],
+            max_tilt_rad: 0.8,
+            max_slip_m: 3.0,
+            max_yaw_drift_rad: 1.0,
+        }
+        .check(&report);
+
+        assert_eq!(
+            gates
+                .iter()
+                .map(|gate| gate.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "distance_m",
+                "fall_rate",
+                "rmse_vx",
+                "rmse_vy",
+                "rmse_yaw",
+                "max_tilt_rad",
+                "slip_m",
+                "yaw_drift_rad",
+            ]
+        );
+
+        // The aborted case is excluded from every average.
+        let distance = gate_named(&gates, "distance_m");
+        assert!((distance.value - 2.0).abs() < 1e-6, "{distance:?}");
+        assert!(distance.ok, "2 m of mean distance meets a 2 m limit");
+
+        let fall_rate = gate_named(&gates, "fall_rate");
+        assert!((fall_rate.value - 0.5).abs() < 1e-6, "{fall_rate:?}");
+        assert!(!fall_rate.ok);
+
+        assert!(!gate_named(&gates, "rmse_vx").ok);
+        assert!(gate_named(&gates, "rmse_vy").ok);
+        assert!(!gate_named(&gates, "rmse_yaw").ok);
+        assert!(!gate_named(&gates, "max_tilt_rad").ok);
+        assert!(gate_named(&gates, "slip_m").ok);
+        // The gate compares the magnitude, so a leftward drift counts too.
+        let drift = gate_named(&gates, "yaw_drift_rad");
+        assert!((drift.value - 1.2).abs() < 1e-6, "{drift:?}");
+        assert!(!drift.ok);
+    }
+
+    #[test]
+    fn a_report_that_only_aborted_still_produces_every_gate() {
+        let report = report(vec![case(
+            0.0,
+            false,
+            GaitMetrics::default(),
+            Some("the policy refused to run"),
+        )]);
+        let gates = Expectations::default().check(&report);
+        assert_eq!(gates.len(), 8);
+        assert!(!gate_named(&gates, "distance_m").ok);
+        assert!(gate_named(&gates, "fall_rate").ok);
+        assert!(gate_named(&gates, "slip_m").ok);
+    }
+
+    #[test]
+    fn a_clean_report_passes_every_gate() {
+        let gait = GaitMetrics {
+            distance_m: 4.0,
+            rmse: [0.1, 0.1, 0.1],
+            max_tilt_rad: 0.1,
+            slip_m: 0.1,
+            yaw_drift_rad: 0.1,
+            ..GaitMetrics::default()
+        };
+        let report = report(vec![case(4.0, false, gait, None)]);
+        let gates = Expectations::default().check(&report);
+        assert!(gates.iter().all(|gate| gate.ok), "{gates:?}");
     }
 }

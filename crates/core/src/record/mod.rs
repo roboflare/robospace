@@ -244,10 +244,10 @@ fn slice<'a>(bytes: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'a [u8]
 }
 
 #[cfg(test)]
-mod tests {
+mod tests_support {
     use super::*;
 
-    fn header() -> RecordingHeader {
+    pub(super) fn header() -> RecordingHeader {
         RecordingHeader {
             schema: SCHEMA_VERSION,
             writer: "test".to_string(),
@@ -333,5 +333,114 @@ mod tests {
         header.schema = SCHEMA_VERSION + 1;
         let error = header.validate().unwrap_err();
         assert!(error.to_string().contains("schema"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::tests_support::*;
+    use super::*;
+
+    #[test]
+    fn a_different_joint_count_is_refused() {
+        let mut header = header();
+        header.joint_count = JOINT_COUNT - 1;
+        let error = header.validate().unwrap_err();
+        assert!(error.to_string().contains("joints"), "{error}");
+    }
+
+    #[test]
+    fn nested_directories_are_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/b/run.rosrec");
+        let mut writer = RecordingWriter::create(&path, &header()).unwrap();
+        assert_eq!(writer.frames(), 0);
+        writer.push(&Snapshot::default()).unwrap();
+        assert_eq!(writer.frames(), 1);
+        // Dropping without `finish` still flushes what was written.
+        drop(writer);
+        let recording = Recording::open(&path).unwrap();
+        assert_eq!(recording.frames.len(), 1);
+    }
+
+    #[test]
+    fn the_summary_describes_the_run() {
+        let mut recording = Recording {
+            header: header(),
+            frames: Vec::new(),
+        };
+        assert_eq!(recording.sim_time(), 0.0);
+        assert!(recording.last().is_none());
+        assert!(
+            recording.summary().contains("0 frames"),
+            "{}",
+            recording.summary()
+        );
+        assert!(recording.summary().contains("fell no"));
+
+        recording.frames.push(Snapshot {
+            sim_time: 1.25,
+            gait: crate::protocol::GaitState {
+                distance_m: 0.75,
+                fall_time: Some(1.1),
+                ..Default::default()
+            },
+            ..Snapshot::default()
+        });
+        assert_eq!(recording.sim_time(), 1.25);
+        assert_eq!(recording.last().unwrap().sim_time, 1.25);
+        let summary = recording.summary();
+        assert!(summary.contains("1 frames"), "{summary}");
+        assert!(summary.contains("1.25 s"), "{summary}");
+        assert!(summary.contains("fell at 1.10 s"), "{summary}");
+        assert!(summary.contains("distance 0.75 m"), "{summary}");
+    }
+
+    #[test]
+    fn open_reports_a_missing_file() {
+        let error = Recording::open(std::path::Path::new("/definitely/not/here.rosrec"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("io error"), "{error}");
+    }
+
+    #[test]
+    fn a_corrupt_header_is_reported() {
+        let mut bytes = MAGIC.to_vec();
+        let garbage = [0xffu8, 0xff, 0xff];
+        bytes.extend_from_slice(&(garbage.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&garbage);
+        let error = Recording::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(error.contains("decoding the header"), "{error}");
+    }
+
+    #[test]
+    fn a_corrupt_frame_is_reported() {
+        let mut bytes = MAGIC.to_vec();
+        let header_bytes = postcard::to_stdvec(&header()).unwrap();
+        bytes.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&header_bytes);
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&[0xff; 4]);
+        let error = Recording::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(error.contains("decoding frame 0"), "{error}");
+    }
+
+    #[test]
+    fn a_header_length_past_the_end_is_truncated() {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&1024u32.to_le_bytes());
+        let error = Recording::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(error.contains("truncated"), "{error}");
+    }
+
+    #[test]
+    fn a_recording_with_no_frames_opens() {
+        let mut bytes = MAGIC.to_vec();
+        let header_bytes = postcard::to_stdvec(&header()).unwrap();
+        bytes.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&header_bytes);
+        let recording = Recording::from_bytes(&bytes).unwrap();
+        assert!(recording.frames.is_empty());
     }
 }

@@ -45,3 +45,19 @@ impl Default for ContactPoint {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_contact_names_no_geometry() {
+        let contact = ContactPoint::default();
+        assert_eq!(contact.position, [0.0; 3]);
+        assert_eq!(contact.normal_force, 0.0);
+        assert_eq!(contact.depth, 0.0);
+        assert_eq!(contact.geom1, usize::MAX);
+        assert_eq!(contact.geom2, usize::MAX);
+        assert!(!contact.with_world);
+    }
+}

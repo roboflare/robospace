@@ -577,4 +577,80 @@ mod tests {
         let expected = 4.6 / (10.0 * 9.81);
         assert!((metrics.cot - expected).abs() < 1e-4, "cot {}", metrics.cot);
     }
+
+    #[test]
+    fn the_tracker_reports_its_running_totals() {
+        let mut tracker = GaitTracker::default();
+        assert_eq!(tracker.distance_m(), 0.0);
+        assert_eq!(tracker.yaw(), 0.0);
+        assert_eq!(tracker.energy_j(), 0.0);
+        assert_eq!(tracker.max_tilt_rad(), 0.0);
+
+        let torque = [2.0f32; JOINT_COUNT];
+        let velocity = [3.0f32; JOINT_COUNT];
+        let mut feet = [foot(true, 0.0, 0.0), foot(true, 0.0, 0.0)];
+        let tick = |tracker: &mut GaitTracker, time: f32, x: f32, feet: &[FootState; 2]| {
+            tracker.update(
+                time,
+                0.1,
+                &pose(x, 0.0, 0.0),
+                &[0.1, 0.0, 0.0],
+                &[0.0; 3],
+                CmdVel::zero(),
+                feet,
+                &torque,
+                &velocity,
+            );
+        };
+
+        tick(&mut tracker, 0.0, 0.0, &feet);
+        feet[0] = foot(false, 0.0, 0.0);
+        tick(&mut tracker, 0.1, 0.1, &feet);
+        feet[0] = foot(false, 0.1, 0.0);
+        tick(&mut tracker, 0.2, 0.2, &feet);
+        feet[0] = foot(true, 0.2, 0.0);
+        tick(&mut tracker, 0.3, 0.3, &feet);
+
+        assert!(tracker.distance_m() > 0.0, "{}", tracker.distance_m());
+        assert!(tracker.energy_j() > 0.0, "{}", tracker.energy_j());
+        assert!(tracker.max_tilt_rad() >= 0.0);
+
+        let metrics = tracker.metrics(None);
+        assert_eq!(metrics.steps, 1);
+        assert_eq!(metrics.cadence_hz, 0.0, "one step has no cadence");
+        assert!(metrics.stride_m > 0.0, "{}", metrics.stride_m);
+    }
+
+    #[test]
+    fn two_feet_landing_together_have_no_cadence() {
+        let mut tracker = GaitTracker::new(20.0);
+        let mut feet = [foot(false, 0.0, 0.0), foot(false, 0.0, 0.0)];
+        tracker.update(
+            0.0,
+            0.1,
+            &pose(0.0, 0.0, 0.0),
+            &[0.0; 3],
+            &[0.0; 3],
+            CmdVel::zero(),
+            &feet,
+            &[0.0; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+        );
+        feet = [foot(true, 0.0, 0.0), foot(true, 0.0, 0.0)];
+        tracker.update(
+            0.1,
+            0.1,
+            &pose(0.0, 0.0, 0.0),
+            &[0.0; 3],
+            &[0.0; 3],
+            CmdVel::zero(),
+            &feet,
+            &[0.0; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+        );
+
+        let metrics = tracker.metrics(None);
+        assert_eq!(metrics.steps, 2);
+        assert_eq!(metrics.cadence_hz, 0.0, "simultaneous steps span no time");
+    }
 }

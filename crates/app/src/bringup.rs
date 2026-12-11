@@ -502,3 +502,91 @@ pub fn print_summary(summary: &Summary) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine the CLI would build, or `None` when the pinned bundle is not
+    /// installed (the core fixtures skip the same way).
+    fn prepared() -> Option<crate::Prepared> {
+        let layout = robospace_core::AssetLayout::discover();
+        if !layout.bundle_dir().join("robot.yaml").is_file() {
+            eprintln!("skipping a bring-up test: no asset bundle installed");
+            return None;
+        }
+        let args = crate::tests::run_args();
+        Some(
+            crate::prepare_run(&args, &robospace_core::AppConfig::default(), "stand")
+                .expect("the engine the CLI builds"),
+        )
+    }
+
+    fn options(mode: SimMode) -> Options {
+        Options {
+            mode,
+            config_out: None,
+            bind: "127.0.0.1:0".to_string(),
+            can: vec!["can0".to_string(), "can1".to_string()],
+            bitrate: DEFAULT_BITRATE,
+            duration: 0.02,
+            // The override config the deploy stack reads always names all four
+            // channels, so the PTY mode keeps the robot's own list.
+            motor_interface: vec![
+                "can0".to_string(),
+                "can1".to_string(),
+                "can2".to_string(),
+                "can3".to_string(),
+            ],
+            master_offset: 16,
+        }
+    }
+
+    #[test]
+    fn topic_mode_runs_the_engine_without_exporting_hardware() {
+        let Some(prepared) = prepared() else {
+            return;
+        };
+        let summary = run(prepared.engine, options(SimMode::Topic)).expect("bring-up");
+        assert_eq!(summary.mode, SimMode::Topic);
+        assert_eq!(summary.motors, JOINT_COUNT);
+        assert!(summary.ticks > 0, "the loop stepped");
+        assert!(summary.sim_time > 0.0, "the clock advanced");
+        assert_eq!(summary.imu_tx, 0, "topic mode exports no IMU");
+        assert_eq!(summary.imu_interface, None);
+        assert_eq!(summary.motor_interface, vec!["can0", "can1"]);
+        print_summary(&summary);
+    }
+
+    #[test]
+    fn topic_mode_refuses_an_override_config() {
+        let mut options = options(SimMode::Topic);
+        options.config_out = Some(PathBuf::from("override.yaml"));
+        let error = match open(&options) {
+            Ok(_) => panic!("topic mode has no interface to override"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("config-out"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pty_mode_exports_the_imu_and_writes_the_override() {
+        let Some(prepared) = prepared() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("override.yaml");
+        let mut options = options(SimMode::Pty);
+        options.config_out = Some(path.clone());
+
+        let summary = run(prepared.engine, options).expect("bring-up");
+        assert_eq!(summary.mode, SimMode::Pty);
+        assert!(summary.imu_tx > 0, "the IMU frame was written");
+        let interface = summary.imu_interface.expect("the PTY path is reported");
+        assert!(interface.starts_with("/dev/pts/"), "{interface}");
+        assert!(path.is_file(), "the override config was written");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&interface), "{written}");
+    }
+}

@@ -246,4 +246,41 @@ mod tests {
         assert_eq!(OdomMode::parse("noisy").unwrap(), OdomMode::Noisy);
         assert!(OdomMode::parse("slam").is_err());
     }
+
+    #[test]
+    fn the_mode_parses_and_is_reported() {
+        for (text, mode) in [
+            ("ground_truth", OdomMode::GroundTruth),
+            ("GROUND-TRUTH", OdomMode::GroundTruth),
+            ("truth", OdomMode::GroundTruth),
+            ("noisy", OdomMode::Noisy),
+            ("leg_odometry", OdomMode::Noisy),
+        ] {
+            assert_eq!(OdomMode::parse(text).unwrap(), mode);
+        }
+        let error = OdomMode::parse("slam").unwrap_err().to_string();
+        assert!(error.contains("ground_truth"), "{error}");
+        assert_eq!(OdomMode::GroundTruth.as_str(), "ground_truth");
+        assert_eq!(OdomMode::Noisy.as_str(), "noisy");
+
+        let mut odometry = Odometry::new(OdomMode::GroundTruth, 1);
+        assert_eq!(odometry.mode(), OdomMode::GroundTruth);
+        odometry.set_mode(OdomMode::Noisy);
+        assert_eq!(odometry.mode(), OdomMode::Noisy);
+        assert_eq!(odometry.truth_distance_m(), 0.0);
+    }
+
+    #[test]
+    fn the_noisy_mode_integrates_and_reports_drift() {
+        let mut odometry = Odometry::new(OdomMode::Noisy, 7);
+        odometry.reset(&pose(0.0, 0.0, 0.0));
+        for step in 1..=10 {
+            odometry.update(&pose(step as f32 * 0.1, 0.0, 0.0));
+        }
+
+        let state = odometry.state();
+        assert!(state.distance_m > 0.0, "{state:?}");
+        assert!(state.drift_m >= 0.0, "{state:?}");
+        assert!(odometry.truth_distance_m() > 0.0);
+    }
 }

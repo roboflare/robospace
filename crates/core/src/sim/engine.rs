@@ -1152,3 +1152,484 @@ impl Engine {
         self.snapshot.can = CanState { channels };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::motion::FRAME_LEN;
+    use crate::sim::robot::tests::canonical_model;
+
+    /// Kinematic harness: no bundle, no MuJoCo, deterministic.
+    fn controller() -> PdController {
+        PdController::new(
+            [60.0; JOINT_COUNT],
+            [1.0; JOINT_COUNT],
+            [0.0; JOINT_COUNT],
+            [[-0.5, 0.5]; JOINT_COUNT],
+            [40.0; JOINT_COUNT],
+        )
+    }
+
+    fn terrain() -> TerrainSpec {
+        TerrainSpec {
+            terrain: Terrain::Flat,
+            bundle_path: "description/mjcf/rpo.xml".to_string(),
+            path: std::path::PathBuf::from("unused.xml"),
+            friction: None,
+            slope_deg: None,
+        }
+    }
+
+    fn engine_with(config: EngineConfig) -> Engine {
+        Engine::new(canonical_model(), controller(), terrain(), config).expect("kinematic engine")
+    }
+
+    fn engine() -> Engine {
+        engine_with(EngineConfig {
+            realtime_factor: 0.0,
+            ..EngineConfig::default()
+        })
+    }
+
+    fn tipped() -> Pose {
+        Pose {
+            position: [0.0; 3],
+            orientation: [0.0, -0.707_106_77, 0.0, 0.707_106_77],
+        }
+    }
+
+    #[test]
+    fn the_control_rate_is_a_quarter_of_the_physics_rate() {
+        assert_eq!(EngineConfig::default().control_hz(), 250);
+        assert_eq!(
+            EngineConfig {
+                rate_hz: 0,
+                ..EngineConfig::default()
+            }
+            .control_hz(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_new_engine_publishes_its_initial_state() {
+        let engine = engine();
+
+        assert_eq!(engine.backend(), "kinematic");
+        assert_eq!(engine.policy_source(), PolicySource::Stand);
+        assert_eq!(engine.default_targets(), [0.0; JOINT_COUNT]);
+        assert_eq!(engine.robot().actuated().count(), JOINT_COUNT);
+        assert_eq!(engine.terrain().terrain, Terrain::Flat);
+
+        let snapshot = engine.snapshot();
+        assert!(snapshot.running);
+        assert_eq!(snapshot.terrain, Terrain::Flat);
+        assert_eq!(snapshot.cmd, CmdVel::zero());
+        assert_eq!(snapshot.joints.target, [0.0; JOINT_COUNT]);
+        assert_eq!(snapshot.policy.action_dim, JOINT_COUNT);
+
+        let report = engine.report();
+        assert_eq!(report.scenario, "stand");
+        assert_eq!(report.backend, "kinematic");
+        assert!(!report.fell);
+        assert_eq!(report.ticks, 0);
+        assert!(!report.fixed_base);
+        assert!(!report.gravity_fallback);
+    }
+
+    #[test]
+    fn a_tick_moves_the_joints_and_counts_the_tick() {
+        let mut engine = engine();
+        engine.set_targets([0.4; JOINT_COUNT]);
+        assert_eq!(engine.targets, [0.4; JOINT_COUNT]);
+
+        engine.step(0.001).unwrap();
+        assert_eq!(engine.snapshot().seq, 1);
+        assert_eq!(engine.snapshot().joints.target, [0.4; JOINT_COUNT]);
+        assert_eq!(engine.report().ticks, 1);
+        assert!(
+            engine
+                .snapshot()
+                .joints
+                .position
+                .iter()
+                .any(|value| *value > 0.0),
+            "the joints must move toward the new target: {:?}",
+            engine.snapshot().joints.position
+        );
+
+        // Targets are clamped to the joint range.
+        engine.set_targets([5.0; JOINT_COUNT]);
+        assert_eq!(engine.targets, [0.5; JOINT_COUNT]);
+    }
+
+    #[test]
+    fn a_non_finite_tick_is_ignored() {
+        let mut engine = engine();
+        engine.step(0.0).unwrap();
+        engine.step(-1.0).unwrap();
+        engine.step(f32::NAN).unwrap();
+        assert_eq!(engine.report().ticks, 0);
+        assert_eq!(engine.snapshot().seq, 0);
+    }
+
+    #[test]
+    fn a_run_reports_its_scenario_and_duration() {
+        let mut engine = engine();
+        engine.set_scenario("walk-straight");
+
+        let report = engine.run(0.05).unwrap();
+        assert_eq!(report.scenario, "walk-straight");
+        assert_eq!(report.ticks, 50);
+        assert!(
+            (report.duration_s - 0.05).abs() < 1e-5,
+            "{}",
+            report.duration_s
+        );
+        assert!(!report.fell);
+        assert_eq!(report.policy.source, PolicySource::Stand);
+    }
+
+    #[test]
+    fn run_each_hands_every_tick_to_the_callback_and_propagates_errors() {
+        let mut engine = engine();
+        let mut seen = 0;
+        let report = engine
+            .run_each(0.01, |_| {
+                seen += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, 10);
+        assert_eq!(report.ticks, 10);
+
+        let error = engine
+            .run_each(0.01, |_| Err(Error::Scenario("stop here".into())))
+            .unwrap_err();
+        assert!(error.to_string().contains("stop here"), "{error}");
+    }
+
+    #[test]
+    fn a_recorded_fall_ends_the_run() {
+        let mut engine = engine();
+        engine.attach_balance(StandController::new([0.0; JOINT_COUNT]));
+        engine.step(0.001).unwrap();
+        assert!(engine.snapshot().running);
+
+        engine.record_fall();
+        assert!(!engine.snapshot().running);
+        let fall_time = engine.snapshot().gait.fall_time.expect("fall time");
+        assert_eq!(fall_time, engine.snapshot().sim_time);
+        assert!(engine.report().fell);
+
+        // A second fall does not move the timestamp.
+        engine.record_fall();
+        assert_eq!(engine.snapshot().gait.fall_time, Some(fall_time));
+
+        // And the upright check stops re-recording it.
+        engine.step(0.001).unwrap();
+        assert_eq!(engine.snapshot().gait.fall_time, Some(fall_time));
+    }
+
+    #[test]
+    fn a_run_without_a_controller_never_falls() {
+        let mut engine = engine();
+        engine.reset_pose_at([0.0; JOINT_COUNT], tipped());
+
+        let report = engine.run(0.02).unwrap();
+        assert!(!report.fell);
+        assert!(engine.snapshot().running);
+    }
+
+    #[test]
+    fn a_reset_starts_a_new_run() {
+        let mut engine = engine();
+        engine.attach_balance(StandController::new([0.0; JOINT_COUNT]));
+        engine.record_fall();
+        assert!(!engine.snapshot().running);
+
+        engine.reset_pose([0.0; JOINT_COUNT]);
+        assert!(engine.snapshot().running);
+        assert!(engine.snapshot().gait.fall_time.is_none());
+        assert_eq!(engine.snapshot().joints.velocity, [0.0; JOINT_COUNT]);
+    }
+
+    #[test]
+    fn the_kinematic_backend_ignores_the_base_pose() {
+        let mut engine = engine();
+        engine.attach_balance(StandController::new([0.0; JOINT_COUNT]));
+        engine.reset_pose_lying([0.0; JOINT_COUNT]);
+        assert!(engine.snapshot().running);
+
+        // The kinematic backend has no floating base, so the lying start does
+        // not tip the IMU and the run stays upright.
+        let report = engine.run(0.05).unwrap();
+        assert!(!report.fell);
+        assert_eq!(engine.snapshot().base.pose, Pose::default());
+    }
+
+    #[test]
+    fn faults_are_injected_once_and_cleared() {
+        let mut engine = engine();
+        for kind in [
+            FaultKind::CanDrop,
+            FaultKind::CanBusOff,
+            FaultKind::ImuDropout,
+            FaultKind::BatterySag,
+        ] {
+            engine.set_fault(kind, true).unwrap();
+            assert!(engine.has_fault(kind));
+        }
+        assert_eq!(engine.snapshot().faults.len(), 4);
+
+        // Injecting the same fault twice does not duplicate it.
+        engine.set_fault(FaultKind::CanDrop, true).unwrap();
+        assert_eq!(engine.snapshot().faults.len(), 4);
+
+        engine.set_fault(FaultKind::CanDrop, false).unwrap();
+        assert!(!engine.has_fault(FaultKind::CanDrop));
+        assert_eq!(engine.snapshot().faults.len(), 3);
+
+        for kind in [FaultKind::ExternalForce, FaultKind::MotorOverTemp] {
+            let error = engine.set_fault(kind, true).unwrap_err().to_string();
+            assert!(error.contains("P7"), "{error}");
+            assert!(!engine.has_fault(kind));
+        }
+    }
+
+    #[test]
+    fn a_reset_keeps_the_injected_faults() {
+        let mut engine = engine();
+        engine.set_fault(FaultKind::CanBusOff, true).unwrap();
+        engine.reset_pose([0.0; JOINT_COUNT]);
+        assert!(engine.snapshot().faults.contains(&FaultKind::CanBusOff));
+    }
+
+    #[test]
+    fn the_command_is_clipped_and_published_immediately() {
+        let mut engine = engine();
+        engine.set_cmd_limits([-0.5, 0.5, -0.2, 0.2, -1.0, 1.0], 0.0);
+        engine.set_cmd(CmdVel {
+            vx: 2.0,
+            vy: -1.0,
+            yaw: 0.5,
+        });
+
+        let expected = CmdVel {
+            vx: 0.5,
+            vy: -0.2,
+            yaw: 0.5,
+        };
+        assert_eq!(engine.cmd(), expected);
+        assert_eq!(engine.snapshot().cmd, expected);
+    }
+
+    #[test]
+    fn a_ramped_command_arrives_gradually() {
+        let mut engine = engine();
+        engine.set_cmd_limits([-0.5, 0.5, -0.2, 0.2, -1.0, 1.0], 1.0);
+        engine.set_cmd(CmdVel {
+            vx: 0.4,
+            ..CmdVel::zero()
+        });
+        assert!(
+            engine.snapshot().cmd.vx.abs() < 1e-6,
+            "the ramp must not jump: {}",
+            engine.snapshot().cmd.vx
+        );
+
+        engine.step(0.5).unwrap();
+        let half_way = engine.snapshot().cmd.vx;
+        assert!(half_way > 0.0 && half_way < 0.4, "{half_way}");
+
+        engine.step(0.6).unwrap();
+        assert!((engine.snapshot().cmd.vx - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_velocity_schedule_drives_the_command() {
+        let mut engine = engine();
+        engine.set_velocity_source(VelocitySource::Schedule(vec![
+            (
+                0.0,
+                CmdVel {
+                    vx: 0.2,
+                    ..CmdVel::zero()
+                },
+            ),
+            (
+                0.02,
+                CmdVel {
+                    vx: 0.4,
+                    ..CmdVel::zero()
+                },
+            ),
+        ]));
+
+        engine.step(0.001).unwrap();
+        assert!((engine.snapshot().cmd.vx - 0.2).abs() < 1e-6);
+
+        for _ in 0..25 {
+            engine.step(0.001).unwrap();
+        }
+        assert!((engine.snapshot().cmd.vx - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn actuator_latency_holds_the_targets_back() {
+        let mut engine = engine_with(EngineConfig {
+            realtime_factor: 0.0,
+            act_latency_ms: 20.0,
+            ..EngineConfig::default()
+        });
+        engine.reset_pose([0.5; JOINT_COUNT]);
+        engine.attach_balance(StandController::new([0.0; JOINT_COUNT]));
+        assert_eq!(engine.targets, [0.0; JOINT_COUNT]);
+
+        // One control tick runs every four 1 ms steps; the first one returns
+        // the pre-filled reset pose, not the controller's new target.
+        for _ in 0..4 {
+            engine.step(0.001).unwrap();
+        }
+        assert_eq!(
+            engine.targets, [0.5; JOINT_COUNT],
+            "the delayed pose must arrive first"
+        );
+
+        // After the pipe has drained the controller target wins.
+        for _ in 0..100 {
+            engine.step(0.001).unwrap();
+        }
+        assert_eq!(engine.targets, [0.0; JOINT_COUNT]);
+    }
+
+    #[test]
+    fn power_and_can_reflect_the_injected_faults() {
+        let mut engine = engine();
+        engine.step(0.001).unwrap();
+        let nominal_voltage = engine.snapshot().power.battery_voltage;
+        let channel = engine.snapshot().can.channels[0];
+        assert!(channel.frames_per_s > 0);
+        assert_eq!(channel.errors, 0);
+        assert!(!channel.bus_off);
+        assert!(channel.load > 0.0 && channel.load <= 1.0);
+        assert!(!engine.snapshot().power.rdk_throttled);
+
+        engine.set_fault(FaultKind::BatterySag, true).unwrap();
+        engine.set_fault(FaultKind::CanDrop, true).unwrap();
+        engine.set_fault(FaultKind::CanBusOff, true).unwrap();
+        engine.step(0.001).unwrap();
+
+        assert!(
+            engine.snapshot().power.battery_voltage < nominal_voltage,
+            "the sag fault must lower the terminal voltage"
+        );
+        assert!(engine.snapshot().can.channels[0].errors > 0);
+        assert!(engine.snapshot().can.channels[0].bus_off);
+    }
+
+    #[test]
+    fn pausing_and_errors_travel_in_the_snapshot() {
+        let mut engine = engine();
+        engine.set_paused(true);
+        assert!(engine.snapshot().paused);
+        engine.set_paused(false);
+        assert!(!engine.snapshot().paused);
+
+        engine.set_error(Some("stopped by the user".to_string()));
+        assert_eq!(
+            engine.snapshot().error.as_deref(),
+            Some("stopped by the user")
+        );
+        engine.set_error(None);
+        assert!(engine.snapshot().error.is_none());
+    }
+
+    #[test]
+    fn the_motion_helpers_need_a_running_policy() {
+        let mut engine = engine();
+        assert!(!engine.has_motion());
+        assert!(engine.motion_reference().is_none());
+        assert!(engine.motion_start_base().is_none());
+        assert!(engine.motion_rmse().is_none());
+
+        let clip = MotionClip::from_frames(50, vec![[0.0; FRAME_LEN]; 2]).unwrap();
+        let error = engine.attach_motion(clip).unwrap_err().to_string();
+        assert!(error.contains("needs a neural policy"), "{error}");
+    }
+
+    #[test]
+    fn the_initial_jitter_is_seeded() {
+        let jittered = |seed| {
+            let mut engine = engine_with(EngineConfig {
+                realtime_factor: 0.0,
+                init_jitter: 0.01,
+                seed,
+                ..EngineConfig::default()
+            });
+            engine.reset_pose([0.1; JOINT_COUNT]);
+            engine.snapshot().joints.position
+        };
+
+        let first = jittered(7);
+        assert_eq!(first, jittered(7), "the same seed must replay identically");
+        assert_ne!(first, jittered(8), "a different seed must differ");
+        assert_ne!(first, [0.1; JOINT_COUNT]);
+        assert!(first.iter().all(|value| value.abs() <= 0.5));
+    }
+
+    #[test]
+    fn a_realtime_run_paces_itself() {
+        let mut engine = engine_with(EngineConfig {
+            realtime_factor: 0.5,
+            ..EngineConfig::default()
+        });
+        let start = std::time::Instant::now();
+        let report = engine.run(0.004).unwrap();
+        assert_eq!(report.ticks, 4);
+        assert!(
+            start.elapsed() >= std::time::Duration::from_millis(4),
+            "a 0.5x run of 4 ms must not finish instantly"
+        );
+    }
+
+    /// The fall threshold needs a floating base, which only MuJoCo provides.
+    #[cfg(feature = "mujoco")]
+    #[test]
+    fn a_lying_start_falls_on_mujoco() {
+        let layout = crate::assets::AssetLayout::discover();
+        let installed = layout
+            .verify(crate::assets::ModelSelection::Default, false)
+            .map(|report| report.is_ok())
+            .unwrap_or(false);
+        if !installed {
+            eprintln!(
+                "skipping a_lying_start_falls_on_mujoco: no verified bundle under {}",
+                layout.root().display()
+            );
+            return;
+        }
+
+        let terrain =
+            crate::sim::terrain::resolve(&layout, Terrain::Flat, None, None).expect("flat terrain");
+        let mjcf = terrain.path.clone();
+        let mut engine = Engine::with_mujoco(
+            canonical_model(),
+            controller(),
+            terrain,
+            EngineConfig {
+                realtime_factor: 0.0,
+                ..EngineConfig::default()
+            },
+            &mjcf,
+        )
+        .expect("mujoco engine");
+        engine.attach_balance(StandController::new([0.0; JOINT_COUNT]));
+        engine.reset_pose_lying([0.0; JOINT_COUNT]);
+
+        let report = engine.run(0.5).unwrap();
+        assert_eq!(report.backend, "mujoco");
+        assert!(report.fell, "a lying start must trip the fall threshold");
+        assert!(report.fall_time.unwrap() < 0.5);
+    }
+}
