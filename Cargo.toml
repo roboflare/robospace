@@ -13,8 +13,11 @@ rust-version = "1.85"
 [workspace.dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
+bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4.6", features = ["derive"] }
+eframe = "0.38"
 futures-util = "0.3"
+glam = "0.34"
 insta = "1"
 mime_guess = "2"
 mujoco-rs = "7.2"
@@ -23,6 +26,7 @@ ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
 # `ndarray-npy` reads `.npz` through `zip`; upstream clips are deflate-compressed,
 # so the decoder has to be enabled somewhere in the graph.
 zip = { version = "2", default-features = false, features = ["deflate"] }
+png = "0.18"
 postcard = { version = "1", features = ["use-std"] }
 quick-xml = { version = "0.42", features = ["serialize"] }
 rand = "0.9"

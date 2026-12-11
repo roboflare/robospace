@@ -5,6 +5,7 @@
 //! Stages that are not implemented yet fail loudly with the stage that will
 //! provide them instead of pretending to work.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -26,6 +27,13 @@ use robospace_server::{
     AssetIndex, Auth, EngineBuilder, HostOptions, RunRequest, ServerState, SimHost, WebSource,
 };
 
+#[cfg(feature = "gui")]
+mod gui;
+#[cfg(feature = "gui")]
+mod render;
+#[cfg(feature = "gui")]
+mod ui;
+
 /// Hardware-in-the-loop simulator for the RoboParty RPO robot.
 #[derive(Parser, Debug)]
 #[command(name = "robospace", version, about, long_about = None)]
@@ -44,8 +52,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
-    /// Desktop application (egui + wgpu). Not implemented yet (P6).
-    Gui,
+    /// Desktop application (egui + wgpu); the default when no subcommand is given.
+    Gui(GuiArgs),
     /// Headless engine plus web server.
     Serve(ServeArgs),
     /// Scenario runner and simulated hardware bring-up.
@@ -64,6 +72,13 @@ enum CliCommand {
     Record(RecordArgs),
     /// Replay a recorded run.
     Replay(ReplayArgs),
+}
+
+#[derive(Args, Debug)]
+struct GuiArgs {
+    /// Everything `serve` accepts, minus the web listener.
+    #[command(flatten)]
+    run: SimRunArgs,
 }
 
 #[derive(Args, Debug)]
@@ -295,7 +310,7 @@ struct ReplayArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(command_line());
     init_tracing();
 
     match run(cli) {
@@ -307,13 +322,43 @@ fn main() -> ExitCode {
     }
 }
 
+/// Insert `gui` when the command line names no subcommand, so plain
+/// `robospace` opens the window and `robospace --terrain stairs` means
+/// `robospace gui --terrain stairs` rather than an unknown-argument error.
+fn command_line() -> Vec<OsString> {
+    const SUBCOMMANDS: [&str; 10] = [
+        "gui", "serve", "sim", "bench", "agent", "doctor", "boards", "assets", "record", "replay",
+    ];
+    let mut args: Vec<OsString> = std::env::args_os().collect();
+    let is = |wanted: &str| args.iter().skip(1).any(|arg| arg == wanted);
+    // `--help` and `--version` describe the tool, not the window.
+    if is("-h") || is("--help") || is("-V") || is("--version") {
+        return args;
+    }
+    let named = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .any(|arg| SUBCOMMANDS.contains(&arg));
+    if !named {
+        args.insert(1, OsString::from("gui"));
+    }
+    args
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     let json = cli.json;
-    match cli.command.unwrap_or(CliCommand::Gui) {
+    // Only absent when an argument value happened to match a subcommand name,
+    // so `command_line` left the argv alone.
+    let Some(command) = cli.command else {
+        bail!("no subcommand; try `robospace gui`, `robospace serve` or `robospace --help`")
+    };
+
+    match command {
         CliCommand::Boards => run_boards(json),
         CliCommand::Doctor(args) => run_doctor(&cli.config, args, json),
         CliCommand::Assets(args) => run_assets(args, json),
-        CliCommand::Gui => not_implemented("gui", "P6", "the egui/wgpu viewport"),
+        CliCommand::Gui(args) => run_gui(args, &cli.config),
         CliCommand::Serve(args) => run_serve(args, &cli.config),
         CliCommand::Sim(args) => run_sim(args, &cli.config, json),
         CliCommand::Bench(args) => run_bench(args, &cli.config, json),
@@ -321,6 +366,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
         CliCommand::Replay(args) => run_replay(args, json),
         CliCommand::Agent(_) => not_implemented("agent", "P7", "the TCP relay agent"),
     }
+}
+
+#[cfg(feature = "gui")]
+fn run_gui(args: GuiArgs, config_path: &Option<PathBuf>) -> Result<ExitCode> {
+    let config = AppConfig::load_or_default(config_path.as_deref())?;
+    gui::run(args.run, config)
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_gui(_args: GuiArgs, _config_path: &Option<PathBuf>) -> Result<ExitCode> {
+    bail!("this build has no desktop UI; rebuild with `--features gui` or use `robospace serve`")
 }
 
 fn run_sim(args: SimArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
