@@ -381,10 +381,15 @@ fn main() -> ExitCode {
 /// `robospace` opens the window and `robospace --terrain stairs` means
 /// `robospace gui --terrain stairs` rather than an unknown-argument error.
 fn command_line() -> Vec<OsString> {
+    command_line_from(std::env::args_os().collect())
+}
+
+/// The same argv rewrite, with the arguments supplied by the caller so the
+/// branches can be tested without changing process-wide environment.
+fn command_line_from(mut args: Vec<OsString>) -> Vec<OsString> {
     const SUBCOMMANDS: [&str; 10] = [
         "gui", "serve", "sim", "bench", "agent", "doctor", "boards", "assets", "record", "replay",
     ];
-    let mut args: Vec<OsString> = std::env::args_os().collect();
     let is = |wanted: &str| args.iter().skip(1).any(|arg| arg == wanted);
     // `--help` and `--version` describe the tool, not the window.
     if is("-h") || is("--help") || is("-V") || is("--version") {
@@ -1821,6 +1826,97 @@ mod tests {
         let cli = Cli::try_parse_from(["robospace", "agent"]).unwrap();
         let error = run(cli).unwrap_err().to_string();
         assert!(error.contains("robospace-agent"), "{error}");
+    }
+
+    #[test]
+    fn a_public_listener_without_a_token_is_rejected() {
+        let cli = Cli::try_parse_from(["robospace", "serve", "--host", "0.0.0.0"]).unwrap();
+        let error = run(cli).unwrap_err().to_string();
+        assert!(error.contains("token"), "{error}");
+    }
+
+    #[test]
+    fn the_command_line_rewrite_inserts_gui_only_for_real_commands() {
+        let cases: [(&[&str], &[&str]); 8] = [
+            (&["robospace"], &["robospace", "gui"]),
+            (
+                &["robospace", "--terrain", "flat"],
+                &["robospace", "gui", "--terrain", "flat"],
+            ),
+            (&["robospace", "--help"], &["robospace", "--help"]),
+            (&["robospace", "-h"], &["robospace", "-h"]),
+            (&["robospace", "--version"], &["robospace", "--version"]),
+            (&["robospace", "-V"], &["robospace", "-V"]),
+            (
+                &["robospace", "serve", "--port", "0"],
+                &["robospace", "serve", "--port", "0"],
+            ),
+            // A value that happens to name a subcommand is left alone, and
+            // `run` reports the missing subcommand instead of guessing.
+            (
+                &["robospace", "--scenario", "serve"],
+                &["robospace", "--scenario", "serve"],
+            ),
+        ];
+        for (argv, expected) in cases {
+            let actual = command_line_from(argv.iter().map(OsString::from).collect());
+            let expected: Vec<OsString> = expected.iter().map(OsString::from).collect();
+            assert_eq!(actual, expected, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn an_invalid_benchmark_list_is_reported_before_running() {
+        fn base() -> BenchArgs {
+            BenchArgs {
+                policy: None,
+                scenario: "walk-straight".to_string(),
+                velocities: None,
+                terrains: None,
+                seeds: None,
+                duration: Some(0.02),
+                obs_noise: 0.0,
+                act_latency_ms: 0.0,
+                init_jitter: 0.0,
+                jobs: 0,
+                expectations: None,
+                out: PathBuf::from("bench.json"),
+                csv: None,
+            }
+        }
+        let mut speed = base();
+        speed.velocities = Some("fast".to_string());
+        let error = run_bench(speed, &None, false).unwrap_err().to_string();
+        assert!(error.contains("not a speed"), "{error}");
+
+        let mut terrain = base();
+        terrain.velocities = Some("0.2".to_string());
+        terrain.terrains = Some("moon".to_string());
+        let error = run_bench(terrain, &None, false).unwrap_err().to_string();
+        assert!(!error.is_empty(), "an unknown terrain is rejected");
+    }
+
+    #[test]
+    fn a_bad_asset_model_selection_is_reported() {
+        let args = AssetsArgs {
+            command: AssetsCommand::Fetch(FetchArgs {
+                robot: "rpo".to_string(),
+                models: "everything".to_string(),
+                motions: false,
+                force: false,
+            }),
+        };
+        let error = run_assets(args, false).unwrap_err().to_string();
+        assert!(error.contains("model selection"), "{error}");
+    }
+
+    #[test]
+    fn a_broken_config_file_fails_the_doctor_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.yaml");
+        std::fs::write(&path, "sim:\n  rate_hz: 0\n").unwrap();
+        let code = run_doctor(&Some(path), DoctorArgs { strict: true }, true).expect("doctor");
+        assert_eq!(code, ExitCode::FAILURE);
     }
 
     #[test]

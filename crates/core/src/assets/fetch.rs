@@ -352,4 +352,38 @@ mod with_network {
         assert!(!layout.bundle_dir().join("manifest.json").exists());
         std::fs::remove_dir_all(&root).ok();
     }
+
+    #[test]
+    fn existing_files_are_accepted_only_when_size_and_hash_match() {
+        let root = scratch("fetch-existing");
+        let layout = AssetLayout::at(&root);
+        let target = layout.bundle_dir().join(TINY.bundle_path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+        std::fs::write(&target, b"hello").unwrap();
+        assert!(matches_existing(&target, &TINY));
+
+        std::fs::write(&target, b"hell").unwrap();
+        assert!(!matches_existing(&target, &TINY));
+
+        std::fs::write(&target, b"world").unwrap();
+        assert!(!matches_existing(&target, &TINY));
+
+        std::fs::remove_file(&target).unwrap();
+        assert!(!matches_existing(&target, &TINY));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_unwritable_bundle_root_is_reported() {
+        let root = scratch("fetch-root-file");
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, b"x").unwrap();
+        let layout = AssetLayout::at(&file);
+
+        let error = fetch_with(&layout, [], false, |_| panic!("nothing should transfer"))
+            .expect_err("a file cannot contain the bundle directory");
+        assert!(error.to_string().contains("io error at"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

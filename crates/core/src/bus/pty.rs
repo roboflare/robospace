@@ -243,4 +243,71 @@ mod tests {
         let count = pty.read(&mut buffer).expect("read");
         assert_eq!(&buffer[..count], b"hello");
     }
+
+    struct BadFd;
+
+    impl AsRawFd for BadFd {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd {
+            -1
+        }
+    }
+
+    fn pty_with_master(master: File) -> PtySerial {
+        PtySerial {
+            master,
+            _slave: File::open("/dev/null").expect("a dummy slave"),
+            slave_path: PathBuf::from("/dev/null"),
+            pending: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn eio_matches_the_linux_errno() {
+        assert_eq!(libc_eio(), 5);
+    }
+
+    #[test]
+    fn link_target_reports_a_bad_descriptor() {
+        let error = link_target(&BadFd).expect_err("fd -1 has no symlink");
+        assert!(error.to_string().contains("/proc/self/fd/-1"), "{error}");
+    }
+
+    #[test]
+    fn closing_the_slave_keeps_the_master_non_fatal() {
+        let mut pty = PtySerial::open().expect("a PTY pair");
+        let slave = std::mem::replace(&mut pty._slave, File::open("/dev/null").expect("dummy"));
+        drop(slave);
+
+        // Linux may report EIO here, while other kernels accept the write into
+        // the PTY buffer; neither outcome may become a hard bus error.
+        let _ = pty
+            .write_frame(&[1, 2, 3])
+            .expect("a closed slave is not fatal");
+        pty.pending = vec![4, 5];
+        let _ = pty.write_frame(&[6]).expect("pending writes are not fatal");
+
+        let mut buffer = [0u8; 4];
+        let read = pty.read(&mut buffer).expect("a closed slave is not fatal");
+        assert!(read <= buffer.len());
+    }
+
+    #[test]
+    fn write_and_read_errors_are_reported() {
+        let mut writer = pty_with_master(File::open("/dev/null").expect("a read-only master"));
+        let error = writer
+            .write_frame(&[1])
+            .expect_err("write to a read-only fd");
+        assert!(error.to_string().contains("writing to the PTY"), "{error}");
+        writer.pending = vec![2];
+        let error = writer
+            .write_frame(&[3])
+            .expect_err("drain to a read-only fd");
+        assert!(error.to_string().contains("writing to the PTY"), "{error}");
+
+        let mut reader = pty_with_master(File::create("/dev/null").expect("a write-only master"));
+        let error = reader
+            .read(&mut [0u8; 4])
+            .expect_err("read from a write-only fd");
+        assert!(error.to_string().contains("reading the PTY"), "{error}");
+    }
 }

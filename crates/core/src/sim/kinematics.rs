@@ -141,4 +141,41 @@ mod tests {
         kinematics.step(-0.001, [1.0; JOINT_COUNT]);
         assert_eq!(kinematics.position(), before);
     }
+
+    #[test]
+    fn default_matches_a_fresh_tracker() {
+        assert_eq!(Kinematics::default(), Kinematics::new());
+        assert_eq!(Kinematics::default().time_constant, DEFAULT_TIME_CONSTANT_S);
+    }
+
+    #[test]
+    fn reports_velocity_and_the_commanded_target() {
+        let mut pose = [0.0; JOINT_COUNT];
+        pose[1] = 0.2;
+        let mut kinematics = Kinematics::with_position(pose);
+        let mut target = pose;
+        target[1] = 0.6;
+        kinematics.set_target(target);
+        kinematics.step(0.01, [0.0; JOINT_COUNT]);
+
+        let state = kinematics.joint_state();
+        assert_eq!(state.position, kinematics.position());
+        assert_eq!(state.target, target);
+        assert_eq!(state.velocity, kinematics.velocity());
+        assert_eq!(state.torque, kinematics.torque());
+        assert!(
+            state.velocity[1] > 0.0,
+            "moving towards the target has positive velocity"
+        );
+        assert!((kinematics.tracking_error() - (target[1] - state.position[1])).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_non_finite_step_does_not_change_the_pose() {
+        let mut kinematics = Kinematics::new();
+        let before = kinematics.joint_state();
+        kinematics.step(f32::NAN, [1.0; JOINT_COUNT]);
+        kinematics.step(f32::INFINITY, [1.0; JOINT_COUNT]);
+        assert_eq!(kinematics.joint_state(), before);
+    }
 }

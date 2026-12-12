@@ -240,4 +240,35 @@ mod tests {
         limiter.set_ramp_s(0.0);
         assert_eq!(limiter.step(0.001).vx, 0.5);
     }
+
+    #[test]
+    fn accessors_report_the_clip_and_the_pending_target() {
+        let mut limiter = CmdLimiter::new(CLIP, -1.0);
+        assert_eq!(limiter.clip(), &CLIP);
+        assert_eq!(limiter.ramp_s(), 0.0, "negative ramps are clamped to zero");
+        assert_eq!(limiter.target(), CmdVel::zero());
+        assert_eq!(limiter.current(), CmdVel::zero());
+
+        let target = CmdVel {
+            vx: 0.3,
+            vy: -0.2,
+            yaw: 0.1,
+        };
+        limiter.set_target(target);
+        assert_eq!(limiter.target(), target);
+    }
+
+    #[test]
+    fn a_non_positive_step_preserves_the_published_command() {
+        let mut limiter = CmdLimiter::new(CLIP, 0.5);
+        limiter.set_target(CmdVel {
+            vx: 0.6,
+            ..CmdVel::zero()
+        });
+        assert_eq!(limiter.step(0.25).vx, 0.3);
+        let published = limiter.current();
+        assert_eq!(limiter.step(0.0), published);
+        assert_eq!(limiter.step(-0.25), published);
+        assert_eq!(limiter.current(), published);
+    }
 }

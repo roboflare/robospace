@@ -84,8 +84,10 @@ jobs:
   # software Vulkan driver and pinned bundle. Without them those tests skip and
   # the number silently drops. The instrumented build lives in
   # `target/llvm-cov-target`, which rust-cache does not reuse, so expect a cold
-  # dependency build here. The threshold is a floor under the measured 88.94%
-  # lines, not a target: raise it in the same commit that raises coverage.
+  # dependency build here. Measured line coverage is about 94-95% with no source
+  # files excluded, so the gate moves from 88 to 94. Hardware, GUI-interaction
+  # and network-failure branches remain outside what CI can execute, so the
+  # threshold is a conservative floor rather than a claim of 100%.
   # The report is written before the gate runs, because `--fail-under-lines`
   # next to `--lcov` exits without printing any percentage, and a failed gate
   # should still leave the artifact behind.
@@ -121,7 +123,7 @@ jobs:
           path: lcov.info
           if-no-files-found: error
       - name: gate
-        run: cargo llvm-cov report --workspace --summary-only --fail-under-lines 88
+        run: cargo llvm-cov report --workspace --summary-only --fail-under-lines 94
 
   # Browser-level SPA: Playwright drives Chromium against the real `serve`
   # process and the built bundle, so the shell, the WebSocket stream and the

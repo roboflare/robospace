@@ -589,6 +589,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn vcan_mode_reports_a_missing_interface_without_creating_it() {
+        let mut options = options(SimMode::Vcan);
+        // Matching the core fixture's deliberately absent interface; this
+        // cannot become a real vcan link by accident.
+        options.can = vec!["robospace-missing0".to_string()];
+        let error = match open(&options) {
+            Ok(_) => panic!("an absent SocketCAN interface must not open"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains("robospace-missing0"), "{error}");
+        assert!(error.contains("modprobe vcan"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn writing_an_override_into_a_missing_directory_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let interface = InterfaceOverride::new(
+            (0..4).map(|index| format!("can{index}")).collect(),
+            "/dev/pts/0".to_string(),
+        )
+        .unwrap();
+        let mut options = options(SimMode::Pty);
+        options.config_out = Some(dir.path().join("missing/override.yaml"));
+        let error = write_override(&options, &interface)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("writing the override config"), "{error}");
+    }
+
+    #[test]
     #[cfg(unix)]
     fn pty_mode_exports_the_imu_and_writes_the_override() {
         let Some(prepared) = prepared() else {

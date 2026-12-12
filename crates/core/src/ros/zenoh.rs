@@ -11,6 +11,11 @@ use ::zenoh::handlers::FifoChannelHandler;
 use ::zenoh::pubsub::{Publisher, Subscriber};
 use ::zenoh::sample::Sample;
 
+/// The zenoh API, re-exported so downstream test modules can drive an
+/// in-process peer without declaring a second copy of the transport.
+#[doc(hidden)]
+pub use ::zenoh as vendor;
+
 use super::cdr::{self, Time};
 use super::contract::{self, TopicSpec};
 use crate::protocol::{CmdVel, Snapshot};
@@ -248,7 +253,74 @@ async fn declare_subscriber(session: &Session, spec: TopicSpec) -> Result<Defaul
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
     use super::*;
+
+    /// A zenoh peer listening on a free loopback TCP port, plus its locator.
+    ///
+    /// Multicast scouting is off, so the peer only sees sessions that connect
+    /// to this one explicit endpoint; parallel tests cannot cross-talk.
+    async fn open_peer() -> (Session, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free TCP port");
+        let port = listener.local_addr().expect("the chosen port").port();
+        drop(listener);
+
+        let endpoint = format!("tcp/127.0.0.1:{port}");
+        let mut config = ::zenoh::Config::default();
+        config.insert_json5("mode", "\"peer\"").expect("peer mode");
+        config
+            .insert_json5("connect/endpoints", "[]")
+            .expect("no outbound connections");
+        let listen = serde_json::to_string(&[endpoint.as_str()]).expect("a listen endpoint");
+        config
+            .insert_json5("listen/endpoints", &listen)
+            .expect("a listen endpoint");
+        config
+            .insert_json5("scouting/multicast/enabled", "false")
+            .expect("no multicast scouting");
+        let session = ::zenoh::open(config)
+            .await
+            .expect("an in-process zenoh peer");
+        (session, endpoint)
+    }
+
+    /// Poll `recv` until a command arrives, without blocking the runtime.
+    async fn wait_for_command(bridge: &mut Bridge) -> RosCommand {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match bridge.recv().expect("a decodable command") {
+                Some(command) => return command,
+                None => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "no ROS command within five seconds"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        }
+    }
+
+    /// Poll `recv` until a bad payload is reported.
+    async fn wait_for_error(bridge: &mut Bridge) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match bridge.recv() {
+                Err(error) => return error.to_string(),
+                Ok(None) => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "no invalid ROS command within five seconds"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Ok(Some(command)) => panic!("unexpected command: {command:?}"),
+            }
+        }
+    }
 
     #[test]
     fn a_yaw_becomes_a_z_rotation() {
@@ -304,5 +376,131 @@ mod tests {
             Err(error) => error.to_string(),
         };
         assert!(error.contains("zenoh"), "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bridge_publishes_every_telemetry_topic_to_a_peer() {
+        let (peer, endpoint) = open_peer().await;
+        let telemetry = peer
+            .declare_subscriber("**")
+            .await
+            .expect("a telemetry subscriber");
+        let mut bridge = Bridge::open(&endpoint).await.expect("a client bridge");
+        assert_eq!(bridge.errors(), 0);
+        assert_eq!(bridge.recv().expect("no commands yet"), None);
+
+        let snapshot = Snapshot::default();
+        assert_eq!(bridge.publish(&snapshot).await.expect("six messages"), 6);
+        assert_eq!(bridge.errors(), 0);
+
+        let mut actual = BTreeSet::new();
+        for _ in contract::PUBLISHED {
+            let sample = telemetry
+                .handler()
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a live telemetry channel")
+                .expect("a telemetry sample");
+            actual.insert(sample.key_expr().to_string());
+        }
+        let expected: BTreeSet<String> = contract::PUBLISHED.iter().map(TopicSpec::key).collect();
+        assert_eq!(actual, expected);
+        assert!(actual.contains(&contract::TELEMETRY.key()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bridge_decodes_commands_and_counts_bad_payloads() {
+        let (peer, endpoint) = open_peer().await;
+        let ready = peer
+            .declare_subscriber("**")
+            .await
+            .expect("a readiness subscriber");
+        let mut bridge = Bridge::open(&endpoint).await.expect("a client bridge");
+
+        // `Bridge::open` returns once the client session is declared locally;
+        // wait for one sample to see that declarations have crossed the wire
+        // before sending commands the other way.
+        assert_eq!(
+            bridge
+                .publish(&Snapshot::default())
+                .await
+                .expect("a handshake snapshot"),
+            6
+        );
+        ready
+            .handler()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a live readiness channel")
+            .expect("a handshake sample");
+
+        let twist = cdr::twist([0.25, -0.5, 0.75], [0.1, 0.2, 1.0]).expect("a valid Twist");
+        peer.put(contract::CMD_VEL.key(), twist)
+            .await
+            .expect("cmd_vel to be published");
+        assert_eq!(
+            wait_for_command(&mut bridge).await,
+            RosCommand::CmdVel(CmdVel {
+                vx: 0.25,
+                vy: -0.5,
+                yaw: 1.0,
+            })
+        );
+
+        let joint_names: Vec<String> = JOINT_NAMES.iter().map(|name| name.to_string()).collect();
+        let name_refs: Vec<&str> = joint_names.iter().map(String::as_str).collect();
+        let positions: Vec<f64> = (0..JOINT_COUNT).map(|index| index as f64 / 100.0).collect();
+        let zeros = vec![0.0; JOINT_COUNT];
+        let joint_state = cdr::joint_state(
+            Time::default(),
+            contract::frames::BASE,
+            &name_refs,
+            &positions,
+            &zeros,
+            &zeros,
+        )
+        .expect("a valid JointState");
+        peer.put(contract::JOINT_COMMANDS.key(), joint_state)
+            .await
+            .expect("joint_commands to be published");
+        let targets: [f32; JOINT_COUNT] = positions
+            .iter()
+            .map(|value| *value as f32)
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("one value per joint");
+        assert_eq!(
+            wait_for_command(&mut bridge).await,
+            RosCommand::JointTargets(targets)
+        );
+        assert_eq!(bridge.recv().expect("no queued commands"), None);
+
+        // A truncated Twist reaches the decoder, which reports it and bumps
+        // the counter rather than taking the bridge down.
+        peer.put(contract::CMD_VEL.key(), cdr::CDR_LE.to_vec())
+            .await
+            .expect("a malformed cmd_vel to be published");
+        let error = wait_for_error(&mut bridge).await;
+        assert!(error.contains("CDR payload"), "{error}");
+        assert_eq!(bridge.errors(), 1);
+
+        // An unknown joint name decodes, but the complete command is rejected
+        // by `joint_targets` and counted too.
+        let mut bad_names: Vec<String> = JOINT_NAMES.iter().map(|name| name.to_string()).collect();
+        bad_names[0] = "left_elbow".to_string();
+        let bad_refs: Vec<&str> = bad_names.iter().map(String::as_str).collect();
+        let joint_state = cdr::joint_state(
+            Time::default(),
+            contract::frames::BASE,
+            &bad_refs,
+            &[0.0; JOINT_COUNT],
+            &zeros,
+            &zeros,
+        )
+        .expect("a JointState with an unknown name");
+        peer.put(contract::JOINT_COMMANDS.key(), joint_state)
+            .await
+            .expect("joint_commands to be published");
+        let error = wait_for_error(&mut bridge).await;
+        assert!(error.contains("unknown joint"), "{error}");
+        assert_eq!(bridge.errors(), 2);
     }
 }

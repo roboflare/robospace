@@ -304,9 +304,44 @@ mod tests {
     }
 
     #[test]
+    fn plane_mesh_density_is_clamped() {
+        let tiny = plane(0.0);
+        let huge = plane(1_000.0);
+        assert_eq!(tiny.vertices.len(), 4 * 4 * 4, "four steps per side");
+        assert_eq!(huge.vertices.len(), 60 * 60 * 4, "sixty steps per side");
+        let dark = tiny
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.color == GROUND)
+            .count();
+        let light = tiny
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.color == GROUND_ALT)
+            .count();
+        assert_eq!(dark + light, tiny.vertices.len());
+        assert!(dark > 0 && light > 0, "the checker alternates two colours");
+    }
+
+    #[test]
+    fn a_plane_scene_builds_the_ground() {
+        let scene = TerrainScene {
+            terrain: Terrain::Flat,
+            kind: TerrainKind::Plane,
+            image: None,
+            size: [2.0, 2.0, 0.0, 0.0],
+            position: [0.0; 3],
+            boxes: Vec::new(),
+        };
+        let mesh = build_terrain(&scene, &AssetLayout::discover()).expect("a plane mesh");
+        assert_eq!(mesh.vertices.len(), 4 * 4 * 4);
+    }
+
+    #[test]
     fn the_mode_finds_the_plateau() {
         let values = [0.5, 0.5, 0.5, 0.9];
         assert!((mode(&values) - 0.5).abs() < 0.01);
+        assert_eq!(mode(&[]), 0.0);
     }
 
     #[test]
@@ -316,6 +351,11 @@ mod tests {
         assert!(read_asset("/api/assets/abc/def/extra", &layout).is_err());
         assert!(read_asset("not-a-url", &layout).is_err());
         assert!(read_asset("/api/assets/unknown/thing.png", &layout).is_err());
+
+        let entry = manifest::FILES[0];
+        let wrong_name = format!("/api/assets/{}/wrong-name.bin", entry.sha256);
+        let error = read_asset(&wrong_name, &layout).unwrap_err();
+        assert!(error.contains("not wrong-name.bin"), "{error}");
     }
 
     /// A PNG encoded in memory, so the decoder is tested without the bundle.
@@ -398,6 +438,21 @@ mod tests {
     fn a_file_that_is_not_a_png_is_reported() {
         let error = decode_heights(b"not a png").unwrap_err();
         assert!(error.contains("not a PNG"), "{error}");
+    }
+
+    #[test]
+    fn an_indexed_png_is_reported_as_unsupported() {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 2, 2);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(vec![0, 0, 0, 255, 255, 255]);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(&[0, 1, 0, 1]).expect("png data");
+        }
+        let error = decode_heights(&out).unwrap_err();
+        assert!(error.contains("unsupported"), "{error}");
     }
 
     #[test]

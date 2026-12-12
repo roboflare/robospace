@@ -132,27 +132,14 @@ fn scenario(
 
     ui.horizontal(|ui| {
         if ui.button("start").clicked() {
-            *command = Some(Command::Scenario {
-                action: ScenarioAction::Start,
-                name: Some(state.scenario.clone()),
-            });
+            *command = Some(start_scenario(state));
         }
         let label = if snapshot.paused { "resume" } else { "pause" };
         if ui.button(label).clicked() {
-            *command = Some(Command::Scenario {
-                action: if snapshot.paused {
-                    ScenarioAction::Resume
-                } else {
-                    ScenarioAction::Pause
-                },
-                name: None,
-            });
+            *command = Some(pause_or_resume(snapshot));
         }
         if ui.button("reset").clicked() {
-            *command = Some(Command::Scenario {
-                action: ScenarioAction::Reset,
-                name: None,
-            });
+            *command = Some(reset_scenario());
         }
     });
 
@@ -224,12 +211,10 @@ fn policy(
                 .hint_text("spec name")
                 .desired_width(ui.available_width() - 58.0),
         );
-        if ui.button("apply").clicked() && !state.spec.trim().is_empty() {
-            *command = Some(Command::SetPolicy {
-                spec: Some(state.spec.trim().to_string()),
-                model: None,
-                index: None,
-            });
+        if ui.button("apply").clicked() {
+            if let Some(request) = apply_spec(state) {
+                *command = Some(request);
+            }
         }
     });
 }
@@ -239,14 +224,54 @@ fn faults(ui: &mut Ui, state: &mut ControlState, command: &mut Option<Command>) 
     for kind in SUPPORTED_FAULTS {
         let mut enabled = state.faults.contains(&kind);
         if ui.checkbox(&mut enabled, fault_label(kind)).changed() {
-            if enabled {
-                state.faults.push(kind);
-            } else {
-                state.faults.retain(|entry| *entry != kind);
-            }
-            *command = Some(Command::Fault { kind, enabled });
+            *command = Some(toggle_fault(state, kind, enabled));
         }
     }
+}
+
+fn start_scenario(state: &ControlState) -> Command {
+    Command::Scenario {
+        action: ScenarioAction::Start,
+        name: Some(state.scenario.clone()),
+    }
+}
+
+fn pause_or_resume(snapshot: &Snapshot) -> Command {
+    Command::Scenario {
+        action: if snapshot.paused {
+            ScenarioAction::Resume
+        } else {
+            ScenarioAction::Pause
+        },
+        name: None,
+    }
+}
+
+fn reset_scenario() -> Command {
+    Command::Scenario {
+        action: ScenarioAction::Reset,
+        name: None,
+    }
+}
+
+fn apply_spec(state: &ControlState) -> Option<Command> {
+    let spec = state.spec.trim();
+    (!spec.is_empty()).then(|| Command::SetPolicy {
+        spec: Some(spec.to_string()),
+        model: None,
+        index: None,
+    })
+}
+
+fn toggle_fault(state: &mut ControlState, kind: FaultKind, enabled: bool) -> Command {
+    if enabled {
+        if !state.faults.contains(&kind) {
+            state.faults.push(kind);
+        }
+    } else {
+        state.faults.retain(|entry| *entry != kind);
+    }
+    Command::Fault { kind, enabled }
 }
 
 fn joint_list(ui: &mut Ui, joints: &[JointRow], snapshot: &Snapshot) {
@@ -449,6 +474,78 @@ mod tests {
         let mut snapshot = Snapshot::default();
         snapshot.policy.model.clear();
         draw(&mut state, &snapshot, &joints(None));
+    }
+
+    #[test]
+    fn discrete_control_actions_carry_the_requested_values() {
+        let state = ControlState {
+            scenario: "walk-omni".to_string(),
+            spec: "  amp  ".to_string(),
+            ..ControlState::default()
+        };
+        assert_eq!(
+            start_scenario(&state),
+            Command::Scenario {
+                action: ScenarioAction::Start,
+                name: Some("walk-omni".to_string()),
+            }
+        );
+        assert_eq!(
+            pause_or_resume(&Snapshot::default()),
+            Command::Scenario {
+                action: ScenarioAction::Pause,
+                name: None,
+            }
+        );
+        let paused = Snapshot {
+            paused: true,
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            pause_or_resume(&paused),
+            Command::Scenario {
+                action: ScenarioAction::Resume,
+                name: None,
+            }
+        );
+        assert_eq!(
+            reset_scenario(),
+            Command::Scenario {
+                action: ScenarioAction::Reset,
+                name: None,
+            }
+        );
+
+        assert_eq!(apply_spec(&ControlState::default()), None);
+        assert_eq!(
+            apply_spec(&state),
+            Some(Command::SetPolicy {
+                spec: Some("amp".to_string()),
+                model: None,
+                index: None,
+            })
+        );
+
+        let mut state = ControlState::default();
+        let kind = FaultKind::CanDrop;
+        assert_eq!(
+            toggle_fault(&mut state, kind, true),
+            Command::Fault {
+                kind,
+                enabled: true
+            }
+        );
+        assert_eq!(state.faults, vec![kind]);
+        let _ = toggle_fault(&mut state, kind, true);
+        assert_eq!(state.faults.len(), 1, "enabling twice must not duplicate");
+        assert_eq!(
+            toggle_fault(&mut state, kind, false),
+            Command::Fault {
+                kind,
+                enabled: false
+            }
+        );
+        assert!(state.faults.is_empty());
     }
 
     #[test]

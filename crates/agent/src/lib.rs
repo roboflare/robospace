@@ -243,4 +243,188 @@ mod tests {
         assert_eq!(channel, 0);
         assert_eq!(frame.id, 1 + 16, "feedback id carries the master offset");
     }
+
+    fn relay_with_client(
+        client: impl FnOnce(TcpStream) -> io::Result<()> + Send + 'static,
+        transport: &mut dyn Transport,
+    ) -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        thread::scope(|scope| {
+            let client = scope.spawn(move || {
+                let stream = TcpStream::connect(address)?;
+                client(stream)
+            });
+            let (stream, _) = listener.accept()?;
+            let result = relay(stream, transport);
+            client.join().expect("client thread")?;
+            result
+        })
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum FailAt {
+        RecvCan,
+        SendCan,
+        SendImu,
+    }
+
+    #[derive(Debug, Default)]
+    struct FailingTransport {
+        fail_at: Option<FailAt>,
+        attempts: Vec<&'static str>,
+    }
+
+    impl FailingTransport {
+        fn new(fail_at: FailAt) -> Self {
+            Self {
+                fail_at: Some(fail_at),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl Transport for FailingTransport {
+        fn send_can(&mut self, _channel: u8, _frame: &CanFrame) -> io::Result<()> {
+            self.attempts.push("send_can");
+            if matches!(self.fail_at, Some(FailAt::SendCan)) {
+                Err(io::Error::other("send_can failed"))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn recv_can(&mut self) -> io::Result<Vec<(u8, CanFrame)>> {
+            self.attempts.push("recv_can");
+            if matches!(self.fail_at, Some(FailAt::RecvCan)) {
+                Err(io::Error::other("recv_can failed"))
+            } else {
+                Ok(Vec::new())
+            }
+        }
+
+        fn send_imu(&mut self, _bytes: &[u8]) -> io::Result<()> {
+            self.attempts.push("send_imu");
+            if matches!(self.fail_at, Some(FailAt::SendImu)) {
+                Err(io::Error::other("send_imu failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn a_ping_round_trips_without_touching_the_transport() {
+        let mut transport = MockTransport::default();
+        relay_with_client(
+            |mut stream| {
+                tcp::write_message(&mut stream, &RelayMessage::Ping { seq: 42 })?;
+                match tcp::read_message(&mut stream)? {
+                    Some(RelayMessage::Pong { seq }) => assert_eq!(seq, 42),
+                    other => panic!("expected a pong, got {other:?}"),
+                }
+                Ok(())
+            },
+            &mut transport,
+        )
+        .expect("the relay must answer a ping");
+
+        assert!(transport.sent.is_empty());
+        assert!(transport.imu.is_empty());
+    }
+
+    #[test]
+    fn hello_and_pong_messages_are_ignored() {
+        let mut transport = MockTransport::default();
+        relay_with_client(
+            |mut stream| {
+                tcp::write_message(
+                    &mut stream,
+                    &RelayMessage::Hello {
+                        version: RELAY_VERSION,
+                        can: vec!["can0".to_string()],
+                        imu: None,
+                    },
+                )?;
+                tcp::write_message(&mut stream, &RelayMessage::Pong { seq: 1 })?;
+                tcp::write_message(&mut stream, &RelayMessage::Ping { seq: 2 })?;
+                match tcp::read_message(&mut stream)? {
+                    Some(RelayMessage::Pong { seq }) => assert_eq!(seq, 2),
+                    other => panic!("expected the ping to be answered, got {other:?}"),
+                }
+                Ok(())
+            },
+            &mut transport,
+        )
+        .expect("the relay must keep running after ignored messages");
+
+        assert!(transport.sent.is_empty());
+        assert!(transport.imu.is_empty());
+        assert!(transport.outbox.is_empty());
+    }
+
+    #[test]
+    fn recv_can_errors_stop_the_relay() {
+        let mut transport = FailingTransport::new(FailAt::RecvCan);
+        let error = relay_with_client(|_| Ok(()), &mut transport)
+            .expect_err("the hardware error must be propagated");
+        assert!(error.to_string().contains("recv_can failed"), "{error}");
+        assert!(transport.attempts.contains(&"recv_can"));
+    }
+
+    #[test]
+    fn send_can_errors_are_propagated() {
+        let mut transport = FailingTransport::new(FailAt::SendCan);
+        let frame = CanFrame::from_payload(0x13, &[1, 2]);
+        let error = relay_with_client(
+            move |mut stream| {
+                tcp::write_message(&mut stream, &RelayMessage::Can { channel: 0, frame })
+            },
+            &mut transport,
+        )
+        .expect_err("the hardware error must reach the caller");
+        assert!(error.to_string().contains("send_can failed"), "{error}");
+        assert!(transport.attempts.contains(&"send_can"));
+    }
+
+    #[test]
+    fn the_reader_stops_after_the_relay_has_exited() {
+        // The first frame makes the relay fail; the second arrives after its
+        // receiver was dropped, exercising the reader thread's exit path.
+        let mut transport = FailingTransport::new(FailAt::SendCan);
+        let message = RelayMessage::Can {
+            channel: 0,
+            frame: CanFrame::from_payload(0x13, &[1]),
+        };
+        let error = relay_with_client(
+            move |mut stream| {
+                tcp::write_message(&mut stream, &message)?;
+                thread::sleep(Duration::from_millis(100));
+                tcp::write_message(&mut stream, &message)?;
+                Ok(())
+            },
+            &mut transport,
+        )
+        .expect_err("the first send_can still fails");
+        assert!(error.to_string().contains("send_can failed"), "{error}");
+    }
+
+    #[test]
+    fn send_imu_errors_are_propagated() {
+        let mut transport = FailingTransport::new(FailAt::SendImu);
+        let error = relay_with_client(
+            |mut stream| {
+                tcp::write_message(
+                    &mut stream,
+                    &RelayMessage::Imu {
+                        bytes: vec![0x5A, 0xA5],
+                    },
+                )
+            },
+            &mut transport,
+        )
+        .expect_err("the hardware error must be propagated");
+        assert!(error.to_string().contains("send_imu failed"), "{error}");
+        assert!(transport.attempts.contains(&"send_imu"));
+    }
 }

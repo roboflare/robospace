@@ -264,3 +264,43 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_camera_uniform_packs_the_matrix_eye_and_normalised_light() {
+        let view_proj = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let camera = CameraUniform::new(view_proj, Vec3::new(4.0, 5.0, 6.0));
+
+        assert_eq!(camera.view_proj, view_proj.to_cols_array_2d());
+        assert_eq!(camera.eye, [4.0, 5.0, 6.0, 0.0]);
+        let length = (camera.light[0] * camera.light[0]
+            + camera.light[1] * camera.light[1]
+            + camera.light[2] * camera.light[2])
+            .sqrt();
+        assert!((length - 1.0).abs() < 1e-6, "{:?}", camera.light);
+        assert_eq!(camera.light[3], 0.0);
+    }
+
+    #[test]
+    fn the_instance_layout_matches_the_packed_struct() {
+        let layout = Instance::layout();
+        assert_eq!(layout.array_stride, INSTANCE_SIZE);
+        assert_eq!(layout.step_mode, wgpu::VertexStepMode::Instance);
+        assert_eq!(layout.attributes.len(), 5);
+        assert!(
+            layout
+                .attributes
+                .iter()
+                .all(|attribute| attribute.format == wgpu::VertexFormat::Float32x4)
+        );
+        let offsets: Vec<u64> = layout
+            .attributes
+            .iter()
+            .map(|attribute| attribute.offset)
+            .collect();
+        assert_eq!(offsets, vec![0, 16, 32, 48, 64]);
+    }
+}

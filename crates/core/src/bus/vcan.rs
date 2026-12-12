@@ -96,6 +96,11 @@ pub fn setup_script(interface: &str, bitrate: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixDatagram;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
     #[test]
@@ -144,5 +149,140 @@ mod tests {
         assert_eq!(frame.id, 0x1FFF_FFFF);
         assert_eq!(frame.dlc, 2);
         assert_eq!(frame.payload(), &[9, 10]);
+    }
+
+    fn fake_socket() -> CanSocket {
+        // CanSocket::from only takes ownership of the descriptor; a regular
+        // file is enough for the validation and error paths.
+        let fd: OwnedFd = std::fs::File::open("/dev/null")
+            .expect("an ordinary file")
+            .into();
+        CanSocket::from(fd)
+    }
+
+    fn socket_path(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a monotonic clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "robospace-vcan-{label}-{}-{nanos}.sock",
+            std::process::id()
+        ))
+    }
+
+    fn datagram_socket() -> (CanSocket, UnixDatagram) {
+        let local_path = socket_path("local");
+        let peer_path = socket_path("peer");
+        let local = UnixDatagram::bind(&local_path).expect("bind the CAN-side socket");
+        let peer = UnixDatagram::bind(&peer_path).expect("bind the peer socket");
+        local.connect(&peer_path).expect("connect the CAN side");
+        peer.connect(&local_path).expect("connect the peer");
+        std::fs::remove_file(&local_path).expect("remove the local socket path");
+        std::fs::remove_file(&peer_path).expect("remove the peer socket path");
+
+        local.set_nonblocking(true).expect("non-blocking reads");
+        let fd: OwnedFd = local.into();
+        (CanSocket::from(fd), peer)
+    }
+
+    fn can_frame_bytes(id: u32, payload: &[u8]) -> [u8; 16] {
+        let mut bytes = [0u8; 16];
+        let wire_id = if id > 0x7FF { id | 0x8000_0000 } else { id };
+        bytes[..4].copy_from_slice(&wire_id.to_ne_bytes());
+        bytes[4] = payload.len().min(8) as u8;
+        for (slot, byte) in bytes[8..].iter_mut().zip(payload.iter().take(8)) {
+            *slot = *byte;
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_directly_constructed_bus_remembers_its_interface_name() {
+        let bus = VcanBus {
+            name: "can-test".to_string(),
+            socket: fake_socket(),
+        };
+        assert_eq!(bus.name(), "can-test");
+    }
+
+    #[test]
+    fn an_unrepresentable_id_is_rejected_before_the_socket_is_used() {
+        let bus = VcanBus {
+            name: "can-test".to_string(),
+            socket: fake_socket(),
+        };
+        let frame = CanFrame::new(0x2000_0000, [0; 8], 0);
+        let error = bus.send(&frame).expect_err("a 32-bit id cannot fit CAN");
+        let text = error.to_string();
+        assert!(text.contains("does not fit the 29-bit format"), "{text}");
+        assert!(text.contains("0x20000000"), "{text}");
+    }
+
+    #[test]
+    fn representable_frames_are_written_to_the_socket() {
+        let (socket, peer) = datagram_socket();
+        let bus = VcanBus {
+            name: "can-test".to_string(),
+            socket,
+        };
+
+        assert!(bus.send(&CanFrame::from_payload(0x13, &[1, 2])).unwrap());
+        assert!(
+            bus.send(&CanFrame::from_payload(0x1FFF_FFFF, &[3]))
+                .unwrap()
+        );
+
+        let mut bytes = [0u8; 16];
+        peer.recv(&mut bytes).expect("standard frame");
+        assert_eq!(u32::from_ne_bytes(bytes[..4].try_into().unwrap()), 0x13);
+        assert_eq!(bytes[4], 2);
+        assert_eq!(&bytes[8..10], &[1, 2]);
+
+        peer.recv(&mut bytes).expect("extended frame");
+        let wire_id = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+        assert_eq!(wire_id & 0x1FFF_FFFF, 0x1FFF_FFFF);
+        assert_ne!(wire_id & 0x8000_0000, 0, "the extended-id flag must be set");
+        assert_eq!(bytes[4], 1);
+        assert_eq!(bytes[8], 3);
+    }
+
+    #[test]
+    fn receive_decodes_frames_and_stops_when_the_socket_is_empty() {
+        let (socket, peer) = datagram_socket();
+        let bus = VcanBus {
+            name: "can-test".to_string(),
+            socket,
+        };
+        peer.send(&can_frame_bytes(0x13, &[1, 2]))
+            .expect("standard frame");
+        peer.send(&can_frame_bytes(0x1FFF_FFFF, &[3, 4, 5]))
+            .expect("extended frame");
+
+        let frames = bus.receive().expect("drain the socket");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].id, 0x13);
+        assert_eq!(frames[0].payload(), &[1, 2]);
+        assert_eq!(frames[1].id, 0x1FFF_FFFF);
+        assert_eq!(frames[1].payload(), &[3, 4, 5]);
+        assert!(bus.receive().expect("an empty socket").is_empty());
+    }
+
+    #[test]
+    fn socket_errors_name_the_interface() {
+        let bus = VcanBus {
+            name: "can-test".to_string(),
+            socket: fake_socket(),
+        };
+        let frame = CanFrame::from_payload(0x13, &[1]);
+        let send_error = bus
+            .send(&frame)
+            .expect_err("a regular file is not a socket");
+        assert!(send_error.to_string().contains("can-test"), "{send_error}");
+        let receive_error = bus.receive().expect_err("a regular file is not a socket");
+        assert!(
+            receive_error.to_string().contains("can-test"),
+            "{receive_error}"
+        );
     }
 }

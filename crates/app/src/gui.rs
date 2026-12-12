@@ -253,45 +253,19 @@ impl DesktopApp {
             )
         });
 
-        if stop {
-            self.control.vx = 0.0;
-            self.control.vy = 0.0;
-            self.control.yaw = 0.0;
-            self.keyboard = false;
-            return;
-        }
-
-        let driving = forward || back || left || right || turn_left || turn_right;
-        if driving {
-            self.keyboard = true;
-            self.control.vx = if forward {
-                0.5
-            } else if back {
-                -0.3
-            } else {
-                0.0
-            };
-            self.control.vy = if left {
-                0.3
-            } else if right {
-                -0.3
-            } else {
-                0.0
-            };
-            self.control.yaw = if turn_left {
-                0.8
-            } else if turn_right {
-                -0.8
-            } else {
-                0.0
-            };
-        } else if self.keyboard {
-            // Released: stop rather than leaving the last slider value behind.
-            self.keyboard = false;
-            self.control.vx = 0.0;
-            self.control.vy = 0.0;
-            self.control.yaw = 0.0;
-        }
+        apply_keys(
+            &mut self.control,
+            &mut self.keyboard,
+            DriveKeys {
+                forward,
+                back,
+                left,
+                right,
+                turn_left,
+                turn_right,
+                stop,
+            },
+        );
     }
 
     fn drain_command_error(&mut self) {
@@ -486,6 +460,73 @@ impl DesktopApp {
             self.status = format!("open {url} in a browser");
         }
         self.web_url = Some(url);
+    }
+}
+
+/// The driving keys read from egui in one frame.
+#[derive(Debug, Clone, Copy)]
+struct DriveKeys {
+    forward: bool,
+    back: bool,
+    left: bool,
+    right: bool,
+    turn_left: bool,
+    turn_right: bool,
+    stop: bool,
+}
+
+/// Map the driving keys into the velocity pad.
+///
+/// Kept separate from egui's input polling so the precedence (space stops,
+/// release stops only a keyboard-driven pad) can be checked headlessly.
+fn apply_keys(control: &mut ControlState, keyboard: &mut bool, keys: DriveKeys) {
+    let DriveKeys {
+        forward,
+        back,
+        left,
+        right,
+        turn_left,
+        turn_right,
+        stop,
+    } = keys;
+    if stop {
+        control.vx = 0.0;
+        control.vy = 0.0;
+        control.yaw = 0.0;
+        *keyboard = false;
+        return;
+    }
+
+    let driving = forward || back || left || right || turn_left || turn_right;
+    if driving {
+        *keyboard = true;
+        control.vx = if forward {
+            0.5
+        } else if back {
+            -0.3
+        } else {
+            0.0
+        };
+        control.vy = if left {
+            0.3
+        } else if right {
+            -0.3
+        } else {
+            0.0
+        };
+        control.yaw = if turn_left {
+            0.8
+        } else if turn_right {
+            -0.8
+        } else {
+            0.0
+        };
+    } else if *keyboard {
+        // Released: stop rather than leaving the last slider value behind.
+        *keyboard = false;
+        control.vx = 0.0;
+        control.vy = 0.0;
+        control.yaw = 0.0;
     }
 }
 
@@ -976,6 +1017,101 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_whose_child_is_missing_is_skipped() {
+        let mut scene = scene();
+        scene.joints[0].child_link = "nowhere".to_string();
+        let (nodes, _) = build_tree(&scene);
+        assert_eq!(nodes[1].parent, None, "the joint has no child node");
+        assert!(nodes[1].joint.is_none());
+    }
+
+    #[test]
+    fn the_base_transform_uses_the_pose_rotation() {
+        let mut snapshot = Snapshot::default();
+        snapshot.base.pose.position = [1.0, 2.0, 3.0];
+        let half = std::f32::consts::FRAC_PI_4;
+        snapshot.base.pose.orientation = [0.0, 0.0, half.sin(), half.cos()];
+        let matrix = base_transform(&snapshot);
+        let rotated = matrix.transform_vector3(Vec3::X);
+        assert!(
+            (rotated.y - 1.0).abs() < 1e-6 && rotated.x.abs() < 1e-6,
+            "the X axis rotated into Y: {rotated:?}"
+        );
+        assert_eq!(
+            matrix.transform_point3(Vec3::ZERO),
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn the_driving_keys_have_the_documented_precedence() {
+        fn keys(
+            forward: bool,
+            back: bool,
+            left: bool,
+            right: bool,
+            turn_left: bool,
+            turn_right: bool,
+            stop: bool,
+        ) -> DriveKeys {
+            DriveKeys {
+                forward,
+                back,
+                left,
+                right,
+                turn_left,
+                turn_right,
+                stop,
+            }
+        }
+
+        let mut control = ControlState::default();
+        let mut keyboard = false;
+
+        apply_keys(
+            &mut control,
+            &mut keyboard,
+            keys(true, false, true, false, false, true, false),
+        );
+        assert_eq!((control.vx, control.vy, control.yaw), (0.5, 0.3, -0.8));
+        assert!(keyboard);
+
+        apply_keys(
+            &mut control,
+            &mut keyboard,
+            keys(false, true, false, true, true, false, false),
+        );
+        assert_eq!((control.vx, control.vy, control.yaw), (-0.3, -0.3, 0.8));
+
+        apply_keys(
+            &mut control,
+            &mut keyboard,
+            keys(false, false, false, false, false, false, false),
+        );
+        assert_eq!((control.vx, control.vy, control.yaw), (0.0, 0.0, 0.0));
+        assert!(!keyboard, "released keys stop a keyboard-driven pad");
+
+        // Space stops immediately, including a slider-driven pad.
+        control.vx = 0.9;
+        apply_keys(
+            &mut control,
+            &mut keyboard,
+            keys(true, false, false, false, false, false, true),
+        );
+        assert_eq!((control.vx, control.vy, control.yaw), (0.0, 0.0, 0.0));
+        assert!(!keyboard);
+
+        // No driving keys and no keyboard state leaves slider values alone.
+        control.vx = 0.4;
+        apply_keys(
+            &mut control,
+            &mut keyboard,
+            keys(false, false, false, false, false, false, false),
+        );
+        assert_eq!(control.vx, 0.4);
+    }
+
+    #[test]
     fn the_base_transform_follows_the_pose() {
         let mut snapshot = Snapshot::default();
         snapshot.base.pose.position = [1.0, 2.0, 3.0];
@@ -1001,6 +1137,50 @@ mod tests {
         let mut buffer = vec![0u8; reader.output_buffer_size().expect("a buffer")];
         reader.next_frame(&mut buffer).expect("a frame");
         assert_eq!(&buffer[..4], &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn a_screenshot_in_a_missing_directory_reports_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing/shot.png");
+        let image = egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE; 1]);
+        let error = write_png(&path, &image).unwrap_err().to_string();
+        assert!(error.contains("creating"), "{error}");
+    }
+
+    #[cfg(feature = "ros")]
+    #[tokio::test]
+    async fn a_resolved_ros_config_starts_the_bridge() {
+        if !AssetLayout::discover()
+            .bundle_dir()
+            .join("robot.yaml")
+            .is_file()
+        {
+            eprintln!("skipping a_resolved_ros_config_starts_the_bridge: no bundle installed");
+            return;
+        }
+        let args = crate::tests::run_args();
+        let prepared = crate::prepare_run(&args, &AppConfig::default(), "stand").expect("engine");
+        let host = Arc::new(SimHost::spawn(
+            prepared.engine,
+            Box::new(crate::ServeFactory {
+                base: args,
+                config: AppConfig::default(),
+            }),
+            RunRequest::new("stand"),
+            HostOptions::default(),
+        ));
+        let ros = RosConfig {
+            enabled: true,
+            endpoint: "tcp/127.0.0.1:1".to_string(),
+            ..RosConfig::default()
+        };
+        let bridge = start_ros(&host, Some(&ros)).expect("a ROS-enabled build starts a bridge");
+        assert_eq!(bridge.endpoint(), ros.endpoint);
+        assert!(
+            start_ros(&host, None).is_none(),
+            "no config means no bridge"
+        );
     }
 
     #[test]

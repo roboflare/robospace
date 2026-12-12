@@ -207,6 +207,34 @@ mod tests {
     }
 
     #[test]
+    fn exposes_the_pack_configuration() {
+        let config = BatteryConfig {
+            cells: 8,
+            capacity_ah: 5.0,
+            internal_resistance_ohm: 0.02,
+            initial_soc: 0.5,
+        };
+        let battery = Battery::new(config).unwrap();
+        assert_eq!(battery.config(), config);
+        assert_eq!(battery.soc(), 0.5);
+    }
+
+    #[test]
+    fn a_non_finite_step_does_not_drain_the_pack() {
+        let mut battery = Battery::new(BatteryConfig::default()).unwrap();
+        for (dt, current) in [(0.0, 2.0), (-1.0, 2.0), (f32::NAN, 2.0), (1.0, f32::NAN)] {
+            let reading = battery.step(dt, current);
+            if current.is_nan() {
+                assert!(reading.current.is_nan());
+            } else {
+                assert_eq!(reading.current, current);
+            }
+            assert_eq!(reading.soc, 1.0, "an ignored step must not move the SoC");
+        }
+        assert_eq!(battery.soc(), 1.0);
+    }
+
+    #[test]
     fn rejects_invalid_configurations() {
         assert!(
             Battery::new(BatteryConfig {

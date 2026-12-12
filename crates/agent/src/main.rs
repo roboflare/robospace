@@ -154,4 +154,61 @@ mod tests {
         let error = run(cli).expect_err("a missing interface must fail");
         assert!(error.contains("robospace-test-missing-can"), "{error}");
     }
+
+    #[test]
+    fn explicit_cli_options_are_parsed() {
+        let cli = Cli::try_parse_from([
+            "robospace-agent",
+            "--host",
+            "127.0.0.1:9000",
+            "--can",
+            "canA,canB",
+            "--imu",
+            "/dev/ttyS9",
+            "--baud",
+            "460800",
+        ])
+        .unwrap();
+        assert_eq!(cli.host, "127.0.0.1:9000");
+        assert_eq!(cli.can, ["canA", "canB"]);
+        assert_eq!(cli.imu, "/dev/ttyS9");
+        assert_eq!(cli.baud, 460_800);
+        assert!(!cli.loopback);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_custom_imu_path_is_used_before_the_hardware_open_fails() {
+        let cli = Cli::try_parse_from([
+            "robospace-agent",
+            "--can",
+            "robospace-test-missing-can",
+            "--imu",
+            "/dev/robospace-test-imu",
+        ])
+        .unwrap();
+        let error = run(cli).expect_err("a missing interface must fail");
+        assert!(error.contains("robospace-test-missing-can"), "{error}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn connect_reaches_a_listening_socket() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stream = connect(&address.to_string()).expect("connect to the listener");
+        assert_eq!(stream.peer_addr().unwrap(), address);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn connect_reports_a_refused_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let host = address.to_string();
+        let error = connect(&host).expect_err("nothing is listening on the port");
+        assert!(error.contains(&host), "{error}");
+        assert!(error.contains("connecting to"), "{error}");
+    }
 }
