@@ -63,10 +63,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: install a virtual display and a software Vulkan driver
+      - name: install a virtual display and the X11/Vulkan libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb mesa-vulkan-drivers libegl1
+          sudo apt-get install -y xvfb mesa-vulkan-drivers libegl1 \
+            libxkbcommon0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 \
+            libxi6 libxinerama1
       - name: fetch the pinned assets
         run: cargo run -p robospace -- assets fetch rpo
       - name: end-to-end
@@ -97,10 +99,12 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - name: install a virtual display and a software Vulkan driver
+      - name: install a virtual display and the X11/Vulkan libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb mesa-vulkan-drivers libegl1
+          sudo apt-get install -y xvfb mesa-vulkan-drivers libegl1 \
+            libxkbcommon0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 \
+            libxi6 libxinerama1
       - name: fetch the pinned assets
         run: cargo run -p robospace -- assets fetch rpo
       - name: measure

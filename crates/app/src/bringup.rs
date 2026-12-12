@@ -16,10 +16,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use robospace_core::JOINT_COUNT;
 use robospace_core::bus::{
-    HardwareBridge, MotorSlotSpec, OutboundFrame, RelayMessage, RelayServer,
+    HardwareBridge, MotorSlotSpec, OutboundFrame, RelayConnection, RelayMessage, RelayServer,
 };
 use robospace_core::config::{InterfaceOverride, SimMode};
 use robospace_core::devices::hipnuc_imu::Hi81;
@@ -390,7 +390,9 @@ fn poll(
                     bridge.ingest(&frame, joints, now_us);
                     counters.can_rx += 1;
                 }
-                Ok(RelayMessage::Ping { seq }) => writer.send(&RelayMessage::Pong { seq })?,
+                Ok(RelayMessage::Ping { seq }) => {
+                    send_to_agent(writer, &RelayMessage::Pong { seq })?
+                }
                 Ok(RelayMessage::Hello { can, imu, version }) => {
                     if !*announced {
                         *announced = true;
@@ -440,21 +442,38 @@ fn publish(
         Link::Pty(pty) => write_imu(pty, imu, counters)?,
         Link::Tcp { writer, .. } => {
             for outbound in feedback {
-                writer.send(&RelayMessage::Can {
-                    channel: outbound.channel,
-                    frame: outbound.frame,
-                })?;
+                send_to_agent(
+                    writer,
+                    &RelayMessage::Can {
+                        channel: outbound.channel,
+                        frame: outbound.frame,
+                    },
+                )?;
                 counters.can_tx += 1;
             }
             if let Some(bytes) = imu {
-                writer.send(&RelayMessage::Imu {
-                    bytes: bytes.to_vec(),
-                })?;
+                send_to_agent(
+                    writer,
+                    &RelayMessage::Imu {
+                        bytes: bytes.to_vec(),
+                    },
+                )?;
                 counters.imu_tx += 1;
             }
         }
     }
     Ok(())
+}
+
+/// Send one message to the agent.
+///
+/// The reader thread usually notices a closed relay first, but a write can reach
+/// a dead peer before that thread is scheduled. Both mean the same thing, so
+/// both report a disconnect instead of a raw transport error.
+fn send_to_agent(writer: &mut RelayConnection, message: &RelayMessage) -> Result<()> {
+    writer
+        .send(message)
+        .map_err(|error| anyhow!("the agent disconnected; restart it to continue ({error})"))
 }
 
 /// Write one IMU frame, counting a full PTY buffer as a dropped frame.

@@ -725,9 +725,17 @@ fn sim_up_stops_when_the_agent_disconnects() {
     drop(stream);
 
     let status = app.wait();
-    assert_eq!(status.code(), Some(2), "a lost agent is a failure");
-    let errors = app.stderr_text();
-    assert!(errors.contains("agent disconnected"), "{errors}");
+    let output = format!(
+        "status: {status:?}\nstdout:\n{}\nstderr:\n{}",
+        app.stdout_text(),
+        app.stderr_text()
+    );
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "a lost agent is a failure\n{output}"
+    );
+    assert!(output.contains("agent disconnected"), "{output}");
 }
 
 #[test]

@@ -1057,23 +1057,26 @@ fn print_run_report(report: &robospace_core::sim::RunReport) {
 
 fn run_bench(args: BenchArgs, config_path: &Option<PathBuf>, json: bool) -> Result<ExitCode> {
     let config = AppConfig::load_or_default(config_path.as_deref())?;
-    let layout = AssetLayout::discover();
 
-    // A benchmark without a neural policy would only measure standing still.
-    let verify = layout.verify(ModelSelection::Default, false)?;
-    if !verify.is_ok() {
-        bail!(
-            "asset bundle is incomplete ({}); run `robospace assets fetch rpo`",
-            verify.summary()
-        );
-    }
-
+    // Reject a bad request before looking at the bundle: `stand` not being a
+    // walking scenario is a usage error, and it must be reported the same way
+    // on a machine without the pinned assets.
     let scenario = Scenario::parse(&args.scenario)?;
     if !scenario.is_walking() {
         bail!(
             "`{}` is not a walking scenario; bench needs one of: walk-straight, walk-turn, \
              walk-omni, walk-rough, walk-stairs, walk-cmd-step, walk-can-drop",
             scenario.as_str()
+        );
+    }
+
+    // A benchmark without a neural policy would only measure standing still.
+    let layout = AssetLayout::discover();
+    let verify = layout.verify(ModelSelection::Default, false)?;
+    if !verify.is_ok() {
+        bail!(
+            "asset bundle is incomplete ({}); run `robospace assets fetch rpo`",
+            verify.summary()
         );
     }
 
