@@ -22,5 +22,14 @@ features = ["gui", "mujoco", "policy", "ros"]
 # Steps run before `dist build` on every runner: the SPA is gitignored, so
 # `pnpm -C web build` has to run before `rust-embed` sees anything to embed.
 github-build-setup = "../build-setup.yml"
-# Post-announce jobs to run in CI
-post-announce-jobs = ["./package-extra"]
+# Post-announce jobs to run in CI. The images are a deliverable of their own:
+# they run next to the .deb/.dmg packaging, so a registry problem fails the
+# workflow without withholding the desktop packages.
+post-announce-jobs = ["./package-extra", "./release-images"]
+
+# The image job logs in to GHCR with GITHUB_TOKEN, so it needs `packages: write`.
+# It also checks the repository out, and a job-level permissions block replaces
+# the workflow's `contents: write` instead of extending it.
+[dist.github-custom-job-permissions.release-images]
+contents = "read"
+packages = "write"

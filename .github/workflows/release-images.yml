@@ -1,0 +1,179 @@
+# Publishes the headless `robospace serve` image to DockerHub, GHCR and Quay.io.
+#
+# dist calls this from the release workflow's `post-announce` hook, so it runs
+# once the archives are on the GitHub Release, in parallel with the .deb/.dmg
+# packaging: the images are a deliverable of their own, and a failing push fails
+# the workflow without withholding the desktop packages.
+#
+# One image, the same name in every registry:
+#
+#   roboflare/robospace:<tag>            DockerHub, the default registry
+#   ghcr.io/roboflare/robospace:<tag>
+#   quay.io/roboflare/robospace:<tag>
+#
+# plus `:latest`, which only moves on a stable tag: a prerelease publishes
+# `<tag>` alone so `docker pull ...:latest` keeps pointing at the last release.
+# Each architecture builds natively (ubuntu-22.04 for amd64, ubuntu-22.04-arm
+# for arm64) and pushes `<tag>-<arch>`; `merge` stitches the pair into one
+# multi-arch manifest, so a plain `docker pull roboflare/robospace:<tag>`
+# resolves to the caller's platform. The per-arch tags stay published so a
+# single platform can be pinned.
+#
+# The image is the one `docker-compose.yml` builds: the SPA compiled in, the
+# pinned asset bundle downloaded and hash-verified on first start into /data.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   - DOCKERHUB_USERNAME / DOCKERHUB_TOKEN
+#   - QUAY_USERNAME / QUAY_TOKEN
+#
+# GHCR authenticates with `GITHUB_TOKEN`; the caller job in `release.yml` grants
+# `packages: write` (see `github-custom-job-permissions` in
+# `dist-workspace.toml`). Registry prerequisites: DockerHub only creates a
+# repository on push when the namespace exists, Quay.io never does, and a GHCR
+# package defaults to private — so the three repositories have to exist and the
+# GHCR package has to be made public once.
+name: Release images
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: roboflare/robospace
+
+jobs:
+  images:
+    name: Image (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Resolve the release tag
+        id: meta
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          tag=$(jq -r .announcement_tag <<<"$PLAN")
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "::error::the dist manifest carries no announcement_tag; refusing to publish an image that cannot be traced back to a release." >&2
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "commit=$(git rev-parse --short=7 HEAD)"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Login to Quay.io
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_TOKEN }}
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (${{ matrix.arch }})
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          # One cache scope per architecture: the two native builds never share
+          # layers (different base images, different rust target).
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.arch }}
+          # Per-arch tags only, always under the release tag so an image stays
+          # traceable; the merge job publishes `<tag>` and `latest`.
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+            quay.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+            ghcr.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.title=robospace
+            org.opencontainers.image.description=Hardware-in-the-loop simulator for the RoboParty RPO robot
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.commit }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+            org.opencontainers.image.licenses=MIT
+
+  # Combines the two per-arch images into one manifest list, so a plain
+  # `docker pull <image>:<tag>` resolves to the caller's platform. This needs
+  # both architectures to have pushed; a single failure leaves only the per-arch
+  # tags behind and fails the release loudly.
+  merge:
+    name: Merge the multi-arch manifest
+    needs: images
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Login to Quay.io
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_TOKEN }}
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge per-arch manifests
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -r .announcement_tag <<<"$PLAN")
+          prerelease=$(jq -r .announcement_is_prerelease <<<"$PLAN")
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "::error::the dist manifest carries no announcement_tag; refusing to publish untraceable manifests." >&2
+            exit 1
+          fi
+
+          # Empty registry = DockerHub (the default), so one loop covers all
+          # three destinations. A prerelease only gets its version tag: `latest`
+          # must keep pointing at the last stable release.
+          for registry in "" "quay.io/" "ghcr.io/"; do
+            ref="${registry}${IMAGE}"
+            targets=(-t "${ref}:${tag}")
+            if [ "$prerelease" != "true" ]; then
+              targets+=(-t "${ref}:latest")
+            fi
+            docker buildx imagetools create "${targets[@]}" \
+              "${ref}:${tag}-amd64" "${ref}:${tag}-arm64"
+            if [ "$prerelease" = "true" ]; then
+              echo "Merged ${ref}:${tag} (prerelease: latest left alone)"
+            else
+              echo "Merged ${ref}:${tag} and ${ref}:latest"
+            fi
+          done
