@@ -14,12 +14,29 @@ async function openLive(page: Page): Promise<void> {
 }
 
 async function latestSnapshot(page: Page): Promise<{
+  base: { pose: { position: [number, number, number] } };
   cmd: { vx: number };
   faults: string[];
 }> {
   const response = await page.request.get('/api/snapshot');
-  return (await response.json()) as { cmd: { vx: number }; faults: string[] };
+  return (await response.json()) as {
+    base: { pose: { position: [number, number, number] } };
+    cmd: { vx: number };
+    faults: string[];
+  };
 }
+
+// The server is shared by every test in the worker. Restore a known stand
+// state before each one so a previous scenario, velocity or fault cannot leak
+// into the next test's assertions.
+test.beforeEach(async ({ page }) => {
+  await page.request.post('/api/command', {
+    data: { type: 'scenario', action: 'reset' },
+  });
+  await page.request.post('/api/command', {
+    data: { type: 'scenario', action: 'start', name: 'stand' },
+  });
+});
 
 test('the shell renders and the stream goes live', async ({ page }) => {
   const errors: string[] = [];
@@ -109,12 +126,14 @@ test('the stairs terrain is published as well as flat and rough', async ({ page 
 
 test('starting a scenario changes the running preset', async ({ page }) => {
   await openLive(page);
-  await page.locator('.pad select').first().selectOption('stand-balance');
+  await page.locator('.pad select').first().selectOption('walk-straight');
   await page.getByRole('button', { name: 'start', exact: true }).click();
 
-  await expect(page.locator('.chips')).toContainText('stand-balance', { timeout: 20_000 });
+  await expect(page.locator('.chips')).toContainText('walk-straight', { timeout: 20_000 });
   await expect(status(page)).toHaveText('live');
-  await expect(page.locator('.badge')).toContainText(/POLICY|CONTROLLER/);
+  await expect(page.locator('.badge')).toContainText(/POLICY|CONTROLLER|FALLBACK/);
+  await expect(page.locator('.failure')).toHaveCount(0);
+  await expect(page.locator('.toast')).toHaveCount(0);
 });
 
 test('reset clears the current velocity command', async ({ page }) => {
@@ -179,6 +198,10 @@ test('the side panels fill from live snapshots', async ({ page }) => {
 
   await expect(page.locator('.gait')).toContainText('cadence');
   await expect(page.locator('.gait')).toContainText('distance');
+  await expect(page.locator('.gait')).toContainText(/0\.7\d\d\s*m/);
+  const snapshot = await latestSnapshot(page);
+  expect(snapshot.base.pose.position[2]).toBeGreaterThan(0.7);
+  expect(snapshot.base.pose.position[2]).toBeLessThan(0.8);
   await expect(page.locator('.telemetry .panel-title')).toContainText(/[1-9]\d* samples/);
   await expect(page.locator('.telemetry .chart')).toHaveCount(2);
   await expect(page.locator('.panel.tabbed .board')).toContainText('f/s');

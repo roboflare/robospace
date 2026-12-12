@@ -289,6 +289,173 @@ impl RobotModel {
     pub fn total_mass(&self) -> f32 {
         self.links.iter().map(|link| link.mass).sum()
     }
+
+    /// World-frame height of each foot sole for a base pose and joint angles.
+    ///
+    /// Returns `None` when the description has no ankle-roll links (e.g. a
+    /// synthetic test model). The sole offset comes from the pinned foot STLs.
+    pub fn foot_soles_z(&self, base: Pose, positions: &[f32; JOINT_COUNT]) -> Option<[f32; 2]> {
+        let frames = self.link_frames(base, positions);
+        let mut soles = [0.0; 2];
+        for (slot, name) in FOOT_LINKS.iter().enumerate() {
+            let index = self.links.iter().position(|link| link.name == *name)?;
+            let frame = frames.get(index).copied().flatten()?;
+            soles[slot] = frame.point_z([0.0, 0.0, FOOT_SOLE_Z]);
+        }
+        Some(soles)
+    }
+
+    /// Base height that puts the lower foot sole on the ground.
+    pub fn grounded_base_z(&self, base: Pose, positions: &[f32; JOINT_COUNT]) -> Option<f32> {
+        let [left, right] = self.foot_soles_z(base, positions)?;
+        Some(base.position[2] - left.min(right))
+    }
+
+    /// Forward kinematics of every link, parent-first.
+    fn link_frames(&self, base: Pose, positions: &[f32; JOINT_COUNT]) -> Vec<Option<Frame>> {
+        let index_of: HashMap<&str, usize> = self
+            .links
+            .iter()
+            .enumerate()
+            .map(|(index, link)| (link.name.as_str(), index))
+            .collect();
+        let joint_by_child: HashMap<&str, &Joint> = self
+            .joints
+            .iter()
+            .map(|joint| (joint.child_link.as_str(), joint))
+            .collect();
+
+        let base_index = index_of.get(self.base_link.as_str()).copied().unwrap_or(0);
+        let mut frames = vec![None; self.links.len()];
+        frames[base_index] = Some(Frame::from_pose(base));
+
+        // A URDF is normally ordered parent-first, but do not rely on it: a
+        // child may appear before its parent after editing the description.
+        for _ in 0..self.links.len() {
+            let mut progressed = false;
+            for (index, link) in self.links.iter().enumerate() {
+                if frames[index].is_some() {
+                    continue;
+                }
+                let Some(parent) = link
+                    .parent
+                    .as_deref()
+                    .and_then(|name| index_of.get(name).copied())
+                else {
+                    continue;
+                };
+                let Some(parent_frame) = frames[parent] else {
+                    continue;
+                };
+                let local = joint_by_child
+                    .get(link.name.as_str())
+                    .map(|joint| {
+                        let angle = joint
+                            .index
+                            .and_then(|index| positions.get(index).copied())
+                            .unwrap_or(0.0);
+                        let half = angle * 0.5;
+                        let axis_angle = [
+                            joint.axis[0] * half.sin(),
+                            joint.axis[1] * half.sin(),
+                            joint.axis[2] * half.sin(),
+                            half.cos(),
+                        ];
+                        Frame {
+                            rotation: quat_mul(joint.origin.orientation, axis_angle),
+                            translation: joint.origin.position,
+                        }
+                    })
+                    .unwrap_or_else(Frame::identity);
+                frames[index] = Some(parent_frame.compose(&local));
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        frames
+    }
+}
+
+/// Links whose foot meshes define the ground contact for the kinematic base.
+pub const FOOT_LINKS: [&str; 2] = ["left_ankle_roll_link", "right_ankle_roll_link"];
+
+/// Lowest vertex of both pinned foot STLs in their own link frame, m.
+pub const FOOT_SOLE_Z: f32 = -0.045;
+
+/// A rigid transform in `x, y, z, w` quaternion form.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    rotation: [f32; 4],
+    translation: [f32; 3],
+}
+
+impl Frame {
+    fn identity() -> Self {
+        Self {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            translation: [0.0; 3],
+        }
+    }
+
+    fn from_pose(pose: Pose) -> Self {
+        Self {
+            rotation: pose.orientation,
+            translation: pose.position,
+        }
+    }
+
+    /// `self * local`, matching the GUI's parent-to-child matrix order.
+    fn compose(&self, local: &Self) -> Self {
+        Self {
+            rotation: quat_mul(self.rotation, local.rotation),
+            translation: add(
+                self.translation,
+                quat_rotate(self.rotation, local.translation),
+            ),
+        }
+    }
+
+    /// World Z of a point expressed in this frame.
+    fn point_z(&self, point: [f32; 3]) -> f32 {
+        self.translation[2] + quat_rotate(self.rotation, point)[2]
+    }
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    let out = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ];
+    let norm = out.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        out.map(|value| value / norm)
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+fn quat_rotate(quat: [f32; 4], vector: [f32; 3]) -> [f32; 3] {
+    let qv = [quat[0], quat[1], quat[2]];
+    let t = cross(qv, vector).map(|value| 2.0 * value);
+    add(vector, add(cross(qv, t), t.map(|value| quat[3] * value)))
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn binding_for(index: usize, config: &RobotConfig) -> Result<MotorBinding> {
@@ -812,6 +979,107 @@ pub(crate) mod tests {
     /// A complete model other modules' tests can build without the bundle.
     pub(crate) fn canonical_model() -> RobotModel {
         RobotModel::from_parts(canonical(), &config()).expect("canonical description")
+    }
+
+    /// Two leg chains ending in the real foot-link names, for FK tests.
+    fn legged() -> RawRobot {
+        let mut links = vec![RawLink {
+            name: "base_link".to_string(),
+            mass: 5.0,
+            com: [0.0; 3],
+            mesh: Some(mesh_filename()),
+        }];
+        let mut joints = Vec::new();
+        let left_joints = JOINT_COUNT - 1;
+        for (index, joint_name) in JOINT_NAMES.iter().enumerate().take(left_joints) {
+            let child = format!("link_{index}");
+            links.push(RawLink {
+                name: child.clone(),
+                mass: 0.5,
+                com: [0.0; 3],
+                mesh: Some(mesh_filename()),
+            });
+            joints.push(RawJoint {
+                name: joint_name.to_string(),
+                kind: "revolute".to_string(),
+                parent: if index == 0 {
+                    "base_link".to_string()
+                } else {
+                    format!("link_{}", index - 1)
+                },
+                child,
+                axis: [0.0, 1.0, 0.0],
+                origin_xyz: [0.0, 0.0, -0.1],
+                origin_rpy: [0.0; 3],
+                lower: Some(-1.0),
+                upper: Some(1.0),
+                effort: Some(60.0),
+                velocity: Some(20.0),
+            });
+        }
+        links.push(RawLink {
+            name: FOOT_LINKS[0].to_string(),
+            mass: 0.2,
+            com: [0.0; 3],
+            mesh: Some(mesh_filename()),
+        });
+        joints[left_joints - 1].child = FOOT_LINKS[0].to_string();
+        links.push(RawLink {
+            name: FOOT_LINKS[1].to_string(),
+            mass: 0.2,
+            com: [0.0; 3],
+            mesh: Some(mesh_filename()),
+        });
+        joints.push(RawJoint {
+            name: JOINT_NAMES[JOINT_COUNT - 1].to_string(),
+            kind: "revolute".to_string(),
+            parent: "base_link".to_string(),
+            child: FOOT_LINKS[1].to_string(),
+            axis: [0.0, 1.0, 0.0],
+            origin_xyz: [0.0, 0.0, -0.1],
+            origin_rpy: [0.0; 3],
+            lower: Some(-1.0),
+            upper: Some(1.0),
+            effort: Some(60.0),
+            velocity: Some(20.0),
+        });
+        RawRobot {
+            name: "legged".to_string(),
+            links,
+            joints,
+        }
+    }
+
+    #[test]
+    fn foot_soles_follow_the_joint_angles() {
+        let model = RobotModel::from_parts(legged(), &config()).unwrap();
+        let base = Pose::default();
+        let rest = [0.0; JOINT_COUNT];
+        let expected_left = -(left_joint_count() as f32) * 0.1 + FOOT_SOLE_Z;
+
+        let soles = model.foot_soles_z(base, &rest).expect("both feet");
+        assert!((soles[0] - expected_left).abs() < 1e-5, "{soles:?}");
+        assert!((soles[1] - (-0.1 + FOOT_SOLE_Z)).abs() < 1e-5, "{soles:?}");
+        assert!(
+            (model.grounded_base_z(base, &rest).unwrap() + expected_left).abs() < 1e-5,
+            "the lower foot defines the ground"
+        );
+
+        // Rotating the last left joint lifts its sole off the ground, so the
+        // base height has to follow instead of staying at a fixed constant.
+        let mut lifted = rest;
+        lifted[JOINT_COUNT - 2] = std::f32::consts::FRAC_PI_2;
+        let soles = model.foot_soles_z(base, &lifted).expect("both feet");
+        assert!(soles[0] > expected_left + 0.04, "{soles:?}");
+        assert!(
+            model.grounded_base_z(base, &lifted).unwrap()
+                < model.grounded_base_z(base, &rest).unwrap(),
+            "a raised foot lowers the required base height"
+        );
+    }
+
+    fn left_joint_count() -> usize {
+        JOINT_COUNT - 1
     }
 
     #[test]

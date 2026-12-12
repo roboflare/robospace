@@ -35,6 +35,12 @@ use super::terrain::TerrainSpec;
 /// `gravity_z_upper`.
 const STAND_FALL_THRESHOLD: f32 = -0.5;
 
+/// Fallback hip height when a description has no foot links to solve from.
+///
+/// The pinned RPO model carries foot meshes, so the kinematic backend normally
+/// derives the height from FK instead of using this constant.
+const KINEMATIC_FALLBACK_BASE_Z: f32 = 0.75;
+
 /// Orientation of a robot lying on its back, `x, y, z, w`.
 ///
 /// A −90° pitch puts the spine horizontal with the belly up, which is where
@@ -189,6 +195,10 @@ impl Backend {
             .fold(0.0, f32::max)
     }
 
+    fn is_kinematic(&self) -> bool {
+        matches!(self, Self::Kinematic(_))
+    }
+
     fn base(&self) -> (Pose, [f32; 3], [f32; 3]) {
         match self {
             Self::Kinematic(_) => (Pose::default(), [0.0; 3], [0.0; 3]),
@@ -317,6 +327,25 @@ fn apply_obs_noise(
         1.0,
     ];
     *quat = quat_mul(*quat, delta);
+}
+
+/// Put a kinematic base on the ground using the lower foot sole from FK.
+///
+/// MuJoCo already publishes a physical base pose and must not be adjusted.
+fn grounded_base(
+    robot: &RobotModel,
+    pose: Pose,
+    positions: &[f32; JOINT_COUNT],
+    kinematic: bool,
+) -> Pose {
+    if !kinematic {
+        return pose;
+    }
+    let mut pose = pose;
+    pose.position[2] = robot
+        .grounded_base_z(pose, positions)
+        .unwrap_or(KINEMATIC_FALLBACK_BASE_Z);
+    pose
 }
 
 /// `a * b` for `x, y, z, w` quaternions, normalised.
@@ -472,6 +501,13 @@ impl Engine {
         snapshot.joints.position = targets;
         snapshot.joints.target = targets;
         snapshot.cmd = CmdVel::zero();
+        let (pose, lin_vel, ang_vel) = backend.base();
+        let pose = grounded_base(&robot, pose, &targets, backend.is_kinematic());
+        snapshot.base = BaseState {
+            pose,
+            lin_vel,
+            ang_vel,
+        };
 
         let gait = GaitTracker::new(robot.total_mass());
         let odom = Odometry::new(config.odom_mode, config.seed);
@@ -1006,7 +1042,9 @@ impl Engine {
         torque: &[f32; JOINT_COUNT],
         velocity: &[f32; JOINT_COUNT],
     ) {
+        let positions = self.backend.position();
         let (pose, lin_vel, ang_vel) = self.backend.base();
+        let pose = grounded_base(&self.robot, pose, &positions, self.backend.is_kinematic());
         let imu = self.backend.imu();
         let feet = self.backend.feet();
 
@@ -1018,7 +1056,7 @@ impl Engine {
         } else {
             0.0
         };
-        self.snapshot.joints.position = self.backend.position();
+        self.snapshot.joints.position = positions;
         self.snapshot.joints.velocity = self.backend.velocity();
         self.snapshot.joints.torque = self.backend.torque();
         self.snapshot.joints.target = self.targets;
@@ -1362,10 +1400,29 @@ mod tests {
         assert!(engine.snapshot().running);
 
         // The kinematic backend has no floating base, so the lying start does
-        // not tip the IMU and the run stays upright.
+        // not tip the IMU and the run stays upright. Its reported base still
+        // sits at standing height so the renderer can draw both legs.
         let report = engine.run(0.05).unwrap();
         assert!(!report.fell);
-        assert_eq!(engine.snapshot().base.pose, Pose::default());
+        assert_eq!(
+            engine.snapshot().base.pose.position,
+            [0.0, 0.0, KINEMATIC_FALLBACK_BASE_Z]
+        );
+        assert_eq!(
+            engine.snapshot().base.pose.orientation,
+            [0.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn the_kinematic_backend_reports_a_standing_base_height() {
+        let engine = engine();
+        let pose = engine.snapshot().base.pose;
+
+        // The model's hip is the base_link; the legs hang below it. A zero
+        // height would bury them under the ground in every front end.
+        assert_eq!(pose.position, [0.0, 0.0, KINEMATIC_FALLBACK_BASE_Z]);
+        assert_eq!(pose.orientation, [0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

@@ -27,6 +27,7 @@ on the simulator host.
 
 - [✨ Features](#-features)
 - [🏗️ Architecture](#-architecture)
+- [📸 Screenshots](#-screenshots)
 - [🧩 Modules](#-modules)
 - [🚀 Quick start](#-quick-start)
 
@@ -90,6 +91,46 @@ The diagram shows the single binary, the three front ends, `robospace-core` with
 ![robospace data flow](./dataflow.png)
 
 The diagram traces a command from web / CLI / ROS through clip + ramp into the policy and bus / motors, then shows how every engine tick fans out one snapshot to the front ends and recorder. The dashed line is the observation path returning to the policy.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📸 Screenshots
+
+The desktop shell renders the live simulation, policy state, power/CAN telemetry and gait metrics in one window:
+
+![robospace desktop — standing on flat ground](screenshots/01_Desktop_stand.png)
+
+<details>
+<summary><kbd>All 4 desktop views · screenshots/</kbd></summary>
+
+| # | View | PNG |
+| --- | --- | --- |
+| 01 | Stand on flat ground | [PNG](screenshots/01_Desktop_stand.png) |
+| 02 | Walk straight with the official fallback policy | [PNG](screenshots/02_Desktop_walk_straight.png) |
+| 03 | Turn in place with a velocity command | [PNG](screenshots/03_Desktop_walk_turn.png) |
+| 04 | Standing on stairs | [PNG](screenshots/04_Desktop_stairs.png) |
+
+</details>
+
+All captures live in [`screenshots/`](screenshots/). They are native 1360×860 window readbacks from `robospace gui`. The walking views use the MuJoCo backend, so build with `cargo build -p robospace --features mujoco` first:
+
+```bash
+# stand / stairs (kinematic)
+xvfb-run -a env ROBOSPACE_GUI_SCREENSHOT=screenshots/01_Desktop_stand.png \
+  RUST_LOG=error ./target/debug/robospace gui \
+  --scenario stand --backend kinematic --no-ros --seed 1
+
+# walk-straight / walk-turn (MuJoCo, for a physical base pose)
+xvfb-run -a env ROBOSPACE_GUI_SCREENSHOT=screenshots/02_Desktop_walk_straight.png \
+  RUST_LOG=error ./target/debug/robospace gui \
+  --scenario walk-straight --backend mujoco --no-ros --seed 1
+```
+
+Replace `--scenario` / `--terrain` for the other views; `ROBOSPACE_GUI_DRIVE_VX=<m/s>` seeds the velocity pad when needed.
 
 <div align="right">
 

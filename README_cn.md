@@ -27,6 +27,7 @@
 
 - [✨ 功能](#-功能)
 - [🏗️ 架构](#-架构)
+- [📸 截图](#-截图)
 - [🧩 模块](#-模块)
 - [🚀 快速开始](#-快速开始)
 
@@ -90,6 +91,46 @@
 ![robospace 数据流图](./dataflow_cn.png)
 
 图中展示了命令从网页 / CLI / ROS 经裁剪 + 斜坡进入策略与总线 / 电机，以及每次引擎 tick 向前端和录制器分发一份快照；右侧虚线是回到策略的观测路径。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📸 截图
+
+桌面外壳把实时仿真、策略状态、电源 / CAN 遥测和步态指标集中展示在一个窗口中：
+
+![robospace 桌面端 —— 平地站立](screenshots/01_Desktop_stand.png)
+
+<details>
+<summary><kbd>全部 4 个桌面视图 · screenshots/</kbd></summary>
+
+| # | 视图 | PNG |
+| --- | --- | --- |
+| 01 | 平地站立 | [PNG](screenshots/01_Desktop_stand.png) |
+| 02 | 使用官方兜底策略直行 | [PNG](screenshots/02_Desktop_walk_straight.png) |
+| 03 | 带速度指令的转向 | [PNG](screenshots/03_Desktop_walk_turn.png) |
+| 04 | 楼梯地形站立 | [PNG](screenshots/04_Desktop_stairs.png) |
+
+</details>
+
+所有截图位于 [`screenshots/`](screenshots/)，由 `robospace gui` 原生回读生成，尺寸为 1360×860。行走视图使用 MuJoCo 后端，需先执行 `cargo build -p robospace --features mujoco`：
+
+```bash
+# 站立 / 楼梯（kinematic）
+xvfb-run -a env ROBOSPACE_GUI_SCREENSHOT=screenshots/01_Desktop_stand.png \
+  RUST_LOG=error ./target/debug/robospace gui \
+  --scenario stand --backend kinematic --no-ros --seed 1
+
+# 直行 / 转向（MuJoCo，使用物理 base 姿态）
+xvfb-run -a env ROBOSPACE_GUI_SCREENSHOT=screenshots/02_Desktop_walk_straight.png \
+  RUST_LOG=error ./target/debug/robospace gui \
+  --scenario walk-straight --backend mujoco --no-ros --seed 1
+```
+
+其他视图替换 `--scenario` / `--terrain` 即可；需要时可用 `ROBOSPACE_GUI_DRIVE_VX=<m/s>` 预置速度指令。
 
 <div align="right">
 

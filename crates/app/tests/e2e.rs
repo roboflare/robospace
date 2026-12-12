@@ -438,6 +438,12 @@ fn serve_answers_every_documented_route() {
         first["joints"]["position"].as_array().map(Vec::len),
         Some(JOINT_COUNT)
     );
+    // The kinematic base is solved from foot FK, not pinned to zero: both feet
+    // must sit on the ground instead of being buried under the terrain.
+    let height = first["base"]["pose"]["position"][2]
+        .as_f64()
+        .expect("a base height");
+    assert!((0.70..=0.80).contains(&height), "base height {height}");
     let second = wait_for_snapshot(&base, "a newer tick", |snapshot| {
         snapshot["seq"].as_u64() > first["seq"].as_u64()
     });
@@ -504,6 +510,10 @@ async fn the_snapshot_stream_pushes_over_the_websocket() {
                 serde_json::from_str(text.as_str()).expect("a message on the wire");
             assert_eq!(message["type"], "snapshot", "{message}");
             assert_eq!(message["schema"], SCHEMA_VERSION);
+            let height = message["data"]["base"]["pose"]["position"][2]
+                .as_f64()
+                .expect("a streamed base height");
+            assert!((0.70..=0.80).contains(&height), "base height {height}");
             sequence.push(
                 message["data"]["seq"]
                     .as_u64()
@@ -864,6 +874,33 @@ fn display_available() -> bool {
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
+/// Count bright robot pixels in the lower half of the 3D viewport.
+///
+/// A base pinned at z=0 left this region completely dark even though the torso
+/// rendered, so it is a cheap regression guard for grounded feet.
+fn lower_body_bright_pixels(bytes: &[u8]) -> usize {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .expect("a PNG header");
+    let mut buffer = vec![0; reader.output_buffer_size().expect("a frame buffer")];
+    let info = reader.next_frame(&mut buffer).expect("a PNG frame");
+    assert_eq!(info.color_type, png::ColorType::Rgba, "8-bit RGBA");
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    let (width, height) = (info.width as usize, info.height as usize);
+
+    let mut bright = 0;
+    for y in (height * 3 / 5..height * 17 / 20).step_by(2) {
+        for x in (width * 43 / 100..width * 60 / 100).step_by(2) {
+            let at = (y * width + x) * 4;
+            let (r, g, b) = (buffer[at], buffer[at + 1], buffer[at + 2]);
+            if r.min(g).min(b) > 120 {
+                bright += 1;
+            }
+        }
+    }
+    bright
+}
+
 /// The desktop window renders a real frame and exits.
 ///
 /// `ROBOSPACE_GUI_SCREENSHOT` asks the app to draw forty frames, read the
@@ -949,4 +986,69 @@ fn the_desktop_window_renders_a_frame() {
         bright > 200,
         "the viewport is empty ({bright} bright pixels)"
     );
+
+    // A fixed base at z=0 buried both legs under the opaque ground: the lower
+    // half of the robot had zero bright pixels even though the torso rendered.
+    let lower_bright = lower_body_bright_pixels(&bytes);
+    assert!(
+        lower_bright > 500,
+        "the robot's legs are missing ({lower_bright} bright pixels in the lower viewport)"
+    );
+}
+
+/// Walking needs a physical base: the kinematic backend can only ground the
+/// feet, while the MuJoCo base actually follows the policy's centre of mass.
+#[cfg(feature = "mujoco")]
+#[test]
+fn the_desktop_walk_views_keep_both_feet_on_the_ground() {
+    if !require_bundle() {
+        return;
+    }
+    if !display_available() {
+        assert!(
+            std::env::var_os("ROBOSPACE_E2E_REQUIRED").is_none(),
+            "ROBOSPACE_E2E_REQUIRED is set but no DISPLAY or WAYLAND_DISPLAY is available; \
+             run the suite under `xvfb-run -a`"
+        );
+        eprintln!("skipping: the desktop window needs DISPLAY or WAYLAND_DISPLAY");
+        return;
+    }
+
+    for scenario in ["walk-straight", "walk-turn"] {
+        let mut app = App::start_with(
+            &[
+                "gui",
+                "--scenario",
+                scenario,
+                "--backend",
+                "mujoco",
+                "--no-ros",
+            ],
+            &[
+                ("ROBOSPACE_GUI_SCREENSHOT", "frame.png"),
+                ("RUST_LOG", "info"),
+            ],
+        );
+        let status = app.wait_within(Duration::from_secs(240));
+        assert_eq!(status.code(), Some(0), "{scenario}: {}", app.stderr_text());
+
+        let errors = app.stderr_text();
+        assert!(!errors.contains("policy error"), "{scenario}: {errors}");
+        assert!(
+            !errors.contains("outside its range"),
+            "{scenario}: {errors}"
+        );
+        assert!(
+            errors.contains("screenshot written"),
+            "{scenario}: {errors}"
+        );
+
+        let bytes = std::fs::read(app.dir().join("frame.png"))
+            .unwrap_or_else(|error| panic!("{scenario} screenshot: {error}"));
+        let lower_bright = lower_body_bright_pixels(&bytes);
+        assert!(
+            lower_bright > 500,
+            "{scenario}: the robot's legs are missing ({lower_bright} bright pixels)"
+        );
+    }
 }
