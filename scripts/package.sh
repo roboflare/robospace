@@ -11,6 +11,9 @@
 #   scripts/package.sh                       # release binary, workspace version
 #   scripts/package.sh --binary target/debug/robospace --version 0.1.0-dev
 #
+# The packages are named after the host architecture (x86_64 or aarch64) so a
+# release can carry one of each without the second upload clobbering the first.
+#
 # AppImage and dmg want an icon; without one a plain placeholder is generated so
 # the pipeline still produces a working package. Drop a real 256x256 PNG at
 # assets/robospace.png (or pass --icon) to replace it.
@@ -29,7 +32,7 @@ while [ $# -gt 0 ]; do
         --out) out=$2; shift 2 ;;
         --icon) icon=$2; shift 2 ;;
         --version) version=$2; shift 2 ;;
-        -h|--help) sed -n '3,18p' "$0"; exit 0 ;;
+        -h|--help) sed -n '3,19p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -41,6 +44,16 @@ done
     exit 1
 }
 mkdir -p "$out"
+
+# The three formats spell architectures differently (`dpkg-deb` derives
+# amd64/arm64 itself); AppImage and dmg get the target-triple spelling so a
+# release can hold both an x86_64 and an aarch64 package with distinct names.
+host_arch() {
+    case "$(uname -m)" in
+        aarch64|arm64) echo aarch64 ;;
+        *) echo x86_64 ;;
+    esac
+}
 
 # A 256x256 PNG of the palette's dark background and amber ring. appimagetool
 # and the .app bundle both refuse to build without one.
@@ -108,7 +121,8 @@ build_appimage() {
         return 0
     fi
     ensure_icon
-    local appdir=$out/robospace.AppDir
+    local arch appdir=$out/robospace.AppDir
+    arch=$(host_arch)
     rm -rf "$appdir"
     install -Dm755 "$binary" "$appdir/usr/bin/robospace"
     install -Dm644 "$icon" "$appdir/robospace.png"
@@ -120,14 +134,15 @@ EOF
     chmod +x "$appdir/AppRun"
     # appimagetool is itself an AppImage, which needs FUSE; extracting first
     # works on runners and containers that do not have it.
-    ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 \
-        appimagetool "$appdir" "$out/robospace-${version}-x86_64.AppImage"
+    ARCH=$arch APPIMAGE_EXTRACT_AND_RUN=1 \
+        appimagetool "$appdir" "$out/robospace-${version}-${arch}.AppImage"
     rm -rf "$appdir"
 }
 
 build_dmg() {
     ensure_icon
-    local stage=$out/dmg-stage app=$out/dmg-stage/robospace.app
+    local arch stage=$out/dmg-stage app=$out/dmg-stage/robospace.app
+    arch=$(host_arch)
     rm -rf "$stage"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     install -m755 "$binary" "$app/Contents/MacOS/robospace"
@@ -150,16 +165,20 @@ build_dmg() {
 </plist>
 EOF
     ln -s /Applications "$stage/Applications"
-    rm -f "$out/robospace-${version}.dmg"
+    rm -f "$out/robospace-${version}-${arch}.dmg"
     hdiutil create -quiet -volname robospace -srcfolder "$stage" -ov -format UDZO \
-        "$out/robospace-${version}.dmg"
+        "$out/robospace-${version}-${arch}.dmg"
     rm -rf "$stage"
 }
 
 case "$(uname -s)" in
     Linux) build_deb; build_appimage ;;
     Darwin) build_dmg ;;
-    *) echo "no packaging rules for $(uname -s)" >&2; exit 1 ;;
+    *)
+        echo "no packaging rules for $(uname -s): the Windows desktop package is" >&2
+        echo "the .msi cargo-dist already publishes" >&2
+        exit 1
+        ;;
 esac
 
 echo "packages in $out:"
