@@ -1,0 +1,37 @@
+# 48 V pack used when the tri-in-one board is linked in front of the RDK X5.
+id: battery
+name: "ROBOTO ORIGIN 48 V pack"
+kind: battery
+dimensions_mm: [40.0, 20.0, 15.0]
+
+rails:
+  - id: pack
+    voltage_v: 48.0
+    max_current_a: 40.0
+    source: "ROBOTO ORIGIN product page: 48 V, 15 Ah"
+
+ports:
+  - id: xt60
+    kind: power_out
+    direction: out
+    rail: pack
+    voltage_v: 48.0
+    max_current_a: 40.0
+    connector: "XT60"
+    source: "battery lead to the tri-in-one XT60 input"
+
+limits:
+  power_idle_w: 0.0
+  power_peak_w: 0.0
+
+visual:
+  outline_mm: [40.0, 20.0]
+  thickness_mm: 15.0
+  slots:
+    - { port_id: xt60, edge: right, offset: 0.5, size_mm: [12.0, 8.0], label: "XT60" }
+  source: "ROBOTO ORIGIN product page: 48 V battery"
+  notes:
+    - "Capacity is not simulated. The pack is an ideal 48 V source behind the wire resistance."
+
+sources:
+  - "https://www.roboparty.com/products/RPO"

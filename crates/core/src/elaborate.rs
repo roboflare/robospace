@@ -1,0 +1,510 @@
+//! Flatten board modules and interconnects into one ngspice deck and one scene.
+
+use crate::error::{Error, Result};
+use crate::joints::JOINT_NAMES;
+use crate::model::{Board, BoardKind, Feed, Link, LinkKind, PortKind, VisualEdge, Winding};
+use crate::protocol::{ModuleView, Scene, SceneWire, SlotView, SCHEMA_VERSION};
+
+#[derive(Debug, Clone)]
+pub struct Probe {
+    pub id: String,
+    pub spice: String,
+    pub node: Option<String>,
+    pub module: Option<String>,
+    pub rail: Option<String>,
+    pub wire: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Elaborated {
+    pub lines: Vec<String>,
+    pub deck: String,
+    pub probes: Vec<Probe>,
+    pub scene: Scene,
+    pub externals: Vec<String>,
+}
+
+pub fn elaborate(
+    boards: &[Board],
+    feeds: &[Feed],
+    links: &[Link],
+    windings: &[Winding],
+) -> Result<Elaborated> {
+    validate(boards, feeds, links, windings)?;
+
+    let mut lines = vec![
+        "robospace".into(),
+        "* grounds of every module share node 0".into(),
+    ];
+    let mut probes = Vec::new();
+    let mut externals = Vec::new();
+
+    for board in boards {
+        for rail in &board.rails {
+            let node = node_name(&board.id, &rail.id);
+            if let Some(converter) = &rail.converter {
+                let parent = rail.parent.as_deref().unwrap_or("");
+                let source = format!("vreg_{}_{}", spice_id(&board.id), spice_id(&rail.id));
+                lines.push(format!("{source} {node} 0 DC {}", trim(rail.voltage_v)));
+                let parent_v = board
+                    .rail(parent)
+                    .map(|item| item.voltage_v)
+                    .unwrap_or(rail.voltage_v);
+                let load = downstream_power(board, rail.id.as_str(), boards, links)
+                    + local_load_on(board, &rail.id);
+                if load > 0.05 && parent_v > 0.0 && converter.efficiency > 0.0 {
+                    let current = load / (converter.efficiency * parent_v);
+                    let parent_node = node_name(&board.id, parent);
+                    lines.push(format!(
+                        "ibuck_{}_{} {parent_node} 0 DC {}",
+                        spice_id(&board.id),
+                        spice_id(&rail.id),
+                        trim(current)
+                    ));
+                }
+            }
+            probes.push(Probe {
+                id: node.clone(),
+                spice: format!("v({node})"),
+                node: Some(node),
+                module: Some(board.id.clone()),
+                rail: Some(rail.id.clone()),
+                wire: None,
+            });
+        }
+        if let Some(power) = load_power(board) {
+            if power > 0.05 {
+                if let Some(rail_id) = load_rail(board) {
+                    let voltage = board
+                        .rail(&rail_id)
+                        .map(|rail| rail.voltage_v)
+                        .unwrap_or(1.0);
+                    let resistance = voltage * voltage / power;
+                    lines.push(format!(
+                        "rload_{} {} 0 {}",
+                        spice_id(&board.id),
+                        node_name(&board.id, &rail_id),
+                        trim(resistance)
+                    ));
+                }
+            }
+        }
+    }
+
+    for feed in feeds {
+        let board = find_board(boards, &feed.module)?;
+        let port = board.port(&feed.port).expect("validated");
+        let rail = port.rail.as_deref().unwrap_or("");
+        let source = format!("vfeed_{}_{}", spice_id(&feed.module), spice_id(&feed.port));
+        lines.push(format!(
+            "{source} {} 0 DC {}",
+            node_name(&feed.module, rail),
+            trim(feed.voltage_v)
+        ));
+        lines.push(format!("* feed {} : {}", source, feed.source));
+    }
+
+    for link in links {
+        if link.kind != LinkKind::Power {
+            continue;
+        }
+        let from_board = find_board(boards, &link.from.module)?;
+        let to_board = find_board(boards, &link.to.module)?;
+        let from_rail = from_board
+            .port(&link.from.port)
+            .unwrap()
+            .rail
+            .clone()
+            .unwrap();
+        let to_rail = to_board.port(&link.to.port).unwrap().rail.clone().unwrap();
+        let resistance = link.resistance_ohm.unwrap_or(0.02).max(1e-4);
+        let mid = format!("nmid_{}", spice_id(&link.id));
+        let sense = format!("vsense_{}", spice_id(&link.id));
+        lines.push(format!(
+            "rwire_{} {} {mid} {}",
+            spice_id(&link.id),
+            node_name(&link.from.module, &from_rail),
+            trim(resistance)
+        ));
+        lines.push(format!(
+            "{sense} {mid} {} DC 0",
+            node_name(&link.to.module, &to_rail)
+        ));
+        probes.push(Probe {
+            id: link.id.clone(),
+            spice: format!("i({sense})"),
+            node: None,
+            module: None,
+            rail: None,
+            wire: Some(link.id.clone()),
+        });
+    }
+
+    for winding in windings {
+        let id = spice_id(&winding.joint);
+        let a = format!("n{id}_a");
+        let b = format!("n{id}_b");
+        let c = format!("n{id}_c");
+        let vcmd = format!("vcmd_{id}");
+        let vbemf = format!("vbemf_{id}");
+        lines.push(format!("{vcmd} {a} {b} DC 0 external"));
+        lines.push(format!(
+            "rwind_{id} {b} {c} {}",
+            trim(winding.resistance_ohm)
+        ));
+        lines.push(format!(
+            "lwind_{id} {c} n{id}_d {}",
+            trim(winding.inductance_h.max(1e-9))
+        ));
+        lines.push(format!("{vbemf} n{id}_d 0 DC 0 external"));
+        externals.push(vcmd);
+        externals.push(vbemf.clone());
+        probes.push(Probe {
+            id: format!("i_{}", winding.joint),
+            spice: format!("i({vbemf})"),
+            node: None,
+            module: None,
+            rail: None,
+            wire: None,
+        });
+    }
+
+    lines.push(".end".into());
+    let deck = lines.join("\n");
+    let scene = build_scene(boards, links);
+    Ok(Elaborated {
+        lines,
+        deck,
+        probes,
+        scene,
+        externals,
+    })
+}
+
+fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Winding]) -> Result<()> {
+    let mut ids = Vec::new();
+    for board in boards {
+        board.validate()?;
+        if ids.contains(&board.id) {
+            return Err(Error::Config(format!("duplicate board `{}`", board.id)));
+        }
+        ids.push(board.id.clone());
+    }
+    for feed in feeds {
+        let board = find_board(boards, &feed.module)?;
+        let port = board.port(&feed.port).ok_or_else(|| {
+            Error::Config(format!(
+                "feed references unknown port `{}.{}`",
+                feed.module, feed.port
+            ))
+        })?;
+        if port.rail.is_none() {
+            return Err(Error::Config(format!(
+                "feed `{}.{}` is not a power port",
+                feed.module, feed.port
+            )));
+        }
+        if feed.source.trim().is_empty() || !feed.voltage_v.is_finite() || feed.voltage_v < 0.0 {
+            return Err(Error::Config(format!(
+                "feed `{}.{}` needs a source and a finite voltage",
+                feed.module, feed.port
+            )));
+        }
+    }
+    for link in links {
+        let from = endpoint(boards, &link.from.module, &link.from.port)?;
+        let to = endpoint(boards, &link.to.module, &link.to.port)?;
+        match link.kind {
+            LinkKind::Power => {
+                if from.kind != PortKind::PowerOut || to.kind != PortKind::PowerIn {
+                    return Err(Error::Config(format!(
+                        "power link `{}` must connect power_out to power_in",
+                        link.id
+                    )));
+                }
+                if let (Some(left), Some(right)) = (from.voltage_v, to.voltage_v) {
+                    let limit = 0.5_f64.max(0.05 * left.abs().max(right.abs()));
+                    if (left - right).abs() > limit {
+                        return Err(Error::Config(format!(
+                            "power link `{}` voltage {:.3} V does not match {:.3} V",
+                            link.id, left, right
+                        )));
+                    }
+                }
+                if let Some(resistance) = link.resistance_ohm {
+                    if !resistance.is_finite() || resistance < 0.0 {
+                        return Err(Error::Config(format!(
+                            "power link `{}` resistance must be >= 0",
+                            link.id
+                        )));
+                    }
+                }
+            }
+            LinkKind::Data => {
+                if from.kind != PortKind::Usb || to.kind != PortKind::Usb {
+                    return Err(Error::Config(format!(
+                        "data link `{}` must connect usb to usb",
+                        link.id
+                    )));
+                }
+            }
+        }
+    }
+    for board in boards {
+        for port in board
+            .ports
+            .iter()
+            .filter(|port| port.kind == PortKind::PowerIn)
+        {
+            let fed = feeds
+                .iter()
+                .any(|feed| feed.module == board.id && feed.port == port.id);
+            let linked = links
+                .iter()
+                .filter(|link| link.kind == LinkKind::Power)
+                .filter(|link| link.to.module == board.id && link.to.port == port.id)
+                .count();
+            if fed && linked > 0 {
+                return Err(Error::Config(format!(
+                    "`{}.{}` is both ideal-fed and driven by a link",
+                    board.id, port.id
+                )));
+            }
+            if linked > 1 {
+                return Err(Error::Config(format!(
+                    "`{}.{}` is driven by more than one link",
+                    board.id, port.id
+                )));
+            }
+            if !fed && linked == 0 {
+                return Err(Error::Config(format!(
+                    "power input `{}.{}` is neither fed nor linked",
+                    board.id, port.id
+                )));
+            }
+        }
+    }
+    for winding in windings {
+        if crate::joints::joint_index(&winding.joint).is_none() {
+            return Err(Error::Config(format!(
+                "winding joint `{}` is not a ROBOTO ORIGIN joint",
+                winding.joint
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn endpoint<'a>(boards: &'a [Board], module: &str, port: &str) -> Result<&'a crate::model::Port> {
+    let board = find_board(boards, module)?;
+    board
+        .port(port)
+        .ok_or_else(|| Error::Config(format!("link references unknown port `{module}.{port}`")))
+}
+
+fn find_board<'a>(boards: &'a [Board], id: &str) -> Result<&'a Board> {
+    boards
+        .iter()
+        .find(|board| board.id == id)
+        .ok_or_else(|| Error::Config(format!("unknown module `{id}`")))
+}
+
+fn downstream_power(board: &Board, rail: &str, boards: &[Board], links: &[Link]) -> f64 {
+    let mut power = 0.0;
+    for port in board
+        .ports
+        .iter()
+        .filter(|port| port.kind == PortKind::PowerOut && port.rail.as_deref() == Some(rail))
+    {
+        for link in links.iter().filter(|link| {
+            link.kind == LinkKind::Power
+                && link.from.module == board.id
+                && link.from.port == port.id
+        }) {
+            if let Some(downstream) = boards.iter().find(|item| item.id == link.to.module) {
+                power += downstream.limits.power_idle_w.max(0.0);
+            }
+        }
+    }
+    power
+}
+
+fn local_load_on(board: &Board, rail: &str) -> f64 {
+    if load_rail(board).as_deref() == Some(rail) {
+        load_power(board).unwrap_or(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn load_power(board: &Board) -> Option<f64> {
+    let power = board.limits.power_idle_w;
+    (power > 0.0).then_some(power)
+}
+
+fn load_rail(board: &Board) -> Option<String> {
+    match board.kind {
+        BoardKind::PowerHub => board
+            .rails
+            .iter()
+            .find(|rail| rail.parent.is_some())
+            .map(|rail| rail.id.clone()),
+        BoardKind::Battery => None,
+        BoardKind::Compute => board
+            .ports
+            .iter()
+            .find(|port| port.kind == PortKind::PowerIn)
+            .and_then(|port| port.rail.clone()),
+    }
+}
+
+fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
+    let mut cursor = 0.0_f32;
+    let mut modules = Vec::new();
+    let mut centers: Vec<(String, String, [f32; 2], [f32; 3])> = Vec::new();
+    for (index, board) in boards.iter().enumerate() {
+        let (outline_w, outline_h, thickness) = outline(board);
+        let origin_mm = [cursor + outline_w / 2.0, outline_h / 2.0];
+        let origin_m = [index as f32 * 0.28, 0.0, 0.0];
+        let mut slots = Vec::new();
+        if let Some(visual) = &board.visual {
+            for slot in &visual.slots {
+                let rel = slot_xy([outline_w, outline_h], slot.edge, slot.offset as f32);
+                let point = [origin_mm[0] + rel[0], origin_mm[1] + rel[1]];
+                slots.push(SlotView {
+                    port_id: slot.port_id.clone(),
+                    label: slot.label.clone(),
+                    x_mm: point[0],
+                    y_mm: point[1],
+                    z_mm: thickness,
+                });
+                centers.push((
+                    board.id.clone(),
+                    slot.port_id.clone(),
+                    point,
+                    slot_m(origin_m, rel, thickness),
+                ));
+            }
+        }
+        modules.push(ModuleView {
+            id: board.id.clone(),
+            name: board.name.clone(),
+            kind: board.kind.as_str().into(),
+            origin_mm,
+            origin_m,
+            size_mm: [outline_w, outline_h, thickness],
+            slots,
+        });
+        cursor += outline_w + 40.0;
+    }
+
+    let guest = boards
+        .iter()
+        .find(|board| board.guest.is_some())
+        .map(|board| board.id.clone())
+        .unwrap_or_else(|| "rdk_x5".into());
+    let can_path = links
+        .iter()
+        .find(|link| link.kind == LinkKind::Data)
+        .map(|link| link.from.module.clone())
+        .unwrap_or(guest);
+
+    let wires = links
+        .iter()
+        .map(|link| {
+            let from = port_point(&centers, &link.from.module, &link.from.port);
+            let to = port_point(&centers, &link.to.module, &link.to.port);
+            SceneWire {
+                id: link.id.clone(),
+                kind: match link.kind {
+                    LinkKind::Power => "power".into(),
+                    LinkKind::Data => "data".into(),
+                },
+                label: link.id.clone(),
+                from_mm: from.0,
+                to_mm: to.0,
+                from_m: from.1,
+                to_m: to.1,
+            }
+        })
+        .collect();
+
+    Scene {
+        schema: SCHEMA_VERSION,
+        robot: "ROBOTO ORIGIN".into(),
+        plant: "unopened".into(),
+        can_path,
+        mesh_status: "approximate".into(),
+        modules,
+        wires,
+        joints: JOINT_NAMES.iter().map(|name| (*name).to_string()).collect(),
+        meshes: Vec::new(),
+    }
+}
+
+fn port_point(
+    centers: &[(String, String, [f32; 2], [f32; 3])],
+    module: &str,
+    port: &str,
+) -> ([f32; 2], [f32; 3]) {
+    centers
+        .iter()
+        .find(|item| item.0 == module && item.1 == port)
+        .map(|item| (item.2, item.3))
+        .unwrap_or(([0.0, 0.0], [0.0, 0.0, 0.0]))
+}
+
+fn slot_m(origin: [f32; 3], rel_mm: [f32; 2], thickness_mm: f32) -> [f32; 3] {
+    [
+        origin[0] + rel_mm[0] / 1000.0,
+        origin[1] + rel_mm[1] / 1000.0,
+        origin[2] + thickness_mm / 2000.0,
+    ]
+}
+
+fn slot_xy(outline: [f32; 2], edge: VisualEdge, offset: f32) -> [f32; 2] {
+    let [w, h] = outline;
+    let offset = offset.clamp(0.0, 1.0);
+    match edge {
+        VisualEdge::Bottom => [-w / 2.0 + offset * w, -h / 2.0],
+        VisualEdge::Top => [-w / 2.0 + offset * w, h / 2.0],
+        VisualEdge::Left => [-w / 2.0, -h / 2.0 + offset * h],
+        VisualEdge::Right => [w / 2.0, -h / 2.0 + offset * h],
+    }
+}
+
+fn outline(board: &Board) -> (f32, f32, f32) {
+    if let Some(visual) = &board.visual {
+        (
+            visual.outline_mm[0] as f32,
+            visual.outline_mm[1] as f32,
+            visual.thickness_mm as f32,
+        )
+    } else {
+        (
+            board.dimensions_mm[0] as f32,
+            board.dimensions_mm[1] as f32,
+            board.dimensions_mm[2] as f32,
+        )
+    }
+}
+
+pub fn node_name(module: &str, rail: &str) -> String {
+    format!("{}_{}", spice_id(module), spice_id(rail))
+}
+
+fn spice_id(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn trim(value: f64) -> String {
+    format!("{value:.6}")
+}

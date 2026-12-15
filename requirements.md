@@ -1,0 +1,35 @@
+# requirements.md
+
+robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X5 Ubuntu 上运行 ROBOTO ORIGIN 运动程序。
+
+## 功能
+
+| 编号 | 需求 |
+| --- | --- |
+| FR-01 | 电气默认是 RDK X5。YAML 描述轨、端口、功耗和示意外形。5 V 入口在没有上游板时由理想源馈电。 |
+| FR-02 | 电路模块可叠加。连线把 `power_out` 接到 `power_in`，中间是导线电阻；数据连线把 USB 接到 USB。同一电源输入不能被喂两次。电压不符、悬空输入、未知端口都拒绝启动。 |
+| FR-03 | 示例把 ROBOTO ORIGIN 三合一板接到默认 RDK X5：48 V 进 XT60，Type-C 5 V 进 RDK，USB2CAN 进 RDK USB。接上之后理想 5 V 源消失。 |
+| FR-04 | 网表交给系统里的 libngspice 做工作点。库缺失时运动仍可跑，`doctor` 说明电压不可用。 |
+| FR-05 | 运动默认是 ROBOTO ORIGIN。结构用 `rpo_description` commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019` 的 `mjcf/rpo.xml`，逐文件 SHA-256，不把网格写进仓库。 |
+| FR-06 | 物理后端是 MuJoCo，固定基座。模型不在缓存里时用同名关节的运动学积分，并标明不是网格。 |
+| FR-07 | 运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 上。客人机看到 `can0`–`can3` 和 921600 的 HIPNUC 帧。主机不嵌入 ROS 或 ONNX。 |
+| FR-08 | 板端 CAN 命令到达后独占对应关节。在此之前内置 PD 保持默认姿态。 |
+| FR-09 | 可选绕组把关节力矩改成 `N·Kt·I`。默认配置不含绕组。 |
+| FR-10 | Web 同时给出电路 2D/3D 和运动 2D/3D，并显示仿真板开关机、串口尾部和 SSH 地址。 |
+
+## 明确不做
+
+- 不仿真地瓜派原厂实时内核，不做 BPU 周期级模型。
+- 不做开关级功率级，不做 PCB 走线。
+- 主机不链接 ROS 2，不跑 ONNX。部署树装在客人机里。
+- 不做桌面 egui、录制、bench、真机 agent。
+
+## 验收
+
+- 默认 deck 只有 RDK X5，含理想 5 V 馈电，不含三合一板节点。
+- 示例 deck 含 Type-C 导线，不含 `vfeed_rdk_x5`；USB-CAN 出现在场景里，不出现在网表器件里。
+- 重复馈电、电压不符、悬空 `power_in`、未知关节名都报错。
+- 注入一帧达妙位置命令后，膝关节离开保持角，且该关节所有者变为 `board`，其他关节仍是 `hold`。
+- 打开 MuJoCo feature 时，23 铰链的最小模型能在力矩下离开初始角。
+- 有 libngspice 时，示例里 RDK 的 5 V 电流来自三合一板那根导线。
+- 有 QEMU 和镜像时，`board up` 的命令行是 `virt` + `cortex-a55` + SSH 转发。完整 SSH 登录依赖镜像，不作为无网络单测门槛。

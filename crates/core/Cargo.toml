@@ -1,0 +1,25 @@
+[package]
+name = "robospace-core"
+description = "Circuit netlist, MuJoCo plant and RDK X5 guest bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+robospace-spice.workspace = true
+serde.workspace = true
+serde_yaml_ng.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+mujoco-rs = { workspace = true, optional = true }
+
+[features]
+default = []
+mujoco = ["dep:mujoco-rs", "mujoco-rs/download-static-mujoco"]
+
+[lints]
+workspace = true

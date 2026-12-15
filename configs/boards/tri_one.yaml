@@ -1,0 +1,81 @@
+# ROBOTO ORIGIN tri-in-one power and USB-to-CAN board, V1.0 outline.
+id: tri_one
+name: "RoboParty tri-in-one power and CAN board"
+kind: power_hub
+dimensions_mm: [100.0, 75.0, 12.0]
+
+rails:
+  - id: bat48
+    voltage_v: 48.0
+    max_current_a: 40.0
+    source: "48 V nominal battery through the XT60 input"
+  - id: rail5v
+    voltage_v: 5.0
+    max_current_a: 8.0
+    parent: bat48
+    converter: { efficiency: 0.92, max_current_a: 8.0 }
+    source: "48->5 V buck, Type-C output limited to 8 A"
+
+ports:
+  - id: xt60_in
+    kind: power_in
+    direction: in
+    rail: bat48
+    voltage_v: 48.0
+    max_current_a: 40.0
+    connector: "XT60"
+    source: "tri-in-one board spec"
+  - id: usbc_5v
+    kind: power_out
+    direction: out
+    rail: rail5v
+    voltage_v: 5.0
+    max_current_a: 8.0
+    connector: "USB Type-C"
+    source: "tri-in-one board spec: 5 V Type-C, 8 A max"
+  - id: xt30_out
+    kind: power_out
+    direction: out
+    rail: bat48
+    voltage_v: 48.0
+    max_current_a: 10.0
+    count: 4
+    connector: "XT30"
+    source: "tri-in-one board spec: four 48 V XT30 outputs"
+  - id: usbc_can
+    kind: usb
+    direction: bidirectional
+    rail: rail5v
+    max_current_a: 0.5
+    connector: "USB 2.0 Type-C"
+    source: "tri-in-one board spec: USB 2.0 Type-C to four CAN channels"
+  - id: fan
+    kind: fan
+    direction: out
+    rail: rail5v
+    max_current_a: 0.5
+    connector: "GH1.25 5 V"
+    source: "tri-in-one board spec"
+
+limits:
+  power_idle_w: 0.6
+  power_peak_w: 8.0
+
+visual:
+  outline_mm: [100.0, 75.0]
+  thickness_mm: 12.0
+  slots:
+    - { port_id: xt60_in, edge: left, offset: 0.75, size_mm: [16.0, 10.0], label: "XT60 48V in" }
+    - { port_id: usbc_5v, edge: bottom, offset: 0.30, size_mm: [8.0, 3.0], label: "Type-C 5V" }
+    - { port_id: usbc_can, edge: bottom, offset: 0.60, size_mm: [8.0, 3.0], label: "USB2CAN" }
+    - { port_id: xt30_out, edge: right, offset: 0.30, size_mm: [10.0, 7.0], label: "XT30 48V" }
+    - { port_id: fan, edge: top, offset: 0.50, size_mm: [6.0, 4.0], label: "Fan" }
+  source: "https://www.roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-tri-in-one-circuit-v10-hardware-description&lang=en"
+  notes:
+    - "100 x 75 mm is the published V1.0 outline. Connector coordinates are illustrative."
+
+sources:
+  - "RoboParty Tri-in-One Circuit V1.0 hardware description"
+
+notes:
+  - "XT30 outputs stay open in the RDK interconnect example. Motor windings are a separate module."

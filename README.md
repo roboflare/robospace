@@ -1,0 +1,68 @@
+# robospace
+
+Circuit simulation and MuJoCo motion for RoboParty ROBOTO ORIGIN.
+
+The host process runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: a QEMU `virt` guest with Ubuntu 22.04, `can0`–`can3`, and a HIPNUC serial port. The host does not link ROS or ONNX. Those stay in the guest, the same place they run on the real board.
+
+[English](./README.md) · [简体中文](./README_cn.md)
+
+## What runs by default
+
+- Electrical / circuit: D-Robotics RDK X5, Type-C 5 V fed by an ideal source, idle-power load.
+- Motion: ROBOTO ORIGIN, fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
+- Until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
+
+## Extend the circuit
+
+Boards are YAML modules. A system file lists modules, ideal feeds, and links. [`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml) adds the ROBOTO ORIGIN tri-in-one board:
+
+- 48 V pack to `tri_one.xt60_in`
+- `tri_one.usbc_5v` to `rdk_x5.usbc_power` (the ideal 5 V feed is removed)
+- `tri_one.usbc_can` to `rdk_x5.usb_host`, so `can0`–`can3` leave through that board
+
+A power input cannot be ideal-fed and linked at the same time. Power links must be `power_out` to `power_in` at compatible voltages.
+
+## Commands
+
+```bash
+cargo build --release
+./target/release/robospace doctor
+./target/release/robospace elaborate
+./target/release/robospace run --duration 2
+./target/release/robospace serve --port 8770
+```
+
+The web UI is `web/`. Build it once so `serve` can host it:
+
+```bash
+npm --prefix web install
+npm --prefix web run build
+```
+
+During development, `npm --prefix web run dev` proxies `/api` to port 8770.
+
+Assets and the guest image are downloaded, not vendored:
+
+```bash
+robospace assets fetch roboto-origin
+robospace board fetch
+robospace board up
+robospace board exec -- ./tools/start_robot.sh rpo default
+```
+
+`board exec` SSHes into the guest. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. The cloud-init seed creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host.
+
+## Host packages
+
+```bash
+sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+```
+
+Without libngspice the deck still elaborates and the plant still steps; voltages stay empty and `doctor` says so. Without QEMU, inject CAN frames into the bridge to drive joints. WSL2 often has no `vcan`; the guest relay uses a TCP socket and the program still opens `can0`.
+
+## Limits
+
+- Not the vendor 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
+- Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
+- Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
+- If the description bundle is missing, the 3D view is an approximate skeleton and says so.

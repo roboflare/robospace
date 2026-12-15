@@ -1,0 +1,116 @@
+# D-Robotics RDK X5. Electrical values follow the product specification and the
+# budgets already used by the previous robospace board model. The guest block
+# is the simulated Ubuntu userspace, not a cycle-accurate SoC.
+id: rdk_x5
+name: "D-Robotics RDK X5 main controller"
+kind: compute
+dimensions_mm: [85.0, 56.0, 20.0]
+
+rails:
+  - id: vin5v
+    voltage_v: 5.0
+    max_current_a: 8.0
+    source: "tri-in-one board 48->5 V buck over USB Type-C, 8 A hard limit"
+  - id: vdd_core
+    voltage_v: 0.85
+    max_current_a: 30.0
+    parent: vin5v
+    converter: { efficiency: 0.88, max_current_a: 30.0 }
+    source: "budget: on-board PMIC, 0.85 V core rail"
+
+ports:
+  - id: usbc_power
+    kind: power_in
+    direction: in
+    rail: vin5v
+    voltage_v: 5.0
+    max_current_a: 8.0
+    connector: "USB Type-C"
+    source: "tri-in-one board spec: 5 V Type-C output, 8 A max"
+  - id: usb_host
+    kind: usb
+    direction: out
+    rail: vin5v
+    voltage_v: 5.0
+    max_current_a: 1.0
+    count: 2
+    connector: "USB 3.0 Type-A"
+    source: "RDK X5 product page"
+  - id: eth0
+    kind: ethernet
+    direction: bidirectional
+    rail: vin5v
+    max_current_a: 0.3
+    connector: "RJ45 1GbE"
+    source: "RDK X5 product page"
+  - id: debug_uart
+    kind: debug
+    direction: bidirectional
+    rail: vin5v
+    max_current_a: 0.1
+    connector: "3-pin UART"
+    source: "RDK X5 product page"
+
+limits:
+  power_idle_w: 3.5
+  power_peak_w: 13.0
+  throttle_temp_c: 85.0
+  shutdown_temp_c: 95.0
+
+visual:
+  outline_mm: [85.0, 56.0]
+  thickness_mm: 20.0
+  slots:
+    - { port_id: usbc_power, edge: bottom, offset: 0.15, size_mm: [8.0, 3.0], label: "Power Type-C" }
+    - { port_id: debug_uart, edge: bottom, offset: 0.40, size_mm: [6.0, 4.0], label: "Debug UART" }
+    - { port_id: eth0, edge: top, offset: 0.25, size_mm: [16.0, 12.0], label: "Ethernet" }
+    - { port_id: usb_host, edge: top, offset: 0.70, size_mm: [14.0, 10.0], label: "USB host" }
+  source: "https://archive.d-robotics.cc/downloads/hardware/rdk_x5/d_robotics_rdk_x5_zh_v1_1.pdf"
+  notes:
+    - "85 x 56 x 20 mm is the official envelope. Connector coordinates are illustrative."
+
+guest:
+  ssh_port: 2222
+  cpu: cortex-a55
+  memory_mb: 2048
+  can_bitrate: 1000000
+  imu: { baud: 921600, device: "/dev/ttyUSB0" }
+  can:
+    - name: can0
+      joints:
+        - left_thigh_yaw_joint
+        - left_thigh_roll_joint
+        - left_thigh_pitch_joint
+        - left_knee_joint
+        - left_ankle_pitch_joint
+        - left_ankle_roll_joint
+    - name: can1
+      joints:
+        - right_thigh_yaw_joint
+        - right_thigh_roll_joint
+        - right_thigh_pitch_joint
+        - right_knee_joint
+        - right_ankle_pitch_joint
+        - right_ankle_roll_joint
+        - torso_joint
+    - name: can2
+      joints:
+        - left_arm_pitch_joint
+        - left_arm_roll_joint
+        - left_arm_yaw_joint
+        - left_elbow_pitch_joint
+        - left_elbow_yaw_joint
+    - name: can3
+      joints:
+        - right_arm_pitch_joint
+        - right_arm_roll_joint
+        - right_arm_yaw_joint
+        - right_elbow_pitch_joint
+        - right_elbow_yaw_joint
+
+sources:
+  - "D-Robotics RDK X5 product specification (zh v1.1)"
+  - "RoboParty deploy notes: Ubuntu 22.04 on the RDK X5, can0 left leg, can1 right leg and waist, can2 left arm, can3 right arm"
+
+notes:
+  - "Idle and peak power are a budget envelope, not a measured SoC curve."

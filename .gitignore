@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+web/node_modules
+web/dist/*
+!web/dist/.gitkeep
+# Playwright artefacts from `pnpm -C web test:e2e`.
+web/test-results
+web/playwright-report
+*.rosrec
+.DS_Store

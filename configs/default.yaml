@@ -1,0 +1,9 @@
+circuit:
+  modules:
+    - { id: rdk_x5, file: boards/rdk_x5.yaml }
+  feeds:
+    - module: rdk_x5
+      port: usbc_power
+      voltage_v: 5.0
+      source: "ideal 5 V while the tri-in-one board is not linked"
+motion: robots/roboto_origin.yaml

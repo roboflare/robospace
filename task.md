@@ -1,0 +1,23 @@
+# task.md
+
+实施清单，对应 [requirements.md](requirements.md)。
+
+## 已落地
+
+- [x] workspace：`spice` / `core` / `server` / `app`。FFI 只在 `spice`。
+- [x] YAML：RDK X5、三合一板、48 V 电池、ROBOTO ORIGIN 运动配置、默认系统、互连示例。
+- [x] 网表展开：馈电、buck、导线电阻、电流探针；电源规则校验。
+- [x] libngspice：`dlopen`、`ngSpice_Init_Sync`、工作点、外部电压源回调。
+- [x] MuJoCo 后端（feature）和没有模型时的运动学积分。
+- [x] 资产清单与 `assets fetch roboto-origin`（SHA-256，不入库）。
+- [x] CAN / HIPNUC 桥，达妙 MIT 帧，板端命令接管关节。
+- [x] QEMU 客人机命令行、cloud-init、`board fetch|up|exec`。
+- [x] axum：`/api/scene`、`/api/snapshot`、`/api/stream`、`/api/board`、`/api/assets`。
+- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。
+- [x] 单测：默认网表、三合一板互连、错误连线、CAN 接管、QEMU 参数、MuJoCo 铰链。
+
+## 需要本机额外软件才能现场看的部分
+
+- [ ] `apt install libngspice0` 之后，示例配置的导线电流非零。
+- [ ] `robospace assets fetch roboto-origin` 之后，用真实 `rpo.xml` 网格替换近似骨架。
+- [ ] `robospace board fetch && robospace board up` 之后 SSH 进入 Ubuntu，再在客人机里安装并启动 `roboparty_deploy`。

@@ -1,0 +1,39 @@
+name: "ROBOTO ORIGIN"
+model:
+  repo: Roboparty/rpo_description
+  commit: 9634c8b357255fac0e9f9ba5f0486ccb04cc7019
+  mjcf: mjcf/rpo.xml
+fixed_base: true
+physics_hz: 500
+rate_hz: 250
+source: board
+hold:
+  kp: 40.0
+  kd: 1.5
+  pose:
+    left_thigh_yaw_joint: 0.0
+    left_thigh_roll_joint: 0.0
+    left_thigh_pitch_joint: 0.0
+    left_knee_joint: 0.0
+    left_ankle_pitch_joint: 0.0
+    left_ankle_roll_joint: 0.0
+    right_thigh_yaw_joint: 0.0
+    right_thigh_roll_joint: 0.0
+    right_thigh_pitch_joint: 0.0
+    right_knee_joint: 0.0
+    right_ankle_pitch_joint: 0.0
+    right_ankle_roll_joint: 0.0
+    torso_joint: 0.0
+    left_arm_pitch_joint: 0.0
+    left_arm_roll_joint: 0.0
+    left_arm_yaw_joint: 0.0
+    left_elbow_pitch_joint: 0.0
+    left_elbow_yaw_joint: 0.0
+    right_arm_pitch_joint: 0.0
+    right_arm_roll_joint: 0.0
+    right_arm_yaw_joint: 0.0
+    right_elbow_pitch_joint: 0.0
+    right_elbow_yaw_joint: 0.0
+bridge:
+  can_port: 8772
+  imu_port: 8773
