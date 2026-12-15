@@ -67,17 +67,12 @@ impl Engine {
         let mut plant = plant;
         plant.set_pose(&pose);
 
-        let bodies = if mjcf.is_file() {
-            let xml = std::fs::read_to_string(&mjcf).unwrap_or_default();
-            let parsed = fk::parse_mjcf_bodies(&xml);
-            if parsed.iter().any(|node| node.joint.is_some()) {
-                parsed
-            } else {
-                fk::builtin_skeleton()
-            }
+        let xml = if mjcf.is_file() {
+            std::fs::read_to_string(&mjcf).unwrap_or_default()
         } else {
-            fk::builtin_skeleton()
+            String::new()
         };
+        let bodies = bodies_from(&xml, mjcf.is_file());
 
         let bridge = CanBridge::new();
         let can_thread = if listen {
@@ -136,16 +131,7 @@ impl Engine {
         scene.robot = self.system.motion.name.clone();
         if assets::mjcf_path().is_file() && assets::missing().is_empty() {
             scene.mesh_status = "loaded".into();
-            scene.meshes = self
-                .bodies
-                .iter()
-                .filter_map(|body| {
-                    body.mesh.as_ref().map(|mesh| crate::protocol::MeshView {
-                        body: body.name.clone(),
-                        url: format!("/api/assets/meshes/{mesh}.STL"),
-                    })
-                })
-                .collect();
+            scene.meshes = mesh_views(&self.bodies);
         } else if assets::mjcf_path().is_file() {
             scene.mesh_status = "partial".into();
         } else {
@@ -425,6 +411,10 @@ impl Engine {
         self.bridge.inject(channel, id, data);
     }
 
+    pub fn stage_for_test(&self, index: usize, command: crate::dm::MitCommand, from_board: bool) {
+        self.bridge.stage_for_test(index, command, from_board);
+    }
+
     pub fn doctor_lines(&self) -> Vec<String> {
         let mut lines = vec![
             format!("plant: {}", self.plant.kind()),
@@ -461,6 +451,30 @@ impl Engine {
             lines.push(format!("rdk x5 ubuntu guest missing: {}", tools.join("; ")));
         }
         lines
+    }
+}
+
+fn mesh_views(bodies: &[BodyNode]) -> Vec<crate::protocol::MeshView> {
+    bodies
+        .iter()
+        .filter_map(|body| {
+            body.mesh.as_ref().map(|mesh| crate::protocol::MeshView {
+                body: body.name.clone(),
+                url: format!("/api/assets/meshes/{mesh}.STL"),
+            })
+        })
+        .collect()
+}
+
+fn bodies_from(xml: &str, present: bool) -> Vec<BodyNode> {
+    if !present {
+        return fk::builtin_skeleton();
+    }
+    let parsed = fk::parse_mjcf_bodies(xml);
+    if parsed.iter().any(|node| node.joint.is_some()) {
+        parsed
+    } else {
+        fk::builtin_skeleton()
     }
 }
 
@@ -506,4 +520,277 @@ fn imu_client(mut stream: TcpStream, sample: Arc<Mutex<([f32; 3], [f32; 3])>>) {
 
 pub fn knee_index() -> usize {
     joint_index("left_knee_joint").unwrap_or(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dm::MitCommand;
+    use crate::model::{load_system, MotionSource, Winding};
+    use crate::protocol::GuestPhase;
+    use std::net::TcpStream;
+    use std::path::PathBuf;
+
+    fn config() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs/default.yaml")
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "robospace-engine-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            assets::set_cache_root_for_test(None);
+            guest::set_board_root_for_test(None);
+            guest::set_path_override_for_test(None);
+            guest::set_firmware_override_for_test(None);
+            robospace_spice::set_library_override(None);
+        }
+    }
+
+    fn hinge_xml() -> String {
+        let mut bodies = String::new();
+        let mut motors = String::new();
+        for name in crate::joints::JOINT_NAMES {
+            bodies.push_str(&format!(
+                "<body name=\"{name}_link\" pos=\"0 0 0.02\"><joint name=\"{name}\" type=\"hinge\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\"0.01\" mass=\"0.1\"/></body>"
+            ));
+            motors.push_str(&format!("<motor name=\"{name}\" joint=\"{name}\"/>"));
+        }
+        format!(
+            "<mujoco><option timestep=\"0.002\"/><worldbody><body name=\"root\" pos=\"0 0 0.5\">{bodies}</body></worldbody><actuator>{motors}</actuator></mujoco>"
+        )
+    }
+
+    fn executable(dir: &std::path::Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+    }
+
+    #[test]
+    fn bodies_fall_back_when_the_mjcf_has_no_joint() {
+        assert!(!bodies_from("", false).is_empty());
+        assert!(bodies_from("<body name=\"a\" pos=\"0 0 1\"></body>", true)
+            .iter()
+            .any(|node| node.joint.is_some()));
+        let parsed = bodies_from(
+            "<body name=\"thigh\" pos=\"0 0 1\"><joint name=\"left_knee_joint\" type=\"hinge\" axis=\"0 1 0\"/></body>",
+            true,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(knee_index(), joint_index("left_knee_joint").unwrap());
+        let views = mesh_views(&[
+            BodyNode {
+                name: "thigh".into(),
+                parent: None,
+                joint: None,
+                axis: [0.0, 0.0, 1.0],
+                local: [0.0, 0.0, 0.0],
+                mesh: Some("left_knee_link".into()),
+            },
+            BodyNode {
+                name: "pelvis".into(),
+                parent: None,
+                joint: None,
+                axis: [0.0, 0.0, 1.0],
+                local: [0.0, 0.0, 0.0],
+                mesh: None,
+            },
+        ]);
+        assert_eq!(views.len(), 1);
+        assert!(views[0].url.ends_with("left_knee_link.STL"));
+    }
+
+    #[test]
+    fn scene_status_follows_the_cached_meshes() {
+        let _reset = Reset;
+        let engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        assert_eq!(engine.scene().mesh_status, "approximate");
+        assert!(!engine.warning().is_empty());
+        assert!(engine.doctor_lines().iter().any(|line| line.contains("missing")));
+        engine.health();
+
+        let root = temp("partial");
+        assets::set_cache_root_for_test(Some(root.clone()));
+        let mjcf = root.join("mjcf/rpo.xml");
+        std::fs::create_dir_all(mjcf.parent().unwrap()).unwrap();
+        std::fs::write(&mjcf, hinge_xml()).unwrap();
+        let partial = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        assert_eq!(partial.scene().mesh_status, "partial");
+        assert!(partial.warning().is_empty());
+
+        for relative in assets::missing() {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::write(&mjcf, hinge_xml()).unwrap();
+        let loaded = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        assert_eq!(loaded.scene().mesh_status, "loaded");
+        let board = temp("tools");
+        let bin = board.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["qemu-system-aarch64", "cloud-localds", "ssh", "ssh-keygen"] {
+            executable(&bin, name, "#!/bin/sh\nexit 0\n");
+        }
+        std::fs::write(board.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
+        std::fs::write(board.join("fw.fd"), b"fw").unwrap();
+        guest::set_board_root_for_test(Some(board.clone()));
+        guest::set_path_override_for_test(Some(bin.into()));
+        guest::set_firmware_override_for_test(Some(board.join("fw.fd")));
+        let lines = loaded.doctor_lines();
+        assert!(lines.iter().any(|line| line.contains("verified")));
+        assert!(lines.iter().any(|line| line.contains("present")));
+    }
+
+    #[test]
+    fn ticks_use_ngspice_current_and_clamp_the_winding_voltage() {
+        let _reset = Reset;
+        let _guard = robospace_spice::test_guard();
+        let mock = robospace_spice::compile_mock_library().unwrap();
+        robospace_spice::set_library_override(Some(mock));
+        std::fs::write(robospace_spice::mock_mode_path(), "ok\n").unwrap();
+        let can = TcpListenerPort::free();
+        let imu = TcpListenerPort::free();
+        let mut system = load_system(&config()).unwrap();
+        system.motion.bridge.can_port = can;
+        system.motion.bridge.imu_port = imu;
+        system.circuit.windings.push(Winding {
+            joint: "left_knee_joint".into(),
+            resistance_ohm: 0.4,
+            inductance_h: 0.001,
+            ke_v_s_per_rad: 0.05,
+            kt_nm_per_a: 0.1,
+            gear_ratio: 6.0,
+            max_current_a: 20.0,
+            kp_v: 1.0,
+            source: "test".into(),
+        });
+        let mut engine = Engine::open(system, true).unwrap();
+        let mut can_socket = TcpStream::connect(("127.0.0.1", can)).unwrap();
+        can_socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut imu_socket = TcpStream::connect(("127.0.0.1", imu)).unwrap();
+        imu_socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        engine.tick();
+        engine.tick();
+        let joint = &engine.snapshot().joints[knee_index()];
+        assert!(joint.current_a.unwrap_or(0.0).abs() > 0.1);
+        assert_eq!(engine.snapshot().circuit_backend, "ngspice");
+        engine.system.circuit.windings[0].max_current_a = 1e-6;
+        engine.system.circuit.windings[0].kp_v = 1.0e6;
+        engine.system.motion.rate_hz = 0;
+        engine.system.motion.physics_hz = 0;
+        engine.tick();
+        engine.system.motion.physics_hz = 10;
+        engine.system.motion.rate_hz = 100;
+        engine.tick();
+        engine.currents.clear();
+        engine.tick();
+        std::fs::write(robospace_spice::mock_mode_path(), "vecnull\n").unwrap();
+        engine.tick();
+        assert!(engine.doctor_lines().iter().any(|line| line.contains("found")));
+        std::fs::write(robospace_spice::mock_mode_path(), "cmd\n").unwrap();
+        engine.system.circuit.windings[0].resistance_ohm = 0.5;
+        engine.tick();
+        assert!(engine.snapshot().circuit_backend.contains("ngspice-error"));
+        robospace_spice::set_library_override(Some(PathBuf::new()));
+        engine.tick();
+        assert_eq!(engine.snapshot().circuit_backend, "ngspice-missing");
+        let _ = std::io::Read::read(&mut can_socket, &mut [0u8; 8]);
+        let _ = std::io::Read::read(&mut imu_socket, &mut [0u8; 8]);
+        engine.system.motion.source = MotionSource::Builtin;
+        engine.inject_for_test(0, crate::joints::motor_id(0), [1, 2, 3, 4, 5, 6, 7, 8]);
+        engine.tick();
+        assert_eq!(engine.snapshot().joints[0].owner, "hold");
+        engine.system.motion.source = MotionSource::Board;
+        engine.stage_for_test(
+            0,
+            MitCommand {
+                position: 0.0,
+                velocity: 0.0,
+                kp: 0.0,
+                kd: 0.0,
+                torque: 0.0,
+            },
+            false,
+        );
+        engine.tick();
+        assert_eq!(engine.snapshot().joints[0].owner, "hold");
+    }
+
+    struct TcpListenerPort;
+    impl TcpListenerPort {
+        fn free() -> u16 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        }
+    }
+
+    #[test]
+    fn board_power_moves_from_booting_to_motion() {
+        let _reset = Reset;
+        let root = temp("guest");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nsleep 2\n");
+        executable(&bin, "cloud-localds", "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n");
+        executable(
+            &bin,
+            "ssh-keygen",
+            "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ] && [ $# -gt 0 ]; do shift; done\nshift\ntouch \"$1\"\necho key > \"$1.pub\"\nexit 0\n",
+        );
+        executable(&bin, "ssh", "#!/bin/sh\ncode=$(cat \"$(dirname \"$0\")/ssh-code\")\nexit \"$code\"\n");
+        std::fs::write(bin.join("ssh-code"), b"0\n").unwrap();
+        std::fs::write(root.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
+        std::fs::write(root.join("fw.fd"), b"fw").unwrap();
+        guest::set_board_root_for_test(Some(root.clone()));
+        guest::set_path_override_for_test(Some(bin.clone().into()));
+        guest::set_firmware_override_for_test(Some(root.join("fw.fd")));
+
+        let mut engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        engine.board_down();
+        engine.board_up().unwrap();
+        assert_eq!(engine.snapshot().guest, GuestPhase::Booting);
+        engine.board_up().unwrap();
+        engine.board_down();
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\necho 'Ubuntu login:' >&2\nsleep 1\n",
+        );
+        engine.board_up().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(engine.snapshot().guest, GuestPhase::Ubuntu);
+        engine.inject_for_test(0, crate::joints::motor_id(knee_index()), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(engine.snapshot().guest, GuestPhase::Motion);
+        engine.board_exec("true").unwrap();
+        std::fs::write(bin.join("ssh-code"), b"1\n").unwrap();
+        assert!(engine.board_exec("false").is_err());
+        engine.board_down();
+        engine.board_down();
+
+        for board in &mut engine.system.boards {
+            board.guest = None;
+        }
+        assert!(engine.board_up().is_err());
+        assert!(engine.board_exec("true").is_err());
+    }
 }

@@ -203,5 +203,44 @@ mod tests {
         let back = decode_mit(&bytes, limits);
         assert!((back.position - 0.5).abs() < 0.001);
         assert!((back.kp - 80.0).abs() < 0.2);
+        let zero = DmLimits {
+            position: 0.0,
+            velocity: 0.0,
+            torque: 0.0,
+            kp: 0.0,
+            kd: 0.0,
+        };
+        let _ = encode_mit(
+            &MitCommand {
+                position: 100.0,
+                velocity: 100.0,
+                kp: 100.0,
+                kd: 100.0,
+                torque: 100.0,
+            },
+            zero,
+        );
+        let _ = encode_feedback(0.0, 0.0, 0.0, zero);
+        let _ = encode_mit(
+            &MitCommand {
+                position: 100.0,
+                velocity: -100.0,
+                kp: 0.0,
+                kd: 0.0,
+                torque: -100.0,
+            },
+            DmLimits::LEG,
+        );
+        assert!(is_service_frame(&CMD_ENABLE));
+        assert!(is_service_frame(&CMD_DISABLE));
+        assert!(is_service_frame(&CMD_SET_ZERO));
+        assert!(is_service_frame(&CMD_CLEAR_ERROR));
+        assert!(!is_service_frame(&[0; 8]));
+        assert_eq!(DmLimits::for_joint(0), DmLimits::LEG);
+        assert_eq!(DmLimits::for_joint(4), DmLimits::ARM);
+        assert_eq!(DmLimits::for_joint(11), DmLimits::ARM);
+        assert_eq!(DmLimits::for_joint(12), DmLimits::LEG);
+        assert_eq!(DmLimits::for_joint(13), DmLimits::ARM);
+        assert_eq!(DmLimits::for_joint(22), DmLimits::ARM);
     }
 }

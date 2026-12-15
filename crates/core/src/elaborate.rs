@@ -508,3 +508,208 @@ fn spice_id(text: &str) -> String {
 fn trim(value: f64) -> String {
     format!("{value:.6}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Board, BoardKind, Converter, Feed, Limits, Link, LinkEnd, LinkKind, Port, PortDirection,
+        PortKind, Rail, Winding,
+    };
+
+    fn board(id: &str, kind: BoardKind, port_kind: PortKind) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            dimensions_mm: [10.0, 8.0, 2.0],
+            rails: vec![Rail {
+                id: "rail".into(),
+                voltage_v: 5.0,
+                max_current_a: 2.0,
+                parent: None,
+                converter: None,
+                source: "test".into(),
+            }],
+            ports: vec![Port {
+                id: "port".into(),
+                kind: port_kind,
+                direction: PortDirection::Bidirectional,
+                rail: Some("rail".into()),
+                voltage_v: Some(5.0),
+                max_current_a: 2.0,
+                count: 1,
+                connector: "test".into(),
+                source: "test".into(),
+            }],
+            limits: Limits {
+                power_idle_w: 1.0,
+                power_peak_w: 2.0,
+                throttle_temp_c: None,
+                shutdown_temp_c: None,
+            },
+            visual: None,
+            guest: None,
+            sources: vec!["test".into()],
+            notes: Vec::new(),
+        }
+    }
+
+    fn feed(module: &str, voltage: f64) -> Feed {
+        Feed {
+            module: module.into(),
+            port: "port".into(),
+            voltage_v: voltage,
+            source: "test".into(),
+        }
+    }
+
+    fn power_link(id: &str, from: &str, to: &str) -> Link {
+        Link {
+            id: id.into(),
+            kind: LinkKind::Power,
+            from: LinkEnd {
+                module: from.into(),
+                port: "port".into(),
+            },
+            to: LinkEnd {
+                module: to.into(),
+                port: "port".into(),
+            },
+            resistance_ohm: None,
+        }
+    }
+
+    fn winding() -> Winding {
+        Winding {
+            joint: "left_knee_joint".into(),
+            resistance_ohm: 0.5,
+            inductance_h: 0.0,
+            ke_v_s_per_rad: 0.1,
+            kt_nm_per_a: 0.1,
+            gear_ratio: 6.0,
+            max_current_a: 10.0,
+            kp_v: 1.0,
+            source: "test".into(),
+        }
+    }
+
+    #[test]
+    fn validation_and_deck_cover_feeds_links_and_windings() {
+        let input = board("in", BoardKind::Compute, PortKind::PowerIn);
+        let output = board("out", BoardKind::Battery, PortKind::PowerOut);
+        assert!(elaborate(&[input.clone(), input.clone()], &[], &[], &[]).is_err());
+        assert!(elaborate(&[], &[feed("missing", 5.0)], &[], &[]).is_err());
+        let mut unknown_port = feed("in", 5.0);
+        unknown_port.port = "missing".into();
+        assert!(elaborate(std::slice::from_ref(&input), &[unknown_port], &[], &[]).is_err());
+        let mut usb = input.clone();
+        usb.ports[0].kind = PortKind::Usb;
+        usb.ports[0].rail = None;
+        assert!(elaborate(&[usb.clone()], &[feed("in", 5.0)], &[], &[]).is_err());
+        usb.ports[0].rail = Some("rail".into());
+        let mut bad = feed("in", f64::NAN);
+        assert!(elaborate(&[usb.clone()], &[bad.clone()], &[], &[]).is_err());
+        bad.voltage_v = -1.0;
+        assert!(elaborate(&[usb.clone()], &[bad.clone()], &[], &[]).is_err());
+        bad.voltage_v = 5.0;
+        bad.source.clear();
+        assert!(elaborate(&[usb.clone()], &[bad], &[], &[]).is_err());
+
+        let mut link = power_link("wire", "out", "in");
+        let backwards = power_link("back", "in", "out");
+        assert!(elaborate(&[input.clone(), output.clone()], &[], &[backwards], &[]).is_err());
+        assert!(elaborate(&[input.clone(), usb.clone()], &[feed("in", 5.0)], &[link.clone()], &[]).is_err());
+        link.kind = LinkKind::Data;
+        link.from.module = "in".into();
+        link.to.module = "out".into();
+        assert!(elaborate(&[input.clone(), output.clone()], &[], &[link.clone()], &[]).is_err());
+        link.from.port = "missing".into();
+        assert!(elaborate(&[input.clone(), output.clone()], &[], &[link], &[]).is_err());
+
+        let mut blank = output.clone();
+        blank.ports[0].voltage_v = None;
+        let mut matched = power_link("wire", "out", "in");
+        let _ = elaborate(&[blank, input.clone()], &[], &[matched.clone()], &[]);
+        let _ = downstream_power(&output, "rail", &[], &[power_link("gone", "out", "missing")]);
+        let mut high = output.clone();
+        high.ports[0].voltage_v = Some(12.0);
+        assert!(elaborate(&[high, input.clone()], &[], &[matched.clone()], &[]).is_err());
+        matched.resistance_ohm = Some(-1.0);
+        assert!(elaborate(&[output.clone(), input.clone()], &[], &[matched.clone()], &[]).is_err());
+        matched.resistance_ohm = None;
+        let mut second = matched.clone();
+        second.id = "other".into();
+        assert!(elaborate(&[output.clone(), input.clone()], &[], &[matched.clone(), second], &[]).is_err());
+
+        let mut unknown = winding();
+        unknown.joint = "nope".into();
+        assert!(elaborate(std::slice::from_ref(&input), &[feed("in", 5.0)], &[], &[unknown]).is_err());
+
+        let close = board("near", BoardKind::Compute, PortKind::PowerIn);
+        let mut source = output.clone();
+        source.ports[0].voltage_v = Some(5.2);
+        let mut near = close.clone();
+        near.id = "near".into();
+        near.ports[0].voltage_v = Some(5.0);
+        let elaborated = elaborate(
+            &[source, near],
+            &[],
+            &[power_link("close", "out", "near")],
+            &[winding()],
+        )
+        .unwrap();
+        assert!(elaborated.deck.contains("rwire_close"));
+        assert!(elaborated.deck.contains("0.020000"));
+        assert!(elaborated.deck.contains("vcmd_left_knee_joint"));
+        assert!(elaborated.deck.contains("lwind_left_knee_joint"));
+        assert_eq!(spice_id("A-B"), "a_b");
+        assert_eq!(port_point(&[], "out", "port").0, [0.0, 0.0]);
+
+        let mut hub = board("hub", BoardKind::PowerHub, PortKind::PowerOut);
+        hub.rails[0].voltage_v = 0.0;
+        hub.rails.push(Rail {
+            id: "five".into(),
+            voltage_v: 0.0,
+            max_current_a: 1.0,
+            parent: Some("rail".into()),
+            converter: Some(Converter {
+                efficiency: 0.9,
+                max_current_a: 1.0,
+            }),
+            source: "test".into(),
+        });
+        hub.ports.push(Port {
+            id: "five".into(),
+            kind: PortKind::PowerOut,
+            direction: PortDirection::Out,
+            rail: Some("five".into()),
+            voltage_v: Some(0.0),
+            max_current_a: 1.0,
+            count: 1,
+            connector: "test".into(),
+            source: "test".into(),
+        });
+        let mut load = input.clone();
+        load.limits.power_idle_w = 2.0;
+        load.ports[0].voltage_v = Some(0.0);
+        let mut link = power_link("buck", "hub", "in");
+        link.from.port = "five".into();
+        let quiet = elaborate(&[hub.clone(), load], &[], &[link], &[]).unwrap();
+        assert!(!quiet.deck.contains("ibuck_"));
+
+        hub.rails[1].voltage_v = 5.0;
+        hub.ports[1].voltage_v = Some(5.0);
+        hub.limits.power_idle_w = 0.0;
+        let mut idle = input.clone();
+        idle.limits.power_idle_w = 0.01;
+        let deck = elaborate(&[hub, idle], &[feed("in", 5.0)], &[], &[]).unwrap();
+        assert!(!deck.deck.contains("ibuck_"));
+
+        let mut pack = output.clone();
+        pack.limits.power_idle_w = 3.0;
+        pack.ports[0].kind = PortKind::PowerIn;
+        let packed = elaborate(&[pack], &[feed("out", 48.0)], &[], &[]).unwrap();
+        assert!(!packed.deck.contains("rload_"));
+    }
+}

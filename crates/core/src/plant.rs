@@ -113,8 +113,7 @@ impl MujocoPlant {
             MjModel::from_xml(path)
                 .map_err(|error| Error::Physics(format!("{}: {error}", path.display())))?
         };
-        let data = MjData::try_new(Box::new(model))
-            .map_err(|error| Error::Physics(format!("allocating MuJoCo data: {error}")))?;
+        let data = crate::error::adapt_display(MjData::try_new(Box::new(model)), "allocating MuJoCo data")?;
         let model = data.model();
         let mut qpos = Vec::new();
         let mut qvel = Vec::new();
@@ -157,11 +156,16 @@ impl MujocoPlant {
     fn step(&mut self, torque: &[f32], _dt: f32) {
         let ctrl = self.data.ctrl_mut();
         for (actuator, value) in self.actuator.iter().zip(torque) {
-            if let Some(slot) = ctrl.get_mut(*actuator) {
-                *slot = f64::from(*value);
-            }
+            write_ctrl(ctrl, *actuator, f64::from(*value));
         }
         self.data.step();
+    }
+}
+
+#[cfg(feature = "mujoco")]
+fn write_ctrl(ctrl: &mut [f64], index: usize, value: f64) {
+    if let Some(slot) = ctrl.get_mut(index) {
+        *slot = value;
     }
 }
 
@@ -174,8 +178,7 @@ fn source_was_rewritten(path: &std::path::Path, source: &str) -> bool {
 fn compile_sibling(path: &std::path::Path, source: &str) -> Result<mujoco_rs::prelude::MjModel> {
     let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let temporary = directory.join(format!(".robospace-{}-fixed.xml", std::process::id()));
-    std::fs::write(&temporary, source)
-        .map_err(|error| crate::error::Error::io(&temporary, error))?;
+    crate::error::adapt_io(std::fs::write(&temporary, source), &temporary)?;
     let model = mujoco_rs::prelude::MjModel::from_xml(&temporary);
     let _ = std::fs::remove_file(&temporary);
     model.map_err(|error| Error::Physics(format!("{}: {error}", path.display())))
@@ -241,6 +244,111 @@ mod tests {
             "mujoco hinge did not move: {}",
             plant.positions()[3]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_mjcf_stays_kinematic_and_a_short_torque_is_zero() {
+        let missing = std::env::temp_dir().join(format!("robospace-missing-{}.xml", std::process::id()));
+        let mut plant = Plant::open(Some(&missing), true).unwrap();
+        assert_eq!(plant.kind(), "kinematic");
+        plant.set_pose(&[0.25]);
+        assert!((plant.positions()[0] - 0.25).abs() < 1e-6);
+        plant.step(&[], 0.01);
+        assert_eq!(plant.torques().len(), 0);
+    }
+
+    #[cfg(feature = "mujoco")]
+    fn hinged(dir: &std::path::Path, free_joint: bool, actuators: bool) -> std::path::PathBuf {
+        let mut bodies = String::new();
+        let mut motors = String::new();
+        if free_joint {
+            bodies.push_str("<joint name=\"floating_base_joint\" type=\"free\"/>");
+        }
+        for name in crate::joints::JOINT_NAMES {
+            bodies.push_str(&format!(
+                "<body name=\"{name}_link\" pos=\"0 0 0.02\"><joint name=\"{name}\" type=\"hinge\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\"0.01\" mass=\"0.1\"/></body>"
+            ));
+            if actuators {
+                motors.push_str(&format!("<motor name=\"{name}\" joint=\"{name}\"/>"));
+            }
+        }
+        let xml = format!(
+            "<mujoco><option timestep=\"0.002\"/><worldbody><body name=\"root\" pos=\"0 0 0.5\">{bodies}</body></worldbody><actuator>{motors}</actuator></mujoco>"
+        );
+        let path = dir.join(if free_joint { "free.xml" } else { "hinge.xml" });
+        std::fs::write(&path, xml).unwrap();
+        path
+    }
+
+    #[cfg(feature = "mujoco")]
+    #[test]
+    fn mujoco_load_covers_rewrite_errors_and_pose() {
+        let dir = std::env::temp_dir().join(format!("robospace-mj2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(remove_free_joint("nothing").is_none());
+        assert!(remove_free_joint("<joint name=\"floating_base_joint\"").is_none());
+        let leading = remove_free_joint("<joint name=\"floating_base_joint\"/>\n").unwrap();
+        assert!(!leading.contains("floating_base_joint"));
+        let after_newline = remove_free_joint("\n<joint name=\"floating_base_joint\"/>").unwrap();
+        assert!(!after_newline.contains("floating_base_joint"));
+        let _ = compile_sibling(std::path::Path::new("/"), "not xml");
+        let _ = std::fs::remove_file(format!(".robospace-{}-fixed.xml", std::process::id()));
+        let rewritten = remove_free_joint("  <joint name=\"floating_base_joint\" type=\"free\"/>\n").unwrap();
+        assert!(!rewritten.contains("floating_base_joint"));
+        let inline = remove_free_joint("keep <joint name=\"floating_base_joint\"/> tail").unwrap();
+        assert!(inline.contains("keep") && inline.contains("tail"));
+
+        let garbage = dir.join("garbage.xml");
+        std::fs::write(&garbage, "<not-mujoco>").unwrap();
+        assert!(Plant::open(Some(&garbage), false).is_err());
+
+        let bare = hinged(&dir, false, false);
+        assert!(Plant::open(Some(&bare), true).is_err());
+        let powered = hinged(&dir, false, true);
+        let mut xml = std::fs::read_to_string(&powered).unwrap();
+        xml = xml.replacen(
+            "<joint name=\"left_thigh_yaw_joint\"",
+            "<joint name=\"not_a_joint\"",
+            1,
+        );
+        xml = xml.replacen("joint=\"left_thigh_yaw_joint\"", "joint=\"not_a_joint\"", 1);
+        let renamed = dir.join("renamed.xml");
+        std::fs::write(&renamed, xml).unwrap();
+        let outcome = |path: &std::path::Path| match Plant::open(Some(path), true) {
+            Err(error) => error.to_string(),
+            Ok(plant) => plant.kind().to_string(),
+        };
+        let missing_joint = outcome(&renamed);
+        assert!(missing_joint.contains("no joint"), "{missing_joint}");
+        assert_eq!(outcome(&powered), "mujoco");
+        let mut ctrl = [0.0];
+        write_ctrl(&mut ctrl, 0, 1.5);
+        write_ctrl(&mut ctrl, 4, 1.5);
+        assert!((ctrl[0] - 1.5).abs() < 1e-6);
+
+        let free = hinged(&dir, true, true);
+        let mut plant = Plant::open(Some(&free), true).unwrap();
+        assert_eq!(plant.kind(), "mujoco");
+        plant.set_pose(&[0.1; JOINT_COUNT]);
+        plant.step(&[0.0; JOINT_COUNT], 0.002);
+
+        let hinge = hinged(&dir, false, true);
+        let floating = Plant::open(Some(&hinge), false).unwrap();
+        assert_eq!(floating.kind(), "mujoco");
+
+        let blocked = dir.join("blocked.xml");
+        std::fs::write(&blocked, std::fs::read(&hinge).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&blocked).unwrap().permissions();
+            permissions.set_mode(0o000);
+            std::fs::set_permissions(&blocked, permissions.clone()).unwrap();
+            let _ = Plant::open(Some(&blocked), true);
+            permissions.set_mode(0o644);
+            std::fs::set_permissions(&blocked, permissions).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

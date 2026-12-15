@@ -4,11 +4,13 @@
 //! cloud image. Programs see `can0`–`can3` and `/dev/ttyUSB0` because the
 //! cloud-init script inside the image bridges them to the host.
 
+use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use crate::error::{Error, Result};
@@ -17,11 +19,49 @@ use crate::model::GuestConfig;
 const IMAGE_URL: &str =
     "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-arm64.img";
 
+thread_local! {
+    static BOARD_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static PATH_OVERRIDE: RefCell<Option<OsString>> = const { RefCell::new(None) };
+    static FIRMWARE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static IMAGE_URL_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+static PATH_GLOBAL: Mutex<Option<OsString>> = Mutex::new(None);
+
+fn lock_path() -> MutexGuard<'static, Option<OsString>> {
+    PATH_GLOBAL.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+pub fn set_board_root_for_test(path: Option<PathBuf>) {
+    BOARD_ROOT.with(|slot| *slot.borrow_mut() = path);
+}
+
+pub fn set_path_override_for_test(path: Option<OsString>) {
+    PATH_OVERRIDE.with(|slot| *slot.borrow_mut() = path);
+}
+
+/// Visible to the engine thread, which does not share the test thread's local path.
+pub fn set_path_override_global_for_test(path: Option<OsString>) {
+    *lock_path() = path;
+}
+
+pub fn set_firmware_override_for_test(path: Option<PathBuf>) {
+    FIRMWARE_OVERRIDE.with(|slot| *slot.borrow_mut() = path);
+}
+
+pub fn set_image_url_for_test(url: Option<String>) {
+    IMAGE_URL_OVERRIDE.with(|slot| *slot.borrow_mut() = url);
+}
+
+pub fn home_from(home: Option<OsString>) -> PathBuf {
+    home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub fn board_cache() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".cache/robospace/board")
+    if let Some(root) = BOARD_ROOT.with(|slot| slot.borrow().clone()) {
+        return root;
+    }
+    home_from(std::env::var_os("HOME")).join(".cache/robospace/board")
 }
 
 pub fn image_path() -> PathBuf {
@@ -83,6 +123,9 @@ pub fn qemu_argv(request: &QemuRequest<'_>) -> Vec<String> {
 }
 
 pub fn firmware_path() -> Option<PathBuf> {
+    if let Some(path) = FIRMWARE_OVERRIDE.with(|slot| slot.borrow().clone()) {
+        return path.is_file().then_some(path);
+    }
     [
         "/usr/share/AAVMF/AAVMF_CODE.fd",
         "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
@@ -91,6 +134,35 @@ pub fn firmware_path() -> Option<PathBuf> {
     .into_iter()
     .map(PathBuf::from)
     .find(|path| path.is_file())
+}
+
+pub fn accel_name(kvm: bool) -> &'static str {
+    if kvm { "kvm:tcg" } else { "tcg" }
+}
+
+fn image_url() -> String {
+    IMAGE_URL_OVERRIDE
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| IMAGE_URL.to_string())
+}
+
+#[cfg(test)]
+thread_local! {
+    static SKIP_TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+fn tool(name: &str) -> Result<PathBuf> {
+    #[cfg(test)]
+    if SKIP_TOOL.with(|slot| slot.get() == Some(name)) {
+        SKIP_TOOL.with(|slot| slot.set(None));
+        return Err(Error::Board(format!("missing {name}")));
+    }
+    which(name).ok_or_else(|| Error::Board(format!("missing {name}")))
+}
+
+#[cfg(test)]
+fn skip_tool_once(name: &'static str) {
+    SKIP_TOOL.with(|slot| slot.set(Some(name)));
 }
 
 pub fn missing_tools() -> Vec<String> {
@@ -118,7 +190,14 @@ pub fn missing_tools() -> Vec<String> {
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
+    let paths = PATH_OVERRIDE
+        .with(|slot| slot.borrow().clone())
+        .or_else(|| lock_path().clone());
+    which_in(name, paths.or_else(|| std::env::var_os("PATH")))
+}
+
+pub fn which_in(name: &str, paths: Option<OsString>) -> Option<PathBuf> {
+    paths.and_then(|paths| {
         std::env::split_paths(&paths).find_map(|dir| {
             let candidate = dir.join(name);
             candidate.is_file().then_some(candidate)
@@ -128,19 +207,21 @@ pub fn which(name: &str) -> Option<PathBuf> {
 
 pub fn fetch_image() -> Result<PathBuf> {
     let destination = image_path();
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).map_err(|error| Error::io(parent, error))?;
-    }
+    let parent = destination.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| Error::io(parent, error))?;
     if destination.is_file() {
         return Ok(destination);
     }
-    let response = ureq::get(IMAGE_URL)
+    let url = image_url();
+    let response = ureq::get(&url)
         .call()
-        .map_err(|error| Error::Board(format!("download {IMAGE_URL}: {error}")))?;
+        .map_err(|error| Error::Board(format!("download {url}: {error}")))?;
     let temporary = destination.with_extension("img.partial");
     let mut file = fs::File::create(&temporary).map_err(|error| Error::io(&temporary, error))?;
-    std::io::copy(&mut response.into_reader(), &mut file)
-        .map_err(|error| Error::io(&temporary, error))?;
+    crate::error::adapt_io(
+        std::io::copy(&mut response.into_reader(), &mut file).map(|_| ()),
+        &temporary,
+    )?;
     fs::rename(&temporary, &destination).map_err(|error| Error::io(&destination, error))?;
     Ok(destination)
 }
@@ -152,6 +233,7 @@ pub struct GuestProcess {
 }
 
 impl GuestProcess {
+    #[allow(clippy::question_mark)]
     pub fn spawn(guest: &GuestConfig, can_port: u16, imu_port: u16) -> Result<Self> {
         let missing = missing_tools();
         if !missing.is_empty() {
@@ -163,11 +245,7 @@ impl GuestProcess {
         let image = image_path();
         let firmware = firmware_path().expect("checked");
         let seed = write_seed(can_port, imu_port)?;
-        let accel = if Path::new("/dev/kvm").exists() {
-            "kvm:tcg"
-        } else {
-            "tcg"
-        };
+        let accel = accel_name(Path::new("/dev/kvm").exists());
         let argv = qemu_argv(&QemuRequest {
             guest,
             image: &image,
@@ -175,7 +253,11 @@ impl GuestProcess {
             seed: &seed,
             accel,
         });
-        let mut command = Command::new(&argv[0]);
+        let qemu = match tool("qemu-system-aarch64") {
+            Ok(path) => path,
+            Err(error) => return Err(error),
+        };
+        let mut command = Command::new(&qemu);
         command
             .args(&argv[1..])
             .stdin(Stdio::null())
@@ -185,24 +267,8 @@ impl GuestProcess {
             Error::Board(format!("failed to start qemu-system-aarch64: {error}"))
         })?;
         let serial = Arc::new(Mutex::new(String::new()));
-        if let Some(stdout) = child.stdout.take() {
-            let buffer = Arc::clone(&serial);
-            thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(std::result::Result::ok) {
-                    push_serial(&buffer, &line);
-                }
-            });
-        }
-        if let Some(stderr) = child.stderr.take() {
-            let buffer = Arc::clone(&serial);
-            thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(std::result::Result::ok) {
-                    push_serial(&buffer, &line);
-                }
-            });
-        }
+        pipe_reader(child.stdout.take(), Arc::clone(&serial));
+        pipe_reader(child.stderr.take(), Arc::clone(&serial));
         Ok(Self {
             child,
             serial,
@@ -230,6 +296,21 @@ impl Drop for GuestProcess {
     }
 }
 
+fn pipe_reader<R>(stream: Option<R>, buffer: Arc<Mutex<String>>)
+where
+    R: std::io::Read + Send + 'static,
+{
+    let Some(stream) = stream else {
+        return;
+    };
+    thread::spawn(move || {
+        let reader = BufReader::new(stream);
+        for line in reader.lines().map_while(std::result::Result::ok) {
+            push_serial(&buffer, &line);
+        }
+    });
+}
+
 fn push_serial(buffer: &Mutex<String>, line: &str) {
     let mut text = buffer.lock().expect("serial");
     text.push_str(line);
@@ -240,10 +321,15 @@ fn push_serial(buffer: &Mutex<String>, line: &str) {
     }
 }
 
+#[allow(clippy::question_mark)]
 fn write_seed(can_port: u16, imu_port: u16) -> Result<PathBuf> {
     let directory = board_cache();
-    fs::create_dir_all(&directory).map_err(|error| Error::io(&directory, error))?;
-    ensure_key()?;
+    if let Err(error) = crate::error::adapt_io(fs::create_dir_all(&directory), &directory) {
+        return Err(error);
+    }
+    if let Err(error) = ensure_key() {
+        return Err(error);
+    }
     let public = fs::read_to_string(key_path().with_extension("pub"))
         .map_err(|error| Error::io(&key_path().with_extension("pub"), error))?;
     let user_data = directory.join("user-data");
@@ -261,8 +347,14 @@ fn write_seed(can_port: u16, imu_port: u16) -> Result<PathBuf> {
         can_port = can_port,
         imu_port = imu_port,
     );
-    fs::write(&user_data, user).map_err(|error| Error::io(&user_data, error))?;
-    let status = Command::new("cloud-localds")
+    if let Err(error) = crate::error::adapt_io(fs::write(&user_data, user), &user_data) {
+        return Err(error);
+    }
+    let localds = match tool("cloud-localds") {
+        Ok(path) => path,
+        Err(error) => return Err(error),
+    };
+    let status = Command::new(&localds)
         .arg(&seed)
         .arg(&user_data)
         .arg(&meta_data)
@@ -279,10 +371,10 @@ fn ensure_key() -> Result<()> {
     if path.is_file() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| Error::io(parent, error))?;
-    }
-    let status = Command::new("ssh-keygen")
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| Error::io(parent, error))?;
+    let keygen = tool("ssh-keygen")?;
+    let status = Command::new(&keygen)
         .args(["-t", "ed25519", "-N", "", "-f"])
         .arg(&path)
         .status()
@@ -320,7 +412,8 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 pub fn ssh_exec(guest: &GuestConfig, command: &str) -> Result<()> {
-    let status = Command::new("ssh")
+    let ssh = tool("ssh")?;
+    let status = Command::new(&ssh)
         .args(["-f", "-i"])
         .arg(key_path())
         .args(["-p"])
@@ -383,5 +476,354 @@ mod tests {
         assert!(joined.contains("-cpu cortex-a55"));
         assert!(joined.contains("hostfwd=tcp::2222-:22"));
         assert!(joined.contains("-accel tcg"));
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_board_root_for_test(None);
+            set_path_override_for_test(None);
+            set_path_override_global_for_test(None);
+            set_firmware_override_for_test(None);
+            set_image_url_for_test(None);
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "robospace-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn executable(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&path, permissions).unwrap();
+        }
+        path
+    }
+
+    fn plain(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, b"x").unwrap();
+        path
+    }
+
+    #[test]
+    fn helpers_cover_both_arms() {
+        assert_eq!(home_from(None), PathBuf::from("."));
+        assert_eq!(home_from(Some("house".into())), PathBuf::from("house"));
+        assert_eq!(accel_name(true), "kvm:tcg");
+        assert_eq!(accel_name(false), "tcg");
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert_eq!(base64(b"abcd"), "YWJjZA==");
+        assert!(which_in("anything", None).is_none());
+        let _ = image_url();
+        let _ = std::thread::spawn(|| {
+            let _guard = PATH_GLOBAL.lock().unwrap();
+            panic!("poison the path lock");
+        })
+        .join();
+        drop(lock_path());
+        let pipe_buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        pipe_reader(None::<std::fs::File>, std::sync::Arc::clone(&pipe_buffer));
+        let pipe_path = temp("pipe").join("line.txt");
+        fs::write(&pipe_path, b"hello\n").unwrap();
+        pipe_reader(
+            Some(std::fs::File::open(&pipe_path).unwrap()),
+            std::sync::Arc::clone(&pipe_buffer),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(pipe_buffer.lock().unwrap().contains("hello"));
+        let buffer = Mutex::new(String::new());
+        push_serial(&buffer, "short");
+        push_serial(&buffer, &"x".repeat(7000));
+        assert!(buffer.lock().unwrap().len() <= 4001);
+    }
+
+    #[test]
+    fn missing_tools_lists_everything_then_nothing() {
+        let _reset = Reset;
+        let root = temp("tools");
+        set_board_root_for_test(Some(root.clone()));
+        set_path_override_for_test(Some(root.join("empty").into()));
+        set_firmware_override_for_test(Some(root.join("missing.fd")));
+        let missing = missing_tools();
+        assert!(missing.iter().any(|item| item.contains("qemu-system-aarch64")));
+        assert!(missing.iter().any(|item| item.contains("AAVMF")));
+        assert!(missing.iter().any(|item| item.contains("Ubuntu image")));
+        assert!(GuestProcess::spawn(&guest(), 1, 2).is_err());
+
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in ["qemu-system-aarch64", "cloud-localds", "ssh", "ssh-keygen"] {
+            executable(&bin, name, "#!/bin/sh\nexit 0\n");
+        }
+        let firmware = plain(&root, "AAVMF_CODE.fd");
+        fs::write(root.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
+        set_path_override_for_test(Some(bin.into()));
+        set_firmware_override_for_test(Some(firmware.clone()));
+        assert!(firmware_path().unwrap().is_file());
+        assert!(missing_tools().is_empty());
+        assert!(which("qemu-system-aarch64").is_some());
+    }
+
+    #[test]
+    fn fetch_image_hits_cache_download_and_io_errors() {
+        let _reset = Reset;
+        let root = temp("fetch");
+        set_board_root_for_test(Some(root.clone()));
+        fs::write(image_path(), b"cached").unwrap();
+        assert_eq!(fetch_image().unwrap(), image_path());
+
+        fs::remove_file(image_path()).unwrap();
+        let body = b"ubuntu-image";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 512];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            use std::io::Write;
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+        set_image_url_for_test(Some(format!("http://{address}/jammy.img")));
+        let saved = fetch_image().unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(saved).unwrap(), body);
+
+        set_image_url_for_test(Some("http://127.0.0.1:9/missing.img".into()));
+        fs::remove_file(image_path()).unwrap();
+        assert!(fetch_image().unwrap_err().to_string().contains("download"));
+
+        let blocked = root.join("not-a-directory");
+        fs::write(&blocked, b"file").unwrap();
+        set_board_root_for_test(Some(blocked.join("child")));
+        assert!(fetch_image().is_err());
+
+        let root = temp("fetch-create");
+        set_board_root_for_test(Some(root.clone()));
+        let partial = image_path().with_extension("img.partial");
+        fs::create_dir_all(&partial).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 256];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+            use std::io::Write;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx")
+                .unwrap();
+        });
+        set_image_url_for_test(Some(format!("http://{address}/jammy.img")));
+        assert!(fetch_image().is_err());
+        server.join().unwrap();
+
+        let root = temp("fetch-rename");
+        set_board_root_for_test(Some(root));
+        fs::create_dir_all(image_path()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 256];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+            use std::io::Write;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx")
+                .unwrap();
+        });
+        set_image_url_for_test(Some(format!("http://{address}/jammy.img")));
+        assert!(fetch_image().is_err());
+        server.join().unwrap();
+
+        let root = temp("fetch-short");
+        set_board_root_for_test(Some(root));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 256];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+            use std::io::Write;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx")
+                .unwrap();
+        });
+        set_image_url_for_test(Some(format!("http://{address}/jammy.img")));
+        assert!(fetch_image().is_err());
+        server.join().unwrap();
+    }
+
+    fn install_board(name: &str) -> (PathBuf, PathBuf) {
+        let root = temp(name);
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin,
+            "ssh-keygen",
+            "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ] && [ $# -gt 0 ]; do shift; done\nshift\ntouch \"$1\"\necho key > \"$1.pub\"\nexit 0\n",
+        );
+        executable(
+            &bin,
+            "cloud-localds",
+            "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
+        );
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nsleep 2\n",
+        );
+        executable(
+            &bin,
+            "ssh",
+            "#!/bin/sh\ncode=$(cat \"$(dirname \"$0\")/ssh-code\" 2>/dev/null || echo 0)\nexit \"$code\"\n",
+        );
+        fs::write(bin.join("ssh-code"), b"0\n").unwrap();
+        let firmware = plain(&root, "AAVMF_CODE.fd");
+        fs::write(root.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
+        set_board_root_for_test(Some(root.clone()));
+        set_path_override_for_test(Some(bin.clone().into()));
+        set_firmware_override_for_test(Some(firmware));
+        (root, bin)
+    }
+
+    #[test]
+    fn guest_spawns_stops_and_ssh_reports_status() {
+        let _reset = Reset;
+        let (_root, bin) = install_board("guest");
+        let config = guest();
+        let mut process = GuestProcess::spawn(&config, 8772, 8773).unwrap();
+        assert!(process.running());
+        thread::sleep(std::time::Duration::from_millis(100));
+        let tail = process.serial_tail();
+        assert!(tail.contains('x'), "serial length {}", tail.len());
+        process.stop();
+        assert!(!process.running());
+        drop(process);
+
+        assert!(GuestProcess::spawn(&config, 1, 2).is_ok());
+        ssh_exec(&config, "true").unwrap();
+        fs::write(bin.join("ssh-code"), b"1\n").unwrap();
+        assert!(ssh_exec(&config, "false").is_err());
+
+        let ssh = bin.join("ssh");
+        fs::write(&ssh, b"not a program").unwrap();
+        assert!(ssh_exec(&config, "true").unwrap_err().to_string().contains("ssh"));
+    }
+
+    #[test]
+    fn seed_and_spawn_report_tool_failures() {
+        let _reset = Reset;
+        let (_root, bin) = install_board("seed");
+        fs::write(bin.join("cloud-localds"), b"not a program").unwrap();
+        let error = GuestProcess::spawn(&guest(), 1, 2)
+            .err()
+            .expect("cloud-localds should fail to start");
+        assert!(error.to_string().contains("cloud-localds"));
+        executable(&bin, "cloud-localds", "#!/bin/sh\nexit 1\n");
+        let error = GuestProcess::spawn(&guest(), 1, 2)
+            .err()
+            .expect("cloud-localds should exit");
+        assert!(error.to_string().contains("cloud-localds"));
+
+        executable(&bin, "cloud-localds", "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n");
+        fs::write(bin.join("qemu-system-aarch64"), b"not executable").unwrap();
+        let error = GuestProcess::spawn(&guest(), 1, 2)
+            .err()
+            .expect("qemu should fail to start");
+        assert!(error.to_string().contains("qemu"));
+
+        fs::remove_file(key_path().with_extension("pub")).unwrap();
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nexit 0\n",
+        );
+        let error = write_seed(1, 2).unwrap_err();
+        assert!(error.to_string().contains("pub"));
+
+        let meta = board_cache().join("meta-data");
+        let _ = fs::remove_file(&meta);
+        fs::create_dir_all(&meta).unwrap();
+        fs::write(key_path().with_extension("pub"), b"ssh-ed25519 test\n").unwrap();
+        assert!(write_seed(1, 2).is_err());
+
+        let blocked = temp("key-parent");
+        let file = blocked.join("file");
+        fs::write(&file, b"x").unwrap();
+        set_board_root_for_test(Some(file.join("child")));
+        assert!(ensure_key().is_err());
+
+        let root = temp("keygen-status");
+        set_board_root_for_test(Some(root.clone()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("ssh-keygen"), b"not a program").unwrap();
+        set_path_override_for_test(Some(bin.clone().into()));
+        assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
+        executable(&bin, "ssh-keygen", "#!/bin/sh\nexit 3\n");
+        assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
+        assert!(write_seed(1, 2).unwrap_err().to_string().contains("ssh-keygen"));
+
+        let root = temp("write-seed");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin,
+            "ssh-keygen",
+            "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ] && [ $# -gt 0 ]; do shift; done\nshift\ntouch \"$1\"\necho key > \"$1.pub\"\nexit 0\n",
+        );
+        executable(&bin, "cloud-localds", "#!/bin/sh\nexit 0\n");
+        executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
+        executable(&bin, "ssh", "#!/bin/sh\nexit 0\n");
+        set_path_override_for_test(Some(bin.into()));
+        set_board_root_for_test(Some(root.clone()));
+        fs::create_dir_all(board_cache().join("user-data")).unwrap();
+        assert!(write_seed(1, 2).is_err());
+        let _ = fs::remove_dir(board_cache().join("user-data"));
+        skip_tool_once("cloud-localds");
+        assert!(write_seed(1, 2).unwrap_err().to_string().contains("cloud-localds"));
+
+        let blocked = temp("seed-parent");
+        let file = blocked.join("file");
+        fs::write(&file, b"x").unwrap();
+        set_board_root_for_test(Some(file.join("child")));
+        assert!(write_seed(1, 2).is_err());
+
+        set_board_root_for_test(Some(root.clone()));
+        set_firmware_override_for_test(Some(plain(&root, "AAVMF_CODE.fd")));
+        fs::write(root.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
+        skip_tool_once("qemu-system-aarch64");
+        assert!(tool("qemu-system-aarch64").is_err(), "tool skip failed");
+        skip_tool_once("qemu-system-aarch64");
+        assert!(GuestProcess::spawn(&guest(), 1, 2).is_err());
+
+        set_path_override_for_test(Some(root.join("missing-bin").into()));
+        let _ = fs::remove_file(key_path());
+        let _ = fs::remove_file(key_path().with_extension("pub"));
+        assert!(ensure_key().unwrap_err().to_string().contains("missing"));
+        assert!(ssh_exec(&guest(), "true").is_err());
     }
 }

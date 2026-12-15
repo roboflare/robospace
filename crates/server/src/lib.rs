@@ -1,6 +1,7 @@
 //! axum API. The engine lives on its own thread so MuJoCo and ngspice stay off the async runtime.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -32,7 +33,44 @@ struct Hub {
     deck: Arc<String>,
 }
 
+static ENGINE_STOP: AtomicBool = AtomicBool::new(false);
+static SERVE_STOP: AtomicBool = AtomicBool::new(false);
+static STREAM_STOP: AtomicBool = AtomicBool::new(false);
+
+pub fn request_engine_stop_for_test() {
+    ENGINE_STOP.store(true, Ordering::Relaxed);
+}
+
+pub fn request_serve_stop_for_test() {
+    SERVE_STOP.store(true, Ordering::Relaxed);
+}
+
+pub fn release_stream_for_test() {
+    STREAM_STOP.store(true, Ordering::Relaxed);
+}
+
+pub fn reset_stops_for_test() {
+    ENGINE_STOP.store(false, Ordering::Relaxed);
+    SERVE_STOP.store(false, Ordering::Relaxed);
+    STREAM_STOP.store(false, Ordering::Relaxed);
+}
+
 pub async fn serve(config: PathBuf, port: u16, web_dir: PathBuf) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    serve_listener(listener, config, web_dir, async {
+        while !SERVE_STOP.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+}
+
+pub async fn serve_listener(
+    listener: tokio::net::TcpListener,
+    config: PathBuf,
+    web_dir: PathBuf,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
     let system = load_system(&config)?;
     let hub = spawn_engine(system)?;
     let (tx, _) = tokio::sync::broadcast::channel::<String>(32);
@@ -42,9 +80,8 @@ pub async fn serve(config: PathBuf, port: u16, web_dir: PathBuf) -> anyhow::Resu
         loop {
             tokio::time::sleep(Duration::from_millis(33)).await;
             let snap = snapshot.lock().expect("snapshot").clone();
-            if let Ok(text) = serde_json::to_string(&snap) {
-                let _ = tx_loop.send(text);
-            }
+            let text = serde_json::to_string(&snap).unwrap_or_default();
+            let _ = tx_loop.send(text);
         }
     });
     let state = AppState { hub, tx };
@@ -61,9 +98,9 @@ pub async fn serve(config: PathBuf, port: u16, web_dir: PathBuf) -> anyhow::Resu
     if web_dir.is_dir() {
         router = router.fallback_service(ServeDir::new(web_dir));
     }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    tracing::info!("robospace listening on http://127.0.0.1:{port}");
-    axum::serve(listener, router).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await?;
     Ok(())
 }
 
@@ -100,6 +137,9 @@ fn engine_loop(
     period: Duration,
 ) {
     loop {
+        if ENGINE_STOP.load(Ordering::Relaxed) {
+            break;
+        }
         match jobs.recv_timeout(period) {
             Ok(Job::Up(reply)) => {
                 let _ = reply.send(engine.board_up().map_err(|error| error.to_string()));
@@ -181,7 +221,13 @@ async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> im
     if state.hub.jobs.send(job).is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "engine stopped".into());
     }
-    match rx.recv() {
+    board_status(rx.recv())
+}
+
+fn board_status(
+    result: std::result::Result<std::result::Result<(), String>, mpsc::RecvError>,
+) -> (StatusCode, String) {
+    match result {
         Ok(Ok(())) => (StatusCode::OK, "ok".into()),
         Ok(Err(error)) => (StatusCode::BAD_REQUEST, error),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "no reply".into()),
@@ -194,16 +240,20 @@ async fn asset(Path(path): Path<String>) -> impl IntoResponse {
     };
     match std::fs::read(&file) {
         Ok(bytes) => {
-            let kind = if path.ends_with(".STL") || path.ends_with(".stl") {
-                "model/stl"
-            } else if path.ends_with(".xml") || path.ends_with(".urdf") {
-                "application/xml"
-            } else {
-                "application/octet-stream"
-            };
+            let kind = content_type(&path);
             ([(header::CONTENT_TYPE, kind)], bytes).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, Vec::new()).into_response(),
+    }
+}
+
+fn content_type(path: &str) -> &'static str {
+    if path.ends_with(".STL") || path.ends_with(".stl") {
+        "model/stl"
+    } else if path.ends_with(".xml") || path.ends_with(".urdf") {
+        "application/xml"
+    } else {
+        "application/octet-stream"
     }
 }
 
@@ -211,9 +261,224 @@ async fn stream(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> imp
     let mut rx = state.tx.subscribe();
     upgrade.on_upgrade(move |mut socket| async move {
         while let Ok(text) = rx.recv().await {
-            if socket.send(Message::Text(text.into())).await.is_err() {
+            let _ = socket.send(Message::Text(text.into())).await;
+            if STREAM_STOP.swap(false, Ordering::Relaxed) {
                 break;
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn config() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs/default.yaml")
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "robospace-http-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn hinge_mjcf() -> String {
+        let mut bodies = String::new();
+        let mut motors = String::new();
+        for name in robospace_core::joints::JOINT_NAMES {
+            bodies.push_str(&format!(
+                "<body name=\"{name}_link\" pos=\"0 0 0.02\"><joint name=\"{name}\" type=\"hinge\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\"0.01\" mass=\"0.1\"/></body>"
+            ));
+            motors.push_str(&format!("<motor name=\"{name}\" joint=\"{name}\"/>"));
+        }
+        format!(
+            "<mujoco><option timestep=\"0.002\"/><worldbody><body name=\"root\" pos=\"0 0 0.5\">{bodies}</body></worldbody><actuator>{motors}</actuator></mujoco>"
+        )
+    }
+
+    fn exchange(address: std::net::SocketAddr, request: &str) -> String {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(800)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut body = Vec::new();
+        let _ = stream.read_to_end(&mut body);
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(!text.is_empty(), "empty response from {address}");
+        text
+    }
+
+    #[test]
+    fn status_and_content_type_cover_every_arm() {
+        assert_eq!(content_type("a.STL"), "model/stl");
+        assert_eq!(content_type("a.stl"), "model/stl");
+        assert_eq!(content_type("a.xml"), "application/xml");
+        assert_eq!(content_type("a.urdf"), "application/xml");
+        assert_eq!(content_type("a.png"), "application/octet-stream");
+        assert_eq!(board_status(Ok(Ok(()))).1, "ok");
+        assert_eq!(board_status(Ok(Err("bad".into()))).1, "bad");
+        assert_eq!(
+            board_status(Err(mpsc::RecvError)).1,
+            "no reply"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_routes_board_commands_assets_and_the_socket() {
+        reset_stops_for_test();
+        let missing = serve(PathBuf::from("/no/such.yaml"), 0, PathBuf::from("missing-web")).await;
+        assert!(missing.is_err());
+
+        let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = held.local_addr().unwrap().port();
+        let taken = serve(config(), port, PathBuf::from("missing-web")).await;
+        assert!(taken.is_err());
+        drop(held);
+
+        let root = temp("cache");
+        for relative in [
+            "meshes/base_link.STL",
+            "urdf/rpo.urdf",
+            "terrain_assets/terrain_hfield.png",
+            "LICENSE",
+        ] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"asset").unwrap();
+        }
+        let mjcf = root.join("mjcf/rpo.xml");
+        std::fs::create_dir_all(mjcf.parent().unwrap()).unwrap();
+        std::fs::write(&mjcf, hinge_mjcf()).unwrap();
+        robospace_core::assets::set_cache_root_global_for_test(Some(root));
+        let empty_path = temp("no-tools");
+        robospace_core::guest::set_path_override_global_for_test(Some(empty_path.into()));
+
+        let web = temp("web");
+        std::fs::write(web.join("index.html"), b"<html>robospace</html>").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_listener(
+            listener,
+            config(),
+            web,
+            wait_shutdown(shutdown_rx),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!server.is_finished(), "server stopped before the first request");
+
+        let health = exchange(address, "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(health.contains("200"), "health response: {health:?}");
+        let scene = exchange(address, "GET /api/scene HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(scene.contains("200"), "{scene}");
+        let snapshot = exchange(address, "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(snapshot.contains("joints"), "{snapshot}");
+        let deck = exchange(address, "GET /api/deck HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(deck.contains("text/plain"), "{deck}");
+        let up = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"action\":\"up\"}",
+        );
+        assert!(up.contains("400"), "{up}");
+        let down = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"down\"}",
+        );
+        assert!(down.contains("200"), "{down}");
+        let exec = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"action\":\"exec\",\"command\":\"true\"}",
+        );
+        assert!(exec.contains("400"), "{exec}");
+        let other = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"nope\"}",
+        );
+        assert!(other.contains("unknown"));
+        let missing_asset = exchange(address, "GET /api/assets/nope.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(missing_asset.contains("404"));
+        let stl = exchange(address, "GET /api/assets/meshes/base_link.STL HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(stl.contains("model/stl"), "{stl}");
+        let xml = exchange(address, "GET /api/assets/mjcf/rpo.xml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(xml.contains("application/xml"), "{xml}");
+        let urdf = exchange(address, "GET /api/assets/urdf/rpo.urdf HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(urdf.contains("xml"), "{urdf}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let license = robospace_core::assets::cache_dir().join("LICENSE");
+            let mut permissions = std::fs::metadata(&license).unwrap().permissions();
+            permissions.set_mode(0o000);
+            std::fs::set_permissions(&license, permissions).unwrap();
+        }
+        let hidden = exchange(address, "GET /api/assets/LICENSE HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(hidden.contains("404"), "{hidden}");
+        let png = exchange(address, "GET /api/assets/terrain_assets/terrain_hfield.png HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(png.contains("octet-stream"), "{png}");
+        let index = exchange(address, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(index.contains("robospace"), "{index}");
+
+        async fn wait_shutdown(rx: tokio::sync::oneshot::Receiver<()>) {
+            let _ = rx.await;
+        }
+
+        let mut socket = std::net::TcpStream::connect(address).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        socket
+            .write_all(
+                b"GET /api/stream HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .unwrap();
+        let mut bytes = [0u8; 256];
+        let _ = socket.read(&mut bytes);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        release_stream_for_test();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        drop(socket);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let _ = shutdown_tx.send(());
+        server.await.unwrap().unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_listener(
+            listener,
+            config(),
+            temp("not-a-dir").join("file"),
+            wait_shutdown(shutdown_rx),
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        request_engine_stop_for_test();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let stopped = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"down\"}",
+        );
+        assert!(
+            stopped.contains("engine stopped"),
+            "{stopped}"
+        );
+        let page = exchange(address, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(page.contains("404"), "{page}");
+        let _ = shutdown_tx.send(());
+        server.await.unwrap().unwrap();
+        robospace_core::assets::set_cache_root_global_for_test(None);
+        robospace_core::guest::set_path_override_global_for_test(None);
+        reset_stops_for_test();
+    }
 }

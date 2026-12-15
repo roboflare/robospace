@@ -35,6 +35,8 @@ pub struct CanBridge {
     feedback: Mutex<Vec<u8>>,
     generation: AtomicU64,
     stop: AtomicBool,
+    #[cfg(test)]
+    fail_writes: AtomicBool,
 }
 
 impl CanBridge {
@@ -44,11 +46,23 @@ impl CanBridge {
             feedback: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_writes: AtomicBool::new(false),
         })
     }
 
     pub fn inject(&self, channel: u8, id: u16, data: [u8; 8]) {
         self.apply(CanFrame { channel, id, data });
+    }
+
+    pub fn stage_for_test(&self, index: usize, command: MitCommand, from_board: bool) {
+        self.commands.lock().expect("can commands").insert(
+            index,
+            JointCommand {
+                command,
+                from_board,
+            },
+        );
     }
 
     pub fn apply(&self, frame: CanFrame) {
@@ -146,10 +160,75 @@ fn client(mut stream: TcpStream, bridge: Arc<CanBridge>) {
         let generation = bridge.generation.load(Ordering::Relaxed);
         if generation != seen {
             let bytes = bridge.feedback.lock().expect("can feedback").clone();
-            if stream.write_all(&bytes).is_err() {
+            let failed = stream.write_all(&bytes).is_err();
+            #[cfg(test)]
+            let failed = failed || bridge.fail_writes.load(Ordering::Relaxed);
+            if failed {
                 break;
             }
             seen = generation;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dm::{CMD_CLEAR_ERROR, CMD_DISABLE, CMD_ENABLE, CMD_SET_ZERO};
+    use crate::joints::{motor_id, JOINT_COUNT};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn service_frames_are_ignored_and_a_client_round_trips() {
+        let bridge = CanBridge::new();
+        bridge.inject(0, 99, CMD_ENABLE);
+        bridge.inject(0, 99, CMD_DISABLE);
+        bridge.inject(0, 99, CMD_SET_ZERO);
+        bridge.inject(0, 99, CMD_CLEAR_ERROR);
+        bridge.inject(0, 99, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(bridge.command(0).is_none());
+        bridge.inject(0, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(bridge.taken(3));
+        bridge.stage_for_test(
+            1,
+            MitCommand {
+                position: 0.0,
+                velocity: 0.0,
+                kp: 0.0,
+                kd: 0.0,
+                torque: 0.0,
+            },
+            false,
+        );
+        assert!(!bridge.taken(1));
+
+        let held = TcpListener::bind("0.0.0.0:0").unwrap();
+        let busy = held.local_addr().unwrap().port();
+        assert!(CanBridge::new().listen(busy).is_none());
+        drop(held);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bridge = CanBridge::new();
+        let handle = bridge.listen(port).unwrap();
+        bridge.publish_feedback(&[0.2; JOINT_COUNT], &[0.0; JOINT_COUNT], &[0.0; JOINT_COUNT]);
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        thread::sleep(Duration::from_millis(40));
+        let mut buf = [0u8; FRAME_LEN];
+        let _ = socket.read(&mut buf);
+        let _ = socket.write_all(&[0, 0, 4, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        thread::sleep(Duration::from_millis(40));
+        bridge.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+        bridge.publish_feedback(&[0.3; JOINT_COUNT], &[0.0; JOINT_COUNT], &[0.0; JOINT_COUNT]);
+        thread::sleep(Duration::from_millis(40));
+        drop(socket);
+        bridge.shutdown();
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        let _ = handle.join();
     }
 }

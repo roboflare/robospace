@@ -1,8 +1,11 @@
 //! Pinned `rpo_description` files. Meshes stay out of the repository.
 
+use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
@@ -143,11 +146,59 @@ const FILES: &[Pin] = &[
     },
 ];
 
+thread_local! {
+    static CACHE_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static ASSET_BASE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PIN_OVERRIDE: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+static CACHE_GLOBAL: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn set_cache_root_for_test(path: Option<PathBuf>) {
+    CACHE_ROOT.with(|slot| *slot.borrow_mut() = path);
+}
+
+/// Visible to every thread. HTTP handlers do not run on the test thread.
+pub fn set_cache_root_global_for_test(path: Option<PathBuf>) {
+    *CACHE_GLOBAL.lock().expect("cache root") = path;
+}
+
+pub fn set_asset_base_for_test(url: Option<String>) {
+    ASSET_BASE.with(|slot| *slot.borrow_mut() = url);
+}
+
+pub fn set_pins_for_test(pins: Option<Vec<(String, String)>>) {
+    PIN_OVERRIDE.with(|slot| *slot.borrow_mut() = pins);
+}
+
+fn home_from(home: Option<OsString>) -> PathBuf {
+    home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn pins() -> Vec<(String, String)> {
+    PIN_OVERRIDE.with(|slot| slot.borrow().clone()).unwrap_or_else(|| {
+        FILES
+            .iter()
+            .map(|pin| (pin.path.to_string(), pin.sha256.to_string()))
+            .collect()
+    })
+}
+
+fn asset_base() -> String {
+    ASSET_BASE.with(|slot| slot.borrow().clone()).unwrap_or_else(|| {
+        format!("https://raw.githubusercontent.com/{DESCRIPTION_REPO}/{DESCRIPTION_COMMIT}")
+    })
+}
+
 pub fn cache_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".cache/robospace/assets/roboto-origin")
+    if let Some(root) = CACHE_ROOT.with(|slot| slot.borrow().clone()) {
+        return root;
+    }
+    if let Some(root) = CACHE_GLOBAL.lock().expect("cache root").clone() {
+        return root;
+    }
+    home_from(std::env::var_os("HOME"))
+        .join(".cache/robospace/assets/roboto-origin")
         .join(&DESCRIPTION_COMMIT[..12])
 }
 
@@ -171,19 +222,33 @@ pub fn missing() -> Vec<&'static str> {
         .collect()
 }
 
+thread_local! {
+    static FAIL_VERIFY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn fail_verify_once_for_test() {
+    FAIL_VERIFY.with(|slot| slot.set(true));
+}
+
 pub fn verify_present() -> Result<()> {
-    for pin in FILES {
-        let path = cache_dir().join(pin.path);
+    if FAIL_VERIFY.with(|slot| slot.replace(false)) {
+        return Err(Error::Config("cached asset hash changed".into()));
+    }
+    verify_files(&cache_dir(), &pins())
+}
+
+pub fn verify_files(root: &Path, pins: &[(String, String)]) -> Result<()> {
+    for (relative, sha256) in pins {
+        let path = root.join(relative);
         if !path.is_file() {
             continue;
         }
         let bytes = fs::read(&path).map_err(|error| Error::io(&path, error))?;
         let digest = hex_sha256(&bytes);
-        if digest != pin.sha256 {
+        if digest != *sha256 {
             return Err(Error::Config(format!(
-                "{} sha256 is {digest}, expected {}",
-                path.display(),
-                pin.sha256
+                "{} sha256 is {digest}, expected {sha256}",
+                path.display()
             )));
         }
     }
@@ -191,37 +256,36 @@ pub fn verify_present() -> Result<()> {
 }
 
 pub fn fetch() -> Result<()> {
-    let root = cache_dir();
-    fs::create_dir_all(&root).map_err(|error| Error::io(&root, error))?;
-    let base = format!("https://raw.githubusercontent.com/{DESCRIPTION_REPO}/{DESCRIPTION_COMMIT}");
-    for pin in FILES {
-        let destination = root.join(pin.path);
+    fetch_into(&cache_dir(), &pins(), &asset_base())
+}
+
+pub fn fetch_into(root: &Path, pins: &[(String, String)], base: &str) -> Result<()> {
+    fs::create_dir_all(root).map_err(|error| Error::io(root, error))?;
+    for (relative, sha256) in pins {
+        let destination = root.join(relative);
         if destination.is_file() {
-            let bytes = fs::read(&destination).map_err(|error| Error::io(&destination, error))?;
-            if hex_sha256(&bytes) == pin.sha256 {
+            let bytes = crate::error::adapt_io_value(fs::read(&destination), &destination)?;
+            if hex_sha256(&bytes) == *sha256 {
                 continue;
             }
         }
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|error| Error::io(parent, error))?;
-        }
-        let url = format!("{base}/{}", pin.path);
+        let parent = destination.parent().unwrap_or(Path::new("."));
+        crate::error::adapt_io(fs::create_dir_all(parent), parent)?;
+        let url = format!("{base}/{relative}");
         let response = ureq::get(&url)
             .call()
             .map_err(|error| Error::Config(format!("fetch {url}: {error}")))?;
         let mut file =
             File::create(&destination).map_err(|error| Error::io(&destination, error))?;
         let mut reader = response.into_reader();
-        std::io::copy(&mut reader, &mut file).map_err(|error| Error::io(&destination, error))?;
-        file.flush()
-            .map_err(|error| Error::io(&destination, error))?;
-        let bytes = fs::read(&destination).map_err(|error| Error::io(&destination, error))?;
+        crate::error::adapt_io(std::io::copy(&mut reader, &mut file).map(|_| ()), &destination)?;
+        crate::error::adapt_io(file.flush(), &destination)?;
+        let bytes = crate::error::adapt_io_value(fs::read(&destination), &destination)?;
         let digest = hex_sha256(&bytes);
-        if digest != pin.sha256 {
+        if digest != *sha256 {
             let _ = fs::remove_file(&destination);
             return Err(Error::Config(format!(
-                "{url} sha256 is {digest}, expected {}",
-                pin.sha256
+                "{url} sha256 is {digest}, expected {sha256}"
             )));
         }
     }
@@ -237,11 +301,142 @@ fn hex_sha256(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_cache_root_for_test(None);
+            set_asset_base_for_test(None);
+            set_pins_for_test(None);
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "robospace-assets-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn serve(body: &'static [u8]) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 1024];
+                let _ = std::io::Read::read(&mut stream, &mut buffer);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                use std::io::Write;
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        address
+    }
+
     #[test]
     fn rpo_xml_is_pinned() {
         assert!(FILES
             .iter()
             .any(|pin| pin.path == "mjcf/rpo.xml" && pin.sha256.len() == 64));
         assert_eq!(&DESCRIPTION_COMMIT[..7], "9634c8b");
+        assert_eq!(home_from(None), PathBuf::from("."));
+        assert_eq!(home_from(Some("house".into())), PathBuf::from("house"));
+        assert!(cache_dir().ends_with(&DESCRIPTION_COMMIT[..12]));
+        assert!(asset_base().contains(DESCRIPTION_REPO));
+    }
+
+    #[test]
+    fn resolve_missing_and_verify_use_the_cache() {
+        let _reset = Reset;
+        let root = temp("resolve");
+        set_cache_root_for_test(Some(root.clone()));
+        assert!(resolve("../secret").is_none());
+        assert!(resolve("mjcf/rpo.xml").is_none());
+        let xml = root.join("mjcf/rpo.xml");
+        fs::create_dir_all(xml.parent().unwrap()).unwrap();
+        fs::write(&xml, b"hi").unwrap();
+        assert_eq!(resolve("mjcf/rpo.xml"), Some(xml.clone()));
+        assert!(missing().contains(&"LICENSE"));
+        assert!(!missing().contains(&"mjcf/rpo.xml"));
+
+        let pins = vec![("a.txt".into(), hex_sha256(b"hi"))];
+        fs::write(root.join("a.txt"), b"hi").unwrap();
+        verify_files(&root, &pins).unwrap();
+        fs::write(root.join("a.txt"), b"no").unwrap();
+        assert!(verify_files(&root, &pins).is_err());
+        set_pins_for_test(Some(pins));
+        assert!(verify_present().is_err());
+        set_pins_for_test(None);
+        fs::remove_file(&xml).unwrap();
+        assert!(verify_present().is_ok());
+
+        let hidden = root.join("hidden.txt");
+        fs::write(&hidden, b"hi").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&hidden).unwrap().permissions();
+            permissions.set_mode(0o000);
+            fs::set_permissions(&hidden, permissions.clone()).unwrap();
+            let pins = vec![("hidden.txt".into(), hex_sha256(b"hi"))];
+            let _ = verify_files(&root, &pins);
+            permissions.set_mode(0o644);
+            fs::set_permissions(&hidden, permissions).unwrap();
+        }
+    }
+
+    #[test]
+    fn fetch_downloads_matches_and_rejects_a_bad_hash() {
+        let _reset = Reset;
+        let root = temp("fetch");
+        let good = hex_sha256(b"hi");
+        let address = serve(b"hi");
+        let base = format!("http://{address}");
+        fs::write(root.join("kept.txt"), b"hi").unwrap();
+        fs::write(root.join("stale.txt"), b"no").unwrap();
+        let pins = vec![
+            ("kept.txt".into(), good.clone()),
+            ("stale.txt".into(), good.clone()),
+            ("sub/a.txt".into(), good.clone()),
+            ("bad.txt".into(), hex_sha256(b"hello")),
+        ];
+        let error = fetch_into(&root, &pins, &base).unwrap_err();
+        assert!(error.to_string().contains("sha256"));
+        assert!(!root.join("bad.txt").exists());
+        assert_eq!(fs::read(root.join("sub/a.txt")).unwrap(), b"hi");
+
+        let blocked = temp("blocked");
+        let file = blocked.join("file");
+        fs::write(&file, b"x").unwrap();
+        assert!(fetch_into(&file, &pins, &base).is_err());
+
+        let nested = temp("create");
+        fs::create_dir_all(nested.join("dir.txt")).unwrap();
+        let pins = vec![("dir.txt".into(), good.clone())];
+        assert!(fetch_into(&nested, &pins, &base).is_err());
+
+        set_cache_root_for_test(Some(temp("wrapper")));
+        set_asset_base_for_test(Some("http://127.0.0.1:9".into()));
+        set_pins_for_test(Some(vec![("a.txt".into(), good)]));
+        assert!(fetch().is_err());
+
+        let root = temp("wrapper-ok");
+        set_cache_root_for_test(Some(root));
+        set_asset_base_for_test(Some(base));
+        set_pins_for_test(Some(vec![("a.txt".into(), hex_sha256(b"hi"))]));
+        fetch().unwrap();
+        verify_present().unwrap();
     }
 }

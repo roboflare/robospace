@@ -4,11 +4,12 @@
 //! as external source values change. A crash inside ngspice takes the process
 //! with it; callers keep decks small and averaged.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use libloading::Library;
 
@@ -31,13 +32,70 @@ const CANDIDATES: &[&str] = &[
     "/lib/x86_64-linux-gnu/libngspice.so.0",
 ];
 
+thread_local! {
+    static LIBRARY_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Process-wide lock for tests that swap the ngspice library.
+pub fn test_guard() -> MutexGuard<'static, ()> {
+    TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// `Some` empty path forces the library to look missing. `None` searches the system.
+pub fn set_library_override(path: Option<PathBuf>) {
+    LIBRARY_OVERRIDE.with(|slot| *slot.borrow_mut() = path);
+}
+
 pub fn library_path() -> Option<PathBuf> {
-    for candidate in CANDIDATES {
-        if unsafe { Library::new(candidate) }.is_ok() {
-            return Some(PathBuf::from(candidate));
+    let mut candidates = Vec::new();
+    let forced = LIBRARY_OVERRIDE.with(|slot| slot.borrow().clone());
+    if let Some(path) = forced {
+        if path.as_os_str().is_empty() {
+            return None;
         }
+        candidates.push(path);
     }
-    None
+    for candidate in CANDIDATES {
+        candidates.push(PathBuf::from(candidate));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| unsafe { Library::new(candidate) }.is_ok())
+}
+
+/// Compile the in-tree ngspice stand-in once per process.
+pub fn compile_mock_library() -> std::io::Result<PathBuf> {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ngspice_mock.rs");
+    let out_dir = std::env::temp_dir().join(format!("robospace-ngspice-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir)?;
+    let output = out_dir.join("libngspice.so");
+    if output.is_file() {
+        return Ok(output);
+    }
+    let status = std::process::Command::new("rustc")
+        .args(["--edition=2021", "--crate-type=cdylib", "--crate-name=ngspice_mock"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .status()?;
+    finish_compile(status, output)
+}
+
+fn finish_compile(status: std::process::ExitStatus, output: PathBuf) -> std::io::Result<PathBuf> {
+    if status.success() {
+        Ok(output)
+    } else {
+        Err(std::io::Error::other(format!("rustc exited with {status}")))
+    }
+}
+
+pub fn mock_mode_path() -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/robospace-ngspice-mode-{}",
+        std::process::id()
+    ))
 }
 
 pub fn available() -> bool {
@@ -82,6 +140,7 @@ type CommandFn = unsafe extern "C" fn(*mut c_char) -> c_int;
 type CircFn = unsafe extern "C" fn(*mut *mut c_char) -> c_int;
 type VecInfoFn = unsafe extern "C" fn(*mut c_char) -> *mut VectorInfo;
 
+#[derive(Clone, Copy, Debug)]
 struct Api {
     command: CommandFn,
     circ: CircFn,
@@ -183,15 +242,18 @@ unsafe extern "C" fn get_vsrc(
     0
 }
 
+fn open_shared(path: &Path) -> Result<Library> {
+    unsafe { Library::new(path) }
+        .map_err(|error| SpiceError::Missing(format!("{}: {error}", path.display())))
+}
+
 fn load_api() -> Result<Api> {
     let path = library_path().ok_or_else(|| {
         SpiceError::Missing(
             "install libngspice0 (the shared library ngspice exports as libngspice.so.0)".into(),
         )
     })?;
-    let library = unsafe { Library::new(&path) }
-        .map_err(|error| SpiceError::Missing(format!("{}: {error}", path.display())))?;
-    let library = Box::leak(Box::new(library));
+    let library = Box::leak(Box::new(open_shared(&path)?));
     unsafe {
         let init: libloading::Symbol<InitFn> = library
             .get(b"ngSpice_Init\0")
@@ -342,4 +404,179 @@ pub fn operating_point(
         }
     }
     Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_library_override(None);
+            let _ = std::fs::remove_file(mock_mode_path());
+        }
+    }
+
+    fn set_mode(mode: &str) {
+        let mut file = std::fs::File::create(mock_mode_path()).unwrap();
+        writeln!(file, "{mode}").unwrap();
+    }
+
+    fn compile_source(name: &str, source: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("robospace-ng-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join(format!("{name}.rs"));
+        let output = dir.join(format!("lib{name}.so"));
+        if !output.is_file() {
+            std::fs::write(&src, source).unwrap();
+            let status = std::process::Command::new("rustc")
+                .args(["--edition=2021", "--crate-type=cdylib", "--crate-name"])
+                .arg(name)
+                .arg(&src)
+                .arg("-o")
+                .arg(&output)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{name} failed to compile");
+        }
+        output
+    }
+
+    fn partial(name: &str, body: &str) -> PathBuf {
+        let source = format!(
+            r#"
+            use std::os::raw::{{c_char, c_int, c_void}};
+            type SendCharFn = unsafe extern "C" fn(*mut c_char, c_int, *mut c_void) -> c_int;
+            type SendStatFn = unsafe extern "C" fn(*mut c_char, c_int, *mut c_void) -> c_int;
+            type ControlledExitFn = unsafe extern "C" fn(c_int, bool, bool, c_int, *mut c_void) -> c_int;
+            type SendDataFn = unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) -> c_int;
+            type SendInitFn = unsafe extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int;
+            type BgThreadFn = unsafe extern "C" fn(bool, c_int, *mut c_void) -> c_int;
+            type GetVsrcFn = unsafe extern "C" fn(*mut f64, f64, *mut c_char, c_int, *mut c_void) -> c_int;
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Init(_: Option<SendCharFn>, _: Option<SendStatFn>, _: Option<ControlledExitFn>, _: Option<SendDataFn>, _: Option<SendInitFn>, _: Option<BgThreadFn>, _: *mut c_void) -> c_int {{ 0 }}
+            {body}
+            "#
+        );
+        compile_source(name, &source)
+    }
+
+    fn deck(title: &str) -> Vec<String> {
+        vec![
+            title.into(),
+            "V1 n1 0 DC 1".into(),
+            ".end".into(),
+        ]
+    }
+
+    #[test]
+    fn binding_covers_missing_library_failures_and_a_solve() {
+        let _ = std::thread::spawn(|| {
+            let _guard = TEST_LOCK.lock().unwrap();
+            panic!("poison the spice test lock");
+        })
+        .join();
+        let _guard = test_guard();
+        let _reset = Reset;
+        assert!(library_path().is_none());
+        set_library_override(Some(PathBuf::new()));
+        assert!(library_path().is_none());
+        let missing = load_api().unwrap_err();
+        assert!(missing.to_string().contains("libngspice"));
+
+        let text = std::env::temp_dir().join(format!("robospace-not-a-lib-{}", std::process::id()));
+        std::fs::write(&text, b"not a shared library").unwrap();
+        set_library_override(Some(text.clone()));
+        assert!(library_path().is_none());
+        let opened = open_shared(&text).unwrap_err();
+        assert!(
+            opened.to_string().contains(&text.display().to_string()),
+            "{opened}"
+        );
+
+        set_library_override(Some(PathBuf::from("/no/such/libngspice.so")));
+        assert!(library_path().is_none());
+
+        let failed = std::process::Command::new("false").status().unwrap();
+        assert!(finish_compile(failed, PathBuf::from("missing.so")).is_err());
+        let empty = compile_source("empty_lib", "pub fn unused() {}");
+        set_library_override(Some(empty));
+        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Init"));
+        let again = compile_source("empty_lib", "pub fn unused() {}");
+        assert!(again.is_file());
+
+        let init_only = partial("init_only", "");
+        set_library_override(Some(init_only));
+        let error = load_api().unwrap_err();
+        assert!(error.to_string().contains("ngSpice_Init_Sync"));
+
+        let sync = r#"
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Init_Sync(_: Option<GetVsrcFn>, _: *mut c_void, _: *mut c_void, _: *mut c_int, _: *mut c_void) -> c_int { 0 }
+        "#;
+        set_library_override(Some(partial("init_sync", sync)));
+        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Command"));
+
+        let command_src = r#"
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Init_Sync(_: Option<GetVsrcFn>, _: *mut c_void, _: *mut c_void, _: *mut c_int, _: *mut c_void) -> c_int { 0 }
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Command(_: *mut c_char) -> c_int { 0 }
+        "#;
+        set_library_override(Some(partial("init_cmd", command_src)));
+        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Circ"));
+
+        let circ = r#"
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Init_Sync(_: Option<GetVsrcFn>, _: *mut c_void, _: *mut c_void, _: *mut c_int, _: *mut c_void) -> c_int { 0 }
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Command(_: *mut c_char) -> c_int { 0 }
+            #[no_mangle] pub unsafe extern "C" fn ngSpice_Circ(_: *mut *mut c_char) -> c_int { 0 }
+        "#;
+        set_library_override(Some(partial("init_circ", circ)));
+        assert!(load_api().unwrap_err().to_string().contains("ngGet_Vec_Info"));
+
+        let mock = compile_mock_library().unwrap();
+        let again = compile_mock_library().unwrap();
+        assert_eq!(mock, again);
+        set_library_override(Some(mock));
+        set_mode("init");
+        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Init returned"));
+        set_mode("sync");
+        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Init_Sync returned"));
+
+        set_mode("ok");
+        let mut external = HashMap::from([("Vcmd_Test".into(), 1.5)]);
+        let values = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap();
+        assert!((values["v(node)"] - 0.42).abs() < 1e-9);
+        let again = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap();
+        assert_eq!(again["v(node)"], values["v(node)"]);
+
+        let upper = operating_point(&deck("first"), &external, &["V(node)".into()]).unwrap();
+        assert!(upper["V(node)"].is_finite());
+
+        set_mode("vecnull");
+        let empty = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap();
+        assert!(empty.is_empty());
+        set_mode("vecnoreal");
+        assert!(operating_point(&deck("first"), &external, &["v(node)".into()])
+            .unwrap()
+            .is_empty());
+        set_mode("veclen0");
+        assert!(operating_point(&deck("first"), &external, &["v(node)".into()])
+            .unwrap()
+            .is_empty());
+
+        set_mode("circ");
+        let error = operating_point(&deck("second"), &external, &["v(node)".into()]).unwrap_err();
+        assert!(error.to_string().contains("ngSpice_Circ"));
+
+        set_mode("cmd");
+        external.insert("other".into(), 0.0);
+        let error = operating_point(&deck("third"), &external, &["v(node)".into()]).unwrap_err();
+        assert!(error.to_string().contains("returned"));
+
+        set_mode("ok");
+        let api = load_api().unwrap();
+        assert!(command(&api, "a\0b").is_err());
+        assert!(load_deck(&api, &["fine".into(), "a\0b".into()]).is_err());
+        assert!(read_probe(&api, "a\0b").is_none());
+        let _ = command(&api, "op");
+    }
 }

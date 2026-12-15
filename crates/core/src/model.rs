@@ -495,7 +495,7 @@ pub fn load_system(path: &Path) -> Result<LoadedSystem> {
     let text = fs::read_to_string(path).map_err(|error| Error::io(path, error))?;
     let file: SystemFile = serde_yaml_ng::from_str(&text)
         .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-    let root = path.parent().unwrap_or_else(|| Path::new("."));
+    let root = parent_or_dot(path);
     let mut boards = Vec::new();
     for module in &file.circuit.modules {
         let board_path = root.join(&module.file);
@@ -533,7 +533,7 @@ pub fn load_system(path: &Path) -> Result<LoadedSystem> {
 }
 
 pub fn load_board(path: &Path) -> Result<Board> {
-    let text = fs::read_to_string(path).map_err(|error| Error::io(path, error))?;
+    let text = crate::error::adapt_io_value(fs::read_to_string(path), path)?;
     let board: Board = serde_yaml_ng::from_str(&text)
         .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
     board.validate()?;
@@ -550,4 +550,311 @@ pub fn load_motion(path: &Path) -> Result<MotionConfig> {
 
 pub fn configs_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs")
+}
+
+fn parent_or_dot(path: &Path) -> &Path {
+    path.parent().unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board_yaml() -> &'static str {
+        r#"
+id: tiny
+name: tiny
+kind: compute
+dimensions_mm: [10.0, 20.0, 3.0]
+rails:
+  - id: rail
+    voltage_v: 5.0
+    max_current_a: 1.0
+    source: test
+ports:
+  - id: port
+    kind: power_in
+    direction: in
+    rail: rail
+    max_current_a: 1.0
+    connector: test
+    source: test
+limits:
+  power_idle_w: 1.0
+  power_peak_w: 2.0
+sources: [test]
+"#
+    }
+
+    fn parse(yaml: &str) -> Board {
+        serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn names_defaults_and_parents() {
+        for kind in [BoardKind::Compute, BoardKind::PowerHub, BoardKind::Battery] {
+            assert!(!kind.as_str().is_empty());
+        }
+        for kind in [
+            PortKind::PowerIn,
+            PortKind::PowerOut,
+            PortKind::Usb,
+            PortKind::Can,
+            PortKind::Ethernet,
+            PortKind::Debug,
+            PortKind::Fan,
+        ] {
+            assert!(!kind.as_str().is_empty());
+        }
+        assert_eq!(default_cpu(), "cortex-a55");
+        assert_eq!(default_memory(), 2048);
+        assert_eq!(one(), 1);
+        assert!(default_true());
+        assert_eq!(parent_or_dot(Path::new("a/b")), Path::new("a"));
+        assert_eq!(parent_or_dot(Path::new("")), Path::new("."));
+        assert!(configs_dir().join("default.yaml").is_file());
+        assert!(require_joint("left_knee_joint").is_ok());
+        assert!(require_joint("nope").is_err());
+
+        let guest: GuestConfig = serde_yaml_ng::from_str(
+            "ssh_port: 2222\ncan_bitrate: 1\ncan: []\nimu: { baud: 1, device: /dev/ttyUSB0 }\n",
+        )
+        .unwrap();
+        assert_eq!(guest.cpu, "cortex-a55");
+        assert_eq!(guest.memory_mb, 2048);
+        let port: Port = serde_yaml_ng::from_str(
+            "id: p\nkind: usb\ndirection: bidirectional\nmax_current_a: 1\nconnector: c\nsource: s\n",
+        )
+        .unwrap();
+        assert_eq!(port.count, 1);
+        let motion: MotionConfig = serde_yaml_ng::from_str(
+            r#"
+name: robot
+model: { repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }
+physics_hz: 10
+rate_hz: 10
+source: builtin
+hold: { kp: 1.0, kd: 0.0, pose: { left_knee_joint: 0.2 } }
+bridge: { can_port: 1, imu_port: 2 }
+"#,
+        )
+        .unwrap();
+        assert!(motion.fixed_base);
+        assert!((motion.pose("left_knee_joint") - 0.2).abs() < 1e-6);
+        assert_eq!(motion.pose("missing"), 0.0);
+        motion.validate().unwrap();
+    }
+
+    #[test]
+    fn board_and_motion_validation_reports_each_problem() {
+        let mut board = parse(board_yaml());
+        board.validate().unwrap();
+        board.id.clear();
+        assert!(board.validate().is_err());
+        board = parse(board_yaml());
+        board.rails[0].voltage_v = f64::NAN;
+        assert!(board.validate().is_err());
+        board.rails[0].voltage_v = -1.0;
+        assert!(board.validate().is_err());
+        board = parse(board_yaml());
+        board.rails[0].parent = Some("missing".into());
+        assert!(board.validate().is_err());
+        board = parse(board_yaml());
+        board.rails.push(Rail {
+            id: "buck".into(),
+            voltage_v: 5.0,
+            max_current_a: 1.0,
+            parent: None,
+            converter: Some(Converter {
+                efficiency: 0.9,
+                max_current_a: 1.0,
+            }),
+            source: "test".into(),
+        });
+        assert!(board.validate().is_err());
+        board.rails[1].parent = Some("rail".into());
+        board.rails[1].converter.as_mut().unwrap().efficiency = 0.0;
+        assert!(board.validate().is_err());
+        board.rails[1].converter.as_mut().unwrap().efficiency = 1.2;
+        assert!(board.validate().is_err());
+        board.rails[1].converter.as_mut().unwrap().efficiency = 1.0;
+        board.validate().unwrap();
+        board.ports[0].source.clear();
+        assert!(board.validate().is_err());
+        board = parse(board_yaml());
+        board.ports[0].rail = None;
+        assert!(board.validate().is_err());
+        board.ports[0].rail = Some("missing".into());
+        assert!(board.validate().is_err());
+        board = parse(board_yaml());
+        board.visual = Some(Visual {
+            outline_mm: [10.0, 10.0],
+            thickness_mm: 1.0,
+            mount_holes: Vec::new(),
+            slots: Vec::new(),
+            source: " ".into(),
+            notes: Vec::new(),
+        });
+        assert!(board.validate().is_err());
+        board.visual.as_mut().unwrap().source = "test".into();
+        board.visual.as_mut().unwrap().slots.push(VisualSlot {
+            port_id: "port".into(),
+            edge: VisualEdge::Top,
+            offset: 2.0,
+            size_mm: [1.0, 1.0],
+            label: "x".into(),
+        });
+        assert!(board.validate().is_err());
+        board.visual.as_mut().unwrap().slots[0].offset = 0.5;
+        board.visual.as_mut().unwrap().slots[0].port_id = "missing".into();
+        assert!(board.validate().is_err());
+        board.visual.as_mut().unwrap().slots[0].port_id = "port".into();
+        board.guest = Some(GuestConfig {
+            ssh_port: 2222,
+            cpu: default_cpu(),
+            memory_mb: 2048,
+            can_bitrate: 1,
+            can: vec![CanChannel {
+                name: "can0".into(),
+                joints: vec!["not-a-joint".into()],
+            }],
+            imu: ImuPort {
+                baud: 1,
+                device: "/dev/ttyUSB0".into(),
+            },
+        });
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().can[0].joints.clear();
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().can = vec![
+            CanChannel {
+                name: "can0".into(),
+                joints: vec!["left_knee_joint".into()],
+            };
+            4
+        ];
+        board.guest.as_mut().unwrap().imu.baud = 0;
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().imu.baud = 921_600;
+        board.validate().unwrap();
+        assert!(board.rail("rail").is_some());
+        assert!(board.port("missing").is_none());
+
+        let mut motion: MotionConfig = serde_yaml_ng::from_str(
+            r#"
+name: robot
+model: { repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }
+physics_hz: 10
+rate_hz: 10
+source: board
+hold: { kp: 1.0, kd: 1.0 }
+bridge: { can_port: 1, imu_port: 2 }
+"#,
+        )
+        .unwrap();
+        motion.rate_hz = 0;
+        assert!(motion.validate().is_err());
+        motion.rate_hz = 10;
+        motion.hold.kp = -1.0;
+        assert!(motion.validate().is_err());
+        motion.hold.kp = 1.0;
+        motion.hold.pose.insert("nope".into(), 1.0);
+        assert!(motion.validate().is_err());
+        motion.hold.pose.clear();
+        motion.model.commit = "short".into();
+        assert!(motion.validate().is_err());
+        motion.model.commit = "12345678".into();
+        motion.model.mjcf.clear();
+        assert!(motion.validate().is_err());
+    }
+
+    #[test]
+    fn load_system_reports_io_yaml_identity_and_windings() {
+        assert!(load_system(Path::new("/no/such.yaml")).is_err());
+        let root = std::env::temp_dir().join(format!("robospace-model-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("bad.yaml"), b"[").unwrap();
+        assert!(load_board(&root.join("bad.yaml")).is_err());
+        assert!(load_motion(&root.join("missing.yaml")).is_err());
+        assert!(load_board(&root.join("missing.yaml")).is_err());
+        fs::write(root.join("bad-motion.yaml"), b"[\n").unwrap();
+        assert!(load_motion(&root.join("bad-motion.yaml")).is_err());
+        fs::write(root.join("board.yaml"), board_yaml()).unwrap();
+        fs::write(
+            root.join("motion.yaml"),
+            r#"
+name: robot
+model: { repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }
+physics_hz: 10
+rate_hz: 10
+source: builtin
+hold: { kp: 1.0, kd: 1.0 }
+bridge: { can_port: 1, imu_port: 2 }
+"#,
+        )
+        .unwrap();
+        fs::write(root.join("system.yaml"), "circuit: [\n").unwrap();
+        assert!(load_system(&root.join("system.yaml")).is_err());
+        fs::write(
+            root.join("system.yaml"),
+            "circuit:\n  modules:\n    - { id: other, file: board.yaml }\nmotion: motion.yaml\n",
+        )
+        .unwrap();
+        assert!(load_system(&root.join("system.yaml")).unwrap_err().to_string().contains("id"));
+        fs::write(
+            root.join("system.yaml"),
+            r#"
+circuit:
+  modules:
+    - { id: tiny, file: board.yaml }
+  feeds:
+    - { module: tiny, port: port, voltage_v: 5.0, source: test }
+  windings:
+    - joint: left_knee_joint
+      resistance_ohm: 1
+      inductance_h: 0.001
+      ke_v_s_per_rad: 0.1
+      kt_nm_per_a: 0.1
+      gear_ratio: 1
+      max_current_a: 1
+      kp_v: 1
+      source: " "
+motion: motion.yaml
+"#,
+        )
+        .unwrap();
+        assert!(load_system(&root.join("system.yaml")).is_err());
+        let winding = |joint: &str, gear: &str, kt: &str, source: &str| {
+            format!(
+                r#"
+circuit:
+  modules:
+    - {{ id: tiny, file: board.yaml }}
+  feeds:
+    - {{ module: tiny, port: port, voltage_v: 5.0, source: test }}
+  windings:
+    - joint: {joint}
+      resistance_ohm: 1
+      inductance_h: 0.001
+      ke_v_s_per_rad: 0.1
+      kt_nm_per_a: {kt}
+      gear_ratio: {gear}
+      max_current_a: 1
+      kp_v: 1
+      source: {source}
+motion: motion.yaml
+"#
+            )
+        };
+        fs::write(root.join("system.yaml"), winding("left_knee_joint", "0", "0.1", "test")).unwrap();
+        assert!(load_system(&root.join("system.yaml")).is_err());
+        fs::write(root.join("system.yaml"), winding("left_knee_joint", "1", "0", "test")).unwrap();
+        assert!(load_system(&root.join("system.yaml")).is_err());
+        fs::write(root.join("system.yaml"), winding("not-a-joint", "1", "0.1", "test")).unwrap();
+        assert!(load_system(&root.join("system.yaml")).is_err());
+        fs::write(root.join("system.yaml"), winding("left_knee_joint", "1", "0.1", "test")).unwrap();
+        assert_eq!(load_system(&root.join("system.yaml")).unwrap().boards[0].id, "tiny");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

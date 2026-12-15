@@ -421,6 +421,7 @@ mod tests {
             <body name="pelvis" pos="0 0 1">
               <joint name="floating_base_joint" type="free"/>
               <body name="thigh" pos="0 0.1 -0.05">
+                <joint type="hinge"/>
                 <joint name="left_thigh_pitch_joint" type="hinge" axis="0 1 0"/>
                 <geom type="mesh" mesh="left_thigh_pitch_link"/>
               </body>
@@ -433,5 +434,21 @@ mod tests {
         assert_eq!(nodes[1].joint, joint_index("left_thigh_pitch_joint"));
         assert_eq!(nodes[1].mesh.as_deref(), Some("left_thigh_pitch_link"));
         assert!((nodes[1].local[1] - 0.1).abs() < 1e-6);
+        assert!(!parse_mjcf_bodies("no tags").is_empty());
+        assert!(!parse_mjcf_bodies("<body name=\"open\"").is_empty());
+        let closed = parse_mjcf_bodies("<body name=\"solo\" pos=\"bad 1 2\"/>");
+        assert_eq!(closed[0].name, "solo");
+        assert!(closed[0].joint.is_none());
+        let outside = parse_mjcf_bodies("<joint name=\"left_knee_joint\" type=\"hinge\" axis=\"0 0 0\"/><geom mesh=\"none\"/>");
+        assert!(outside[0].joint.is_none());
+        let skipped = parse_mjcf_bodies(
+            "<body name=\"parent\" pos=\"0 0 1\"><joint name=\"left_knee_joint\" type=\"hinge\" axis=\"0 0 0\"/><body name=\"child\" pos=\"0 0 0\"/></body>",
+        );
+        let links = forward(&skipped, &[0.4; JOINT_COUNT]);
+        assert!(links.iter().all(|link| link.name != "parent"));
+        let _ = axis_angle([0.0, 0.0, 0.0], 1.0);
+        let _ = axis_angle([0.0, 1.0, 0.0], 0.0);
+        let _ = attr("name=foo", "name");
+        let _ = parse_vec3("nope");
     }
 }

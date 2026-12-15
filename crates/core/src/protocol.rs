@@ -24,6 +24,19 @@ impl GuestPhase {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_phases_have_stable_names() {
+        assert_eq!(GuestPhase::Off.as_str(), "off");
+        assert_eq!(GuestPhase::Booting.as_str(), "booting");
+        assert_eq!(GuestPhase::Ubuntu.as_str(), "ubuntu");
+        assert_eq!(GuestPhase::Motion.as_str(), "motion");
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JointState {
     pub name: String,

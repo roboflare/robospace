@@ -73,10 +73,20 @@ mod system_tests {
     }
 
     #[test]
+    fn ngspice_missing_skips_the_electrical_solve() {
+        let _guard = robospace_spice::test_guard();
+        robospace_spice::set_library_override(Some(std::path::PathBuf::new()));
+        assert!(!spice_available());
+        robospace_spice::set_library_override(None);
+    }
+
+    #[test]
     fn tri_one_five_volt_current_comes_from_the_buck_when_ngspice_is_present() {
-        if !spice_available() {
-            return;
-        }
+        let _guard = robospace_spice::test_guard();
+        let mock = robospace_spice::compile_mock_library().expect("mock");
+        robospace_spice::set_library_override(Some(mock));
+        std::fs::write(robospace_spice::mock_mode_path(), "ok\n").unwrap();
+        assert!(spice_available());
         let mut engine = load("examples/rdk_x5_tri_one.yaml");
         engine.tick();
         let current = engine
@@ -91,6 +101,7 @@ mod system_tests {
             "expected buck current on typec_5v, got {current}"
         );
         assert!(!engine.deck().contains("vfeed_rdk_x5"));
+        robospace_spice::set_library_override(None);
     }
 
     #[test]
