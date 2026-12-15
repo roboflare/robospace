@@ -4,13 +4,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "test:e2e": "npm run build && cargo build -p robospace --manifest-path ../Cargo.toml && playwright test"
   },
   "dependencies": {
     "three": "^0.170.0",
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/three": "^0.170.0",
     "@vitejs/plugin-vue": "^5.2.1",
     "typescript": "^5.7.2",
