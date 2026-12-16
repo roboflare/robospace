@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "robospace",
+  "version": "0.1.0",
+  "identifier": "com.roboflare.robospace",
+  "build": {
+    "frontendDist": "../../web/dist",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "sh -c 'for s in build-web.sh crates/desktop/build-web.sh desktop/build-web.sh; do if [ -f \"$s\" ]; then exec sh \"$s\"; fi; done; echo missing build-web.sh >&2; exit 1'"
+  },
+  "app": {
+    "security": {
+      "csp": null
+    },
+    "windows": []
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "msi", "dmg"],
+    "resources": {
+      "../../configs/": "configs/",
+      "../../web/dist/": "dist/"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

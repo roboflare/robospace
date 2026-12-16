@@ -22,7 +22,8 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 - 不仿真地瓜派原厂实时内核，不做 BPU 周期级模型。
 - 不做开关级功率级，不做 PCB 走线。
 - 主机不链接 ROS 2，不跑 ONNX。部署树装在客人机里。
-- 不做桌面 egui、录制、bench、真机 agent。
+- 桌面应用是 Tauri 系统 WebView（Ubuntu WebKitGTK、Windows WebView2、macOS WKWebView），不是 egui。窗口打开本机 axum 上的同一套 Vue 界面。
+- 不做录制、bench、真机 agent。
 
 ## 验收
 

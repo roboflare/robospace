@@ -1,0 +1,31 @@
+[package]
+name = "robospace-desktop"
+description = "Desktop shell for the robospace circuit and motion simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "robospace-desktop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+robospace-core = { workspace = true }
+robospace-server.workspace = true
+tauri = { version = "2", features = [] }
+tokio.workspace = true
+url = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["mujoco"]
+mujoco = ["robospace-core/mujoco"]
+
+[lints]
+workspace = true

@@ -41,6 +41,21 @@ npm --prefix web run build
 
 开发时 `npm --prefix web run dev` 把 `/api` 代理到 8770。
 
+桌面应用是包住同一套界面的 Tauri 窗口。它在 `127.0.0.1` 上启动服务再打开页面：
+
+```bash
+cargo run -p robospace-desktop
+```
+
+安装包是 Ubuntu `.deb`、Windows `.msi` 和 macOS `.dmg`。在对应系统上打包：
+
+```bash
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build --config crates/desktop/tauri.conf.json
+```
+
+Ubuntu 需要 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev` 和 `patchelf`。Windows 用 WebView2，macOS 用 WKWebView。`.msi` 和 `.dmg` 要在各自的系统上生成；配置里三个目标都列着。
+
 模型和客人机镜像都是下载的，不放进仓库：
 
 ```bash

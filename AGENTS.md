@@ -15,6 +15,7 @@
 | `crates/core` | YAML、网表、MuJoCo/运动学、CAN、QEMU 计划 |
 | `crates/server` | axum |
 | `crates/app` | `robospace` 二进制 |
+| `crates/desktop` | Tauri 桌面壳，`robospace-desktop`。窗口打开本机 axum |
 | `web/` | Vue 3 + Three.js |
 
 ## 约定
@@ -29,4 +30,5 @@ cargo test -p robospace-core
 cargo test -p robospace-core --features mujoco
 cargo clippy --workspace --all-targets -- -D warnings
 npm --prefix web run build
+cargo run -p robospace-desktop
 ```

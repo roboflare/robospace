@@ -41,6 +41,21 @@ npm --prefix web run build
 
 During development, `npm --prefix web run dev` proxies `/api` to port 8770.
 
+The desktop app is a Tauri window around that same UI. It binds the server on `127.0.0.1` and opens the page there:
+
+```bash
+cargo run -p robospace-desktop
+```
+
+Installers are Ubuntu `.deb`, Windows `.msi`, and macOS `.dmg`. Build the one for the machine you are on:
+
+```bash
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build --config crates/desktop/tauri.conf.json
+```
+
+Ubuntu needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `patchelf`. Windows uses WebView2. macOS uses WKWebView. A `.msi` or `.dmg` is produced on that operating system; this repo's config lists all three targets.
+
 Assets and the guest image are downloaded, not vendored:
 
 ```bash
