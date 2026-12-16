@@ -619,7 +619,13 @@ mod tests {
         let mut link = power_link("wire", "out", "in");
         let backwards = power_link("back", "in", "out");
         assert!(elaborate(&[input.clone(), output.clone()], &[], &[backwards], &[]).is_err());
-        assert!(elaborate(&[input.clone(), usb.clone()], &[feed("in", 5.0)], &[link.clone()], &[]).is_err());
+        assert!(elaborate(
+            &[input.clone(), usb.clone()],
+            &[feed("in", 5.0)],
+            &[link.clone()],
+            &[]
+        )
+        .is_err());
         link.kind = LinkKind::Data;
         link.from.module = "in".into();
         link.to.module = "out".into();
@@ -631,20 +637,43 @@ mod tests {
         blank.ports[0].voltage_v = None;
         let mut matched = power_link("wire", "out", "in");
         let _ = elaborate(&[blank, input.clone()], &[], &[matched.clone()], &[]);
-        let _ = downstream_power(&output, "rail", &[], &[power_link("gone", "out", "missing")]);
+        let _ = downstream_power(
+            &output,
+            "rail",
+            &[],
+            &[power_link("gone", "out", "missing")],
+        );
         let mut high = output.clone();
         high.ports[0].voltage_v = Some(12.0);
         assert!(elaborate(&[high, input.clone()], &[], &[matched.clone()], &[]).is_err());
         matched.resistance_ohm = Some(-1.0);
-        assert!(elaborate(&[output.clone(), input.clone()], &[], &[matched.clone()], &[]).is_err());
+        assert!(elaborate(
+            &[output.clone(), input.clone()],
+            &[],
+            &[matched.clone()],
+            &[]
+        )
+        .is_err());
         matched.resistance_ohm = None;
         let mut second = matched.clone();
         second.id = "other".into();
-        assert!(elaborate(&[output.clone(), input.clone()], &[], &[matched.clone(), second], &[]).is_err());
+        assert!(elaborate(
+            &[output.clone(), input.clone()],
+            &[],
+            &[matched.clone(), second],
+            &[]
+        )
+        .is_err());
 
         let mut unknown = winding();
         unknown.joint = "nope".into();
-        assert!(elaborate(std::slice::from_ref(&input), &[feed("in", 5.0)], &[], &[unknown]).is_err());
+        assert!(elaborate(
+            std::slice::from_ref(&input),
+            &[feed("in", 5.0)],
+            &[],
+            &[unknown]
+        )
+        .is_err());
 
         let close = board("near", BoardKind::Compute, PortKind::PowerIn);
         let mut source = output.clone();

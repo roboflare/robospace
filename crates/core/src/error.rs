@@ -62,7 +62,9 @@ mod tests {
         assert!(adapt_io(Ok(()), Path::new("p")).is_ok());
         assert!(adapt_io(Err(std::io::Error::other("disk")), Path::new("p")).is_err());
         assert_eq!(adapt_io_value(Ok(7), Path::new("p")).unwrap(), 7);
-        assert!(adapt_io_value(Err::<u8, _>(std::io::Error::other("disk")), Path::new("p")).is_err());
+        assert!(
+            adapt_io_value(Err::<u8, _>(std::io::Error::other("disk")), Path::new("p")).is_err()
+        );
         assert!(adapt_display(Ok::<_, &str>(1), "allocating MuJoCo data").is_ok());
         assert!(adapt_display::<(), &str>(Err("full"), "allocating MuJoCo data").is_err());
     }

@@ -172,22 +172,27 @@ pub fn set_pins_for_test(pins: Option<Vec<(String, String)>>) {
 }
 
 fn home_from(home: Option<OsString>) -> PathBuf {
-    home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    home.map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn pins() -> Vec<(String, String)> {
-    PIN_OVERRIDE.with(|slot| slot.borrow().clone()).unwrap_or_else(|| {
-        FILES
-            .iter()
-            .map(|pin| (pin.path.to_string(), pin.sha256.to_string()))
-            .collect()
-    })
+    PIN_OVERRIDE
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| {
+            FILES
+                .iter()
+                .map(|pin| (pin.path.to_string(), pin.sha256.to_string()))
+                .collect()
+        })
 }
 
 fn asset_base() -> String {
-    ASSET_BASE.with(|slot| slot.borrow().clone()).unwrap_or_else(|| {
-        format!("https://raw.githubusercontent.com/{DESCRIPTION_REPO}/{DESCRIPTION_COMMIT}")
-    })
+    ASSET_BASE
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| {
+            format!("https://raw.githubusercontent.com/{DESCRIPTION_REPO}/{DESCRIPTION_COMMIT}")
+        })
 }
 
 pub fn cache_dir() -> PathBuf {
@@ -278,7 +283,10 @@ pub fn fetch_into(root: &Path, pins: &[(String, String)], base: &str) -> Result<
         let mut file =
             File::create(&destination).map_err(|error| Error::io(&destination, error))?;
         let mut reader = response.into_reader();
-        crate::error::adapt_io(std::io::copy(&mut reader, &mut file).map(|_| ()), &destination)?;
+        crate::error::adapt_io(
+            std::io::copy(&mut reader, &mut file).map(|_| ()),
+            &destination,
+        )?;
         crate::error::adapt_io(file.flush(), &destination)?;
         let bytes = crate::error::adapt_io_value(fs::read(&destination), &destination)?;
         let digest = hex_sha256(&bytes);

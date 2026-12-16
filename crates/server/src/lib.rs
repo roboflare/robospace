@@ -328,16 +328,18 @@ mod tests {
         assert_eq!(content_type("a.png"), "application/octet-stream");
         assert_eq!(board_status(Ok(Ok(()))).1, "ok");
         assert_eq!(board_status(Ok(Err("bad".into()))).1, "bad");
-        assert_eq!(
-            board_status(Err(mpsc::RecvError)).1,
-            "no reply"
-        );
+        assert_eq!(board_status(Err(mpsc::RecvError)).1, "no reply");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn http_routes_board_commands_assets_and_the_socket() {
         reset_stops_for_test();
-        let missing = serve(PathBuf::from("/no/such.yaml"), 0, PathBuf::from("missing-web")).await;
+        let missing = serve(
+            PathBuf::from("/no/such.yaml"),
+            0,
+            PathBuf::from("missing-web"),
+        )
+        .await;
         assert!(missing.is_err());
 
         let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -376,15 +378,30 @@ mod tests {
             wait_shutdown(shutdown_rx),
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!server.is_finished(), "server stopped before the first request");
+        assert!(
+            !server.is_finished(),
+            "server stopped before the first request"
+        );
 
-        let health = exchange(address, "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let health = exchange(
+            address,
+            "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(health.contains("200"), "health response: {health:?}");
-        let scene = exchange(address, "GET /api/scene HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let scene = exchange(
+            address,
+            "GET /api/scene HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(scene.contains("200"), "{scene}");
-        let snapshot = exchange(address, "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let snapshot = exchange(
+            address,
+            "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(snapshot.contains("joints"), "{snapshot}");
-        let deck = exchange(address, "GET /api/deck HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let deck = exchange(
+            address,
+            "GET /api/deck HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(deck.contains("text/plain"), "{deck}");
         let up = exchange(
             address,
@@ -406,11 +423,17 @@ mod tests {
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"nope\"}",
         );
         assert!(other.contains("unknown"));
-        let missing_asset = exchange(address, "GET /api/assets/nope.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let missing_asset = exchange(
+            address,
+            "GET /api/assets/nope.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(missing_asset.contains("404"));
         let stl = exchange(address, "GET /api/assets/meshes/base_link.STL HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert!(stl.contains("model/stl"), "{stl}");
-        let xml = exchange(address, "GET /api/assets/mjcf/rpo.xml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let xml = exchange(
+            address,
+            "GET /api/assets/mjcf/rpo.xml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(xml.contains("application/xml"), "{xml}");
         let urdf = exchange(address, "GET /api/assets/urdf/rpo.urdf HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert!(urdf.contains("xml"), "{urdf}");
@@ -422,11 +445,17 @@ mod tests {
             permissions.set_mode(0o000);
             std::fs::set_permissions(&license, permissions).unwrap();
         }
-        let hidden = exchange(address, "GET /api/assets/LICENSE HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let hidden = exchange(
+            address,
+            "GET /api/assets/LICENSE HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(hidden.contains("404"), "{hidden}");
         let png = exchange(address, "GET /api/assets/terrain_assets/terrain_hfield.png HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert!(png.contains("octet-stream"), "{png}");
-        let index = exchange(address, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let index = exchange(
+            address,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         assert!(index.contains("robospace"), "{index}");
 
         async fn wait_shutdown(rx: tokio::sync::oneshot::Receiver<()>) {
@@ -469,11 +498,11 @@ mod tests {
             address,
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"down\"}",
         );
-        assert!(
-            stopped.contains("engine stopped"),
-            "{stopped}"
+        assert!(stopped.contains("engine stopped"), "{stopped}");
+        let page = exchange(
+            address,
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         );
-        let page = exchange(address, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert!(page.contains("404"), "{page}");
         let _ = shutdown_tx.send(());
         server.await.unwrap().unwrap();

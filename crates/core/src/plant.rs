@@ -113,7 +113,10 @@ impl MujocoPlant {
             MjModel::from_xml(path)
                 .map_err(|error| Error::Physics(format!("{}: {error}", path.display())))?
         };
-        let data = crate::error::adapt_display(MjData::try_new(Box::new(model)), "allocating MuJoCo data")?;
+        let data = crate::error::adapt_display(
+            MjData::try_new(Box::new(model)),
+            "allocating MuJoCo data",
+        )?;
         let model = data.model();
         let mut qpos = Vec::new();
         let mut qvel = Vec::new();
@@ -249,7 +252,8 @@ mod tests {
 
     #[test]
     fn missing_mjcf_stays_kinematic_and_a_short_torque_is_zero() {
-        let missing = std::env::temp_dir().join(format!("robospace-missing-{}.xml", std::process::id()));
+        let missing =
+            std::env::temp_dir().join(format!("robospace-missing-{}.xml", std::process::id()));
         let mut plant = Plant::open(Some(&missing), true).unwrap();
         assert_eq!(plant.kind(), "kinematic");
         plant.set_pose(&[0.25]);
@@ -294,7 +298,8 @@ mod tests {
         assert!(!after_newline.contains("floating_base_joint"));
         let _ = compile_sibling(std::path::Path::new("/"), "not xml");
         let _ = std::fs::remove_file(format!(".robospace-{}-fixed.xml", std::process::id()));
-        let rewritten = remove_free_joint("  <joint name=\"floating_base_joint\" type=\"free\"/>\n").unwrap();
+        let rewritten =
+            remove_free_joint("  <joint name=\"floating_base_joint\" type=\"free\"/>\n").unwrap();
         assert!(!rewritten.contains("floating_base_joint"));
         let inline = remove_free_joint("keep <joint name=\"floating_base_joint\"/> tail").unwrap();
         assert!(inline.contains("keep") && inline.contains("tail"));

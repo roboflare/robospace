@@ -215,16 +215,28 @@ mod tests {
         drop(listener);
         let bridge = CanBridge::new();
         let handle = bridge.listen(port).unwrap();
-        bridge.publish_feedback(&[0.2; JOINT_COUNT], &[0.0; JOINT_COUNT], &[0.0; JOINT_COUNT]);
+        bridge.publish_feedback(
+            &[0.2; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+        );
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         thread::sleep(Duration::from_millis(40));
         let mut buf = [0u8; FRAME_LEN];
         let _ = socket.read(&mut buf);
         let _ = socket.write_all(&[0, 0, 4, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
         thread::sleep(Duration::from_millis(40));
-        bridge.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed);
-        bridge.publish_feedback(&[0.3; JOINT_COUNT], &[0.0; JOINT_COUNT], &[0.0; JOINT_COUNT]);
+        bridge
+            .fail_writes
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        bridge.publish_feedback(
+            &[0.3; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+        );
         thread::sleep(Duration::from_millis(40));
         drop(socket);
         bridge.shutdown();

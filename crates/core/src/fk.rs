@@ -439,7 +439,9 @@ mod tests {
         let closed = parse_mjcf_bodies("<body name=\"solo\" pos=\"bad 1 2\"/>");
         assert_eq!(closed[0].name, "solo");
         assert!(closed[0].joint.is_none());
-        let outside = parse_mjcf_bodies("<joint name=\"left_knee_joint\" type=\"hinge\" axis=\"0 0 0\"/><geom mesh=\"none\"/>");
+        let outside = parse_mjcf_bodies(
+            "<joint name=\"left_knee_joint\" type=\"hinge\" axis=\"0 0 0\"/><geom mesh=\"none\"/>",
+        );
         assert!(outside[0].joint.is_none());
         let skipped = parse_mjcf_bodies(
             "<body name=\"parent\" pos=\"0 0 1\"><joint name=\"left_knee_joint\" type=\"hinge\" axis=\"0 0 0\"/><body name=\"child\" pos=\"0 0 0\"/></body>",

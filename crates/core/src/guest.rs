@@ -29,7 +29,9 @@ thread_local! {
 static PATH_GLOBAL: Mutex<Option<OsString>> = Mutex::new(None);
 
 fn lock_path() -> MutexGuard<'static, Option<OsString>> {
-    PATH_GLOBAL.lock().unwrap_or_else(|poison| poison.into_inner())
+    PATH_GLOBAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
 }
 
 pub fn set_board_root_for_test(path: Option<PathBuf>) {
@@ -54,7 +56,8 @@ pub fn set_image_url_for_test(url: Option<String>) {
 }
 
 pub fn home_from(home: Option<OsString>) -> PathBuf {
-    home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    home.map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn board_cache() -> PathBuf {
@@ -137,7 +140,11 @@ pub fn firmware_path() -> Option<PathBuf> {
 }
 
 pub fn accel_name(kvm: bool) -> &'static str {
-    if kvm { "kvm:tcg" } else { "tcg" }
+    if kvm {
+        "kvm:tcg"
+    } else {
+        "tcg"
+    }
 }
 
 fn image_url() -> String {
@@ -564,7 +571,9 @@ mod tests {
         set_path_override_for_test(Some(root.join("empty").into()));
         set_firmware_override_for_test(Some(root.join("missing.fd")));
         let missing = missing_tools();
-        assert!(missing.iter().any(|item| item.contains("qemu-system-aarch64")));
+        assert!(missing
+            .iter()
+            .any(|item| item.contains("qemu-system-aarch64")));
         assert!(missing.iter().any(|item| item.contains("AAVMF")));
         assert!(missing.iter().any(|item| item.contains("Ubuntu image")));
         assert!(GuestProcess::spawn(&guest(), 1, 2).is_err());
@@ -730,7 +739,10 @@ mod tests {
 
         let ssh = bin.join("ssh");
         fs::write(&ssh, b"not a program").unwrap();
-        assert!(ssh_exec(&config, "true").unwrap_err().to_string().contains("ssh"));
+        assert!(ssh_exec(&config, "true")
+            .unwrap_err()
+            .to_string()
+            .contains("ssh"));
     }
 
     #[test]
@@ -748,7 +760,11 @@ mod tests {
             .expect("cloud-localds should exit");
         assert!(error.to_string().contains("cloud-localds"));
 
-        executable(&bin, "cloud-localds", "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n");
+        executable(
+            &bin,
+            "cloud-localds",
+            "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
+        );
         fs::write(bin.join("qemu-system-aarch64"), b"not executable").unwrap();
         let error = GuestProcess::spawn(&guest(), 1, 2)
             .err()
@@ -756,11 +772,7 @@ mod tests {
         assert!(error.to_string().contains("qemu"));
 
         fs::remove_file(key_path().with_extension("pub")).unwrap();
-        executable(
-            &bin,
-            "qemu-system-aarch64",
-            "#!/bin/sh\nexit 0\n",
-        );
+        executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
         let error = write_seed(1, 2).unwrap_err();
         assert!(error.to_string().contains("pub"));
 
@@ -785,7 +797,10 @@ mod tests {
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
         executable(&bin, "ssh-keygen", "#!/bin/sh\nexit 3\n");
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
-        assert!(write_seed(1, 2).unwrap_err().to_string().contains("ssh-keygen"));
+        assert!(write_seed(1, 2)
+            .unwrap_err()
+            .to_string()
+            .contains("ssh-keygen"));
 
         let root = temp("write-seed");
         let bin = root.join("bin");
@@ -804,7 +819,10 @@ mod tests {
         assert!(write_seed(1, 2).is_err());
         let _ = fs::remove_dir(board_cache().join("user-data"));
         skip_tool_once("cloud-localds");
-        assert!(write_seed(1, 2).unwrap_err().to_string().contains("cloud-localds"));
+        assert!(write_seed(1, 2)
+            .unwrap_err()
+            .to_string()
+            .contains("cloud-localds"));
 
         let blocked = temp("seed-parent");
         let file = blocked.join("file");

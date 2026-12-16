@@ -625,7 +625,10 @@ mod tests {
         let engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
         assert_eq!(engine.scene().mesh_status, "approximate");
         assert!(!engine.warning().is_empty());
-        assert!(engine.doctor_lines().iter().any(|line| line.contains("missing")));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("missing")));
         engine.health();
 
         let root = temp("partial");
@@ -686,9 +689,13 @@ mod tests {
         });
         let mut engine = Engine::open(system, true).unwrap();
         let mut can_socket = TcpStream::connect(("127.0.0.1", can)).unwrap();
-        can_socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        can_socket
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         let mut imu_socket = TcpStream::connect(("127.0.0.1", imu)).unwrap();
-        imu_socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        imu_socket
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         engine.tick();
         engine.tick();
         let joint = &engine.snapshot().joints[knee_index()];
@@ -706,7 +713,10 @@ mod tests {
         engine.tick();
         std::fs::write(robospace_spice::mock_mode_path(), "vecnull\n").unwrap();
         engine.tick();
-        assert!(engine.doctor_lines().iter().any(|line| line.contains("found")));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("found")));
         std::fs::write(robospace_spice::mock_mode_path(), "cmd\n").unwrap();
         engine.system.circuit.windings[0].resistance_ohm = 0.5;
         engine.tick();
@@ -751,13 +761,21 @@ mod tests {
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nsleep 2\n");
-        executable(&bin, "cloud-localds", "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n");
+        executable(
+            &bin,
+            "cloud-localds",
+            "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
+        );
         executable(
             &bin,
             "ssh-keygen",
             "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ] && [ $# -gt 0 ]; do shift; done\nshift\ntouch \"$1\"\necho key > \"$1.pub\"\nexit 0\n",
         );
-        executable(&bin, "ssh", "#!/bin/sh\ncode=$(cat \"$(dirname \"$0\")/ssh-code\")\nexit \"$code\"\n");
+        executable(
+            &bin,
+            "ssh",
+            "#!/bin/sh\ncode=$(cat \"$(dirname \"$0\")/ssh-code\")\nexit \"$code\"\n",
+        );
         std::fs::write(bin.join("ssh-code"), b"0\n").unwrap();
         std::fs::write(root.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
         std::fs::write(root.join("fw.fd"), b"fw").unwrap();
@@ -779,7 +797,11 @@ mod tests {
         engine.board_up().unwrap();
         std::thread::sleep(Duration::from_millis(80));
         assert_eq!(engine.snapshot().guest, GuestPhase::Ubuntu);
-        engine.inject_for_test(0, crate::joints::motor_id(knee_index()), [1, 2, 3, 4, 5, 6, 7, 8]);
+        engine.inject_for_test(
+            0,
+            crate::joints::motor_id(knee_index()),
+            [1, 2, 3, 4, 5, 6, 7, 8],
+        );
         assert_eq!(engine.snapshot().guest, GuestPhase::Motion);
         engine.board_exec("true").unwrap();
         std::fs::write(bin.join("ssh-code"), b"1\n").unwrap();

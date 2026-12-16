@@ -40,7 +40,9 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Process-wide lock for tests that swap the ngspice library.
 pub fn test_guard() -> MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// `Some` empty path forces the library to look missing. `None` searches the system.
@@ -75,7 +77,11 @@ pub fn compile_mock_library() -> std::io::Result<PathBuf> {
         return Ok(output);
     }
     let status = std::process::Command::new("rustc")
-        .args(["--edition=2021", "--crate-type=cdylib", "--crate-name=ngspice_mock"])
+        .args([
+            "--edition=2021",
+            "--crate-type=cdylib",
+            "--crate-name=ngspice_mock",
+        ])
         .arg(&source)
         .arg("-o")
         .arg(&output)
@@ -463,11 +469,7 @@ mod tests {
     }
 
     fn deck(title: &str) -> Vec<String> {
-        vec![
-            title.into(),
-            "V1 n1 0 DC 1".into(),
-            ".end".into(),
-        ]
+        vec![title.into(), "V1 n1 0 DC 1".into(), ".end".into()]
     }
 
     #[test]
@@ -515,7 +517,10 @@ mod tests {
             #[no_mangle] pub unsafe extern "C" fn ngSpice_Init_Sync(_: Option<GetVsrcFn>, _: *mut c_void, _: *mut c_void, _: *mut c_int, _: *mut c_void) -> c_int { 0 }
         "#;
         set_library_override(Some(partial("init_sync", sync)));
-        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Command"));
+        assert!(load_api()
+            .unwrap_err()
+            .to_string()
+            .contains("ngSpice_Command"));
 
         let command_src = r#"
             #[no_mangle] pub unsafe extern "C" fn ngSpice_Init_Sync(_: Option<GetVsrcFn>, _: *mut c_void, _: *mut c_void, _: *mut c_int, _: *mut c_void) -> c_int { 0 }
@@ -530,16 +535,25 @@ mod tests {
             #[no_mangle] pub unsafe extern "C" fn ngSpice_Circ(_: *mut *mut c_char) -> c_int { 0 }
         "#;
         set_library_override(Some(partial("init_circ", circ)));
-        assert!(load_api().unwrap_err().to_string().contains("ngGet_Vec_Info"));
+        assert!(load_api()
+            .unwrap_err()
+            .to_string()
+            .contains("ngGet_Vec_Info"));
 
         let mock = compile_mock_library().unwrap();
         let again = compile_mock_library().unwrap();
         assert_eq!(mock, again);
         set_library_override(Some(mock));
         set_mode("init");
-        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Init returned"));
+        assert!(load_api()
+            .unwrap_err()
+            .to_string()
+            .contains("ngSpice_Init returned"));
         set_mode("sync");
-        assert!(load_api().unwrap_err().to_string().contains("ngSpice_Init_Sync returned"));
+        assert!(load_api()
+            .unwrap_err()
+            .to_string()
+            .contains("ngSpice_Init_Sync returned"));
 
         set_mode("ok");
         let mut external = HashMap::from([("Vcmd_Test".into(), 1.5)]);
@@ -555,13 +569,17 @@ mod tests {
         let empty = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap();
         assert!(empty.is_empty());
         set_mode("vecnoreal");
-        assert!(operating_point(&deck("first"), &external, &["v(node)".into()])
-            .unwrap()
-            .is_empty());
+        assert!(
+            operating_point(&deck("first"), &external, &["v(node)".into()])
+                .unwrap()
+                .is_empty()
+        );
         set_mode("veclen0");
-        assert!(operating_point(&deck("first"), &external, &["v(node)".into()])
-            .unwrap()
-            .is_empty());
+        assert!(
+            operating_point(&deck("first"), &external, &["v(node)".into()])
+                .unwrap()
+                .is_empty()
+        );
 
         set_mode("circ");
         let error = operating_point(&deck("second"), &external, &["v(node)".into()]).unwrap_err();

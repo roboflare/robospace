@@ -361,19 +361,36 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("no/such"));
         assert!(execute(Cli::parse_from([
-            "robospace", "--config", "/no/such.yaml", "elaborate",
+            "robospace",
+            "--config",
+            "/no/such.yaml",
+            "elaborate",
         ]))
         .is_err());
         assert!(execute(Cli::parse_from([
-            "robospace", "--config", "/no/such.yaml", "run", "--duration", "0",
+            "robospace",
+            "--config",
+            "/no/such.yaml",
+            "run",
+            "--duration",
+            "0",
         ]))
         .is_err());
         assert!(execute(Cli::parse_from([
-            "robospace", "--config", "/no/such.yaml", "board", "up",
+            "robospace",
+            "--config",
+            "/no/such.yaml",
+            "board",
+            "up",
         ]))
         .is_err());
         assert!(execute(Cli::parse_from([
-            "robospace", "--config", "/no/such.yaml", "board", "exec", "true",
+            "robospace",
+            "--config",
+            "/no/such.yaml",
+            "board",
+            "exec",
+            "true",
         ]))
         .is_err());
 
@@ -398,7 +415,10 @@ mod tests {
             "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4".into(),
         )]));
         assert!(execute(Cli::parse_from([
-            "robospace", "assets", "fetch", "roboto-origin"
+            "robospace",
+            "assets",
+            "fetch",
+            "roboto-origin"
         ]))
         .is_err());
 
@@ -424,7 +444,10 @@ mod tests {
         .unwrap();
         robospace_core::assets::fail_verify_once_for_test();
         assert!(execute(Cli::parse_from([
-            "robospace", "assets", "fetch", "roboto-origin",
+            "robospace",
+            "assets",
+            "fetch",
+            "roboto-origin",
         ]))
         .is_err());
 
@@ -455,8 +478,16 @@ mod tests {
 
         let bin = board.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        executable(&bin, "qemu-system-aarch64", "#!/bin/sh\necho Ubuntu >&2\nsleep 2\n");
-        executable(&bin, "cloud-localds", "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n");
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\necho Ubuntu >&2\nsleep 2\n",
+        );
+        executable(
+            &bin,
+            "cloud-localds",
+            "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
+        );
         executable(
             &bin,
             "ssh-keygen",
@@ -536,10 +567,7 @@ motion: motion.yaml
         let _reset = Reset;
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port().to_string();
-        let error = execute(Cli::parse_from([
-            "robospace", "serve", "--port", &port,
-        ]))
-        .unwrap_err();
+        let error = execute(Cli::parse_from(["robospace", "serve", "--port", &port])).unwrap_err();
         assert!(error.to_string().contains("address") || error.to_string().contains("Addr"));
         drop(held);
 

@@ -801,7 +801,10 @@ bridge: { can_port: 1, imu_port: 2 }
             "circuit:\n  modules:\n    - { id: other, file: board.yaml }\nmotion: motion.yaml\n",
         )
         .unwrap();
-        assert!(load_system(&root.join("system.yaml")).unwrap_err().to_string().contains("id"));
+        assert!(load_system(&root.join("system.yaml"))
+            .unwrap_err()
+            .to_string()
+            .contains("id"));
         fs::write(
             root.join("system.yaml"),
             r#"
@@ -847,14 +850,33 @@ motion: motion.yaml
 "#
             )
         };
-        fs::write(root.join("system.yaml"), winding("left_knee_joint", "0", "0.1", "test")).unwrap();
+        fs::write(
+            root.join("system.yaml"),
+            winding("left_knee_joint", "0", "0.1", "test"),
+        )
+        .unwrap();
         assert!(load_system(&root.join("system.yaml")).is_err());
-        fs::write(root.join("system.yaml"), winding("left_knee_joint", "1", "0", "test")).unwrap();
+        fs::write(
+            root.join("system.yaml"),
+            winding("left_knee_joint", "1", "0", "test"),
+        )
+        .unwrap();
         assert!(load_system(&root.join("system.yaml")).is_err());
-        fs::write(root.join("system.yaml"), winding("not-a-joint", "1", "0.1", "test")).unwrap();
+        fs::write(
+            root.join("system.yaml"),
+            winding("not-a-joint", "1", "0.1", "test"),
+        )
+        .unwrap();
         assert!(load_system(&root.join("system.yaml")).is_err());
-        fs::write(root.join("system.yaml"), winding("left_knee_joint", "1", "0.1", "test")).unwrap();
-        assert_eq!(load_system(&root.join("system.yaml")).unwrap().boards[0].id, "tiny");
+        fs::write(
+            root.join("system.yaml"),
+            winding("left_knee_joint", "1", "0.1", "test"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_system(&root.join("system.yaml")).unwrap().boards[0].id,
+            "tiny"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
