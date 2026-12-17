@@ -84,12 +84,17 @@ pub struct QemuRequest<'a> {
 }
 
 pub fn qemu_argv(request: &QemuRequest<'_>) -> Vec<String> {
-    vec![
+    let mut argv = vec![
         "qemu-system-aarch64".into(),
         "-machine".into(),
         "virt".into(),
-        "-accel".into(),
-        request.accel.into(),
+    ];
+    // `-accel` takes one name. `kvm:tcg` is only valid on `-machine accel=`.
+    for name in request.accel.split(':').filter(|name| !name.is_empty()) {
+        argv.push("-accel".into());
+        argv.push(name.to_string());
+    }
+    argv.extend([
         "-cpu".into(),
         request.guest.cpu.clone(),
         "-smp".into(),
@@ -122,7 +127,8 @@ pub fn qemu_argv(request: &QemuRequest<'_>) -> Vec<String> {
         "stdio".into(),
         "-monitor".into(),
         "none".into(),
-    ]
+    ]);
+    argv
 }
 
 pub fn firmware_path() -> Option<PathBuf> {
@@ -483,6 +489,20 @@ mod tests {
         assert!(joined.contains("-cpu cortex-a55"));
         assert!(joined.contains("hostfwd=tcp::2222-:22"));
         assert!(joined.contains("-accel tcg"));
+        let kvm = qemu_argv(&QemuRequest {
+            guest: &guest,
+            image: Path::new("disk.img"),
+            firmware: Path::new("AAVMF_CODE.fd"),
+            seed: Path::new("seed.img"),
+            accel: "kvm:tcg",
+        });
+        assert!(kvm
+            .windows(2)
+            .any(|pair| pair[0] == "-accel" && pair[1] == "kvm"));
+        assert!(kvm
+            .windows(2)
+            .any(|pair| pair[0] == "-accel" && pair[1] == "tcg"));
+        assert!(!kvm.iter().any(|arg| arg == "kvm:tcg"));
     }
 
     struct Reset;
