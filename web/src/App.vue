@@ -14,6 +14,7 @@ const circuitCanvas = ref<HTMLCanvasElement | null>(null);
 const motionCanvas = ref<HTMLCanvasElement | null>(null);
 
 let socket: WebSocket | null = null;
+let reconnect = 0;
 let circuitView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let motionView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let frame = 0;
@@ -26,18 +27,27 @@ async function loadScene() {
 }
 
 function connect() {
+  window.clearTimeout(reconnect);
+  const previous = socket;
+  if (previous) {
+    previous.onclose = null;
+    previous.close();
+  }
   const protocol = location.protocol === "https:" ? "wss" : "ws";
-  socket = new WebSocket(`${protocol}://${location.host}/api/stream`);
-  socket.onopen = () => {
-    status.value = "connected";
+  const next = new WebSocket(`${protocol}://${location.host}/api/stream`);
+  socket = next;
+  next.onopen = () => {
+    if (socket === next) status.value = "connected";
   };
-  socket.onmessage = (event) => {
+  next.onmessage = (event) => {
+    if (socket !== next) return;
     snap.value = JSON.parse(event.data as string) as Snapshot;
     draw();
   };
-  socket.onclose = () => {
+  next.onclose = () => {
+    if (socket !== next) return;
     status.value = "reconnecting";
-    window.setTimeout(connect, 1000);
+    reconnect = window.setTimeout(connect, 1000);
   };
 }
 
@@ -139,7 +149,12 @@ onMounted(async () => {
 
 onUnmounted(() => {
   cancelAnimationFrame(frame);
-  socket?.close();
+  window.clearTimeout(reconnect);
+  if (socket) {
+    socket.onclose = null;
+    socket.close();
+    socket = null;
+  }
   circuitView?.dispose();
   motionView?.dispose();
 });

@@ -261,7 +261,9 @@ async fn stream(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> imp
     let mut rx = state.tx.subscribe();
     upgrade.on_upgrade(move |mut socket| async move {
         while let Ok(text) = rx.recv().await {
-            let _ = socket.send(Message::Text(text.into())).await;
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
             if STREAM_STOP.swap(false, Ordering::Relaxed) {
                 break;
             }
