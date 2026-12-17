@@ -80,4 +80,4 @@ sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils 
 - 不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
 - 电路是集总平均模型：电阻、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
-- 描述包缺失时，三维视图是近似骨架，并会标明。
+- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。

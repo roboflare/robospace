@@ -5,7 +5,7 @@
 //! approximate, so a missing mesh bundle is not presented as the product CAD.
 
 use crate::joints::{joint_index, JOINT_COUNT, JOINT_NAMES};
-use crate::protocol::LinkSegment;
+use crate::protocol::{BodyPose, LinkSegment};
 
 #[derive(Debug, Clone)]
 pub struct BodyNode {
@@ -349,10 +349,9 @@ fn parse_vec3(text: &str) -> [f32; 3] {
     values
 }
 
-pub fn forward(nodes: &[BodyNode], q: &[f32]) -> Vec<LinkSegment> {
+fn place(nodes: &[BodyNode], q: &[f32]) -> (Vec<[f32; 3]>, Vec<Mat3>) {
     let mut origin = vec![[0.0_f32; 3]; nodes.len()];
     let mut rotation = vec![Mat3::id(); nodes.len()];
-    let mut segments = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let (parent_pos, parent_rot) = node
             .parent
@@ -363,9 +362,18 @@ pub fn forward(nodes: &[BodyNode], q: &[f32]) -> Vec<LinkSegment> {
             .joint
             .and_then(|joint| q.get(joint).copied())
             .unwrap_or(0.0);
-        let rot = parent_rot.mul(axis_angle(node.axis, angle));
         origin[index] = translated;
-        rotation[index] = rot;
+        rotation[index] = parent_rot.mul(axis_angle(node.axis, angle));
+    }
+    (origin, rotation)
+}
+
+pub fn forward(nodes: &[BodyNode], q: &[f32]) -> Vec<LinkSegment> {
+    let (origin, rotation) = place(nodes, q);
+    let mut segments = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let translated = origin[index];
+        let rot = rotation[index];
         let tip = if let Some(child) = nodes.iter().position(|other| other.parent == Some(index)) {
             add(translated, rot.mul_vec(nodes[child].local))
         } else {
@@ -381,6 +389,33 @@ pub fn forward(nodes: &[BodyNode], q: &[f32]) -> Vec<LinkSegment> {
     }
     let _ = JOINT_NAMES;
     segments
+}
+
+/// Body frames for the STL view. `rotation` is row-major in the MJCF frame.
+pub fn body_poses(nodes: &[BodyNode], q: &[f32]) -> Vec<BodyPose> {
+    let (origin, rotation) = place(nodes, q);
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            let matrix = rotation[index];
+            BodyPose {
+                name: node.name.clone(),
+                position: origin[index],
+                rotation: [
+                    matrix.0[0][0],
+                    matrix.0[0][1],
+                    matrix.0[0][2],
+                    matrix.0[1][0],
+                    matrix.0[1][1],
+                    matrix.0[1][2],
+                    matrix.0[2][0],
+                    matrix.0[2][1],
+                    matrix.0[2][2],
+                ],
+            }
+        })
+        .collect()
 }
 
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -411,6 +446,36 @@ mod tests {
                 .to
         };
         assert!((foot(&straight)[0] - foot(&bent)[0]).abs() > 0.01);
+    }
+
+    #[test]
+    fn yaw_turns_the_child_frame() {
+        let nodes = vec![
+            BodyNode {
+                name: "root".into(),
+                parent: None,
+                joint: Some(0),
+                axis: [0.0, 0.0, 1.0],
+                local: [0.0, 0.0, 1.0],
+                mesh: None,
+            },
+            BodyNode {
+                name: "child".into(),
+                parent: Some(0),
+                joint: None,
+                axis: [0.0, 0.0, 1.0],
+                local: [0.0, 0.2, 0.0],
+                mesh: None,
+            },
+        ];
+        let mut q = [0.0; JOINT_COUNT];
+        q[0] = std::f32::consts::FRAC_PI_2;
+        let poses = body_poses(&nodes, &q);
+        assert!((poses[0].position[2] - 1.0).abs() < 1e-5);
+        assert!((poses[0].rotation[1] + 1.0).abs() < 1e-5);
+        assert!((poses[1].position[0] + 0.2).abs() < 1e-4);
+        assert!(poses[1].position[1].abs() < 1e-4);
+        assert!((poses[1].position[2] - 1.0).abs() < 1e-4);
     }
 
     #[test]

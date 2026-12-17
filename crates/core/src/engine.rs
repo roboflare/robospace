@@ -323,6 +323,7 @@ impl Engine {
             ssh,
             joints,
             links: fk::forward(&self.bodies, self.plant.positions()),
+            bodies: fk::body_poses(&self.bodies, self.plant.positions()),
             nodes,
             wires,
         }
@@ -648,6 +649,11 @@ mod tests {
         std::fs::write(&mjcf, hinge_xml()).unwrap();
         let loaded = Engine::open(load_system(&config()).unwrap(), false).unwrap();
         assert_eq!(loaded.scene().mesh_status, "loaded");
+        assert!(loaded
+            .snapshot()
+            .bodies
+            .iter()
+            .any(|body| body.name.contains("left_knee")));
         let board = temp("tools");
         let bin = board.join("bin");
         std::fs::create_dir_all(&bin).unwrap();

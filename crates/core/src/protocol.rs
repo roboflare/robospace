@@ -55,6 +55,14 @@ pub struct LinkSegment {
     pub to: [f32; 3],
 }
 
+/// One MJCF body. `rotation` is row-major in the description frame (Z up).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BodyPose {
+    pub name: String,
+    pub position: [f32; 3],
+    pub rotation: [f32; 9],
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeState {
     pub id: String,
@@ -131,6 +139,7 @@ pub struct Snapshot {
     pub ssh: String,
     pub joints: Vec<JointState>,
     pub links: Vec<LinkSegment>,
+    pub bodies: Vec<BodyPose>,
     pub nodes: Vec<NodeState>,
     pub wires: Vec<WireState>,
 }

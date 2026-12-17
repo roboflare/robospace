@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { guestLabel, type ModuleView, type Scene, type Snapshot } from "./types";
+import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import { guestLabel, type BodyPose, type ModuleView, type Scene, type Snapshot } from "./types";
 
 interface View {
   update(scene: Scene, snap: Snapshot): void;
@@ -158,6 +159,57 @@ function up(point: [number, number, number]): THREE.Vector3 {
   return new THREE.Vector3(point[0], point[2], -point[1]);
 }
 
+function mul3(left: number[][], right: number[][]): number[][] {
+  return [0, 1, 2].map((row) =>
+    [0, 1, 2].map(
+      (col) =>
+        left[row][0] * right[0][col] + left[row][1] * right[1][col] + left[row][2] * right[2][col],
+    ),
+  );
+}
+
+// MJCF is Z-up. Three.js is Y-up: (x, y, z) -> (x, z, -y).
+function bodyMatrix(pose: BodyPose): THREE.Matrix4 {
+  const r = pose.rotation;
+  const rotation = [
+    [r[0] ?? 1, r[1] ?? 0, r[2] ?? 0],
+    [r[3] ?? 0, r[4] ?? 1, r[5] ?? 0],
+    [r[6] ?? 0, r[7] ?? 0, r[8] ?? 1],
+  ];
+  const change = [
+    [1, 0, 0],
+    [0, 0, 1],
+    [0, -1, 0],
+  ];
+  const changeT = [
+    [1, 0, 0],
+    [0, 0, -1],
+    [0, 1, 0],
+  ];
+  const turned = mul3(change, mul3(rotation, changeT));
+  const position = up(pose.position);
+  const matrix = new THREE.Matrix4();
+  matrix.set(
+    turned[0][0],
+    turned[0][1],
+    turned[0][2],
+    position.x,
+    turned[1][0],
+    turned[1][1],
+    turned[1][2],
+    position.y,
+    turned[2][0],
+    turned[2][1],
+    turned[2][2],
+    position.z,
+    0,
+    0,
+    0,
+    1,
+  );
+  return matrix;
+}
+
 export function mountMotion(canvas: HTMLCanvasElement): View {
   const gl = renderer(canvas, 0x141820);
   const scene3 = new THREE.Scene();
@@ -176,9 +228,66 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
   ground.rotation.x = -Math.PI / 2;
   scene3.add(ground);
   const sticks = new THREE.Group();
-  scene3.add(sticks);
+  const meshes = new THREE.Group();
+  scene3.add(sticks, meshes);
+  const loader = new STLLoader();
+  let meshKey = "";
+  let meshReady = false;
+  let framed = false;
 
-  const update = (_scene: Scene, snap: Snapshot) => {
+  const frameMeshes = () => {
+    fit(gl, camera);
+    meshes.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(meshes);
+    if (box.isEmpty()) return;
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const vertical = (camera.fov * Math.PI) / 180;
+    const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * camera.aspect);
+    const distance = (sphere.radius / Math.sin(Math.min(vertical, horizontal) / 2)) * 1.7;
+    const offset = new THREE.Vector3(0.55, 0.22, 0.8).normalize().multiplyScalar(distance);
+    controls.target.copy(sphere.center);
+    camera.position.copy(sphere.center).add(offset);
+    framed = true;
+  };
+
+  const loadMeshes = (scene: Scene) => {
+    const key = scene.meshes.map((item) => item.url).join("\n");
+    if (key === meshKey) return;
+    meshKey = key;
+    meshReady = false;
+    framed = false;
+    meshes.clear();
+    let pending = scene.meshes.length;
+    scene.meshes.forEach((item) => {
+      loader.load(
+        item.url,
+        (geometry) => {
+          if (key !== meshKey) {
+            geometry.dispose();
+            return;
+          }
+          geometry.rotateX(-Math.PI / 2);
+          geometry.computeVertexNormals();
+          const part = new THREE.Mesh(
+            geometry,
+            new THREE.MeshStandardMaterial({ color: 0xc5c9ce, metalness: 0.15, roughness: 0.55 }),
+          );
+          part.name = item.body;
+          part.matrixAutoUpdate = false;
+          meshes.add(part);
+          pending -= 1;
+          if (pending === 0) meshReady = true;
+        },
+        undefined,
+        () => {
+          pending -= 1;
+          if (pending === 0 && meshes.children.length > 0) meshReady = true;
+        },
+      );
+    });
+  };
+
+  const drawSticks = (snap: Snapshot) => {
     sticks.clear();
     snap.links.forEach((link) => {
       const start = up(link.from);
@@ -194,10 +303,44 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
       joint.position.copy(start);
       sticks.add(joint);
     });
+  };
+
+  const update = (scene: Scene, snap: Snapshot) => {
+    const useMeshes = scene.mesh_status === "loaded" && scene.meshes.length > 0;
+    if (useMeshes) {
+      loadMeshes(scene);
+      sticks.clear();
+      snap.bodies.forEach((pose) => {
+        const part = meshes.getObjectByName(pose.name);
+        if (!part) return;
+        part.matrix.copy(bodyMatrix(pose));
+        part.matrixWorldNeedsUpdate = true;
+      });
+      if (!framed && meshReady) frameMeshes();
+    } else {
+      meshKey = "";
+      meshReady = false;
+      framed = false;
+      meshes.clear();
+      drawSticks(snap);
+    }
+    if (useMeshes && !meshReady) drawSticks(snap);
     fit(gl, camera);
     controls.update();
     gl.render(scene3, camera);
   };
 
-  return { update, dispose: () => gl.dispose() };
+  return {
+    update,
+    dispose() {
+      meshes.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const material = mesh.material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material?.dispose();
+      });
+      gl.dispose();
+    },
+  };
 }

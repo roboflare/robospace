@@ -26,6 +26,11 @@ export interface SceneWire {
   to_m: [number, number, number];
 }
 
+export interface MeshView {
+  body: string;
+  url: string;
+}
+
 export interface Scene {
   robot: string;
   plant: string;
@@ -34,6 +39,7 @@ export interface Scene {
   modules: ModuleView[];
   wires: SceneWire[];
   joints: string[];
+  meshes: MeshView[];
 }
 
 export interface JointState {
@@ -48,6 +54,12 @@ export interface LinkSegment {
   name: string;
   from: [number, number, number];
   to: [number, number, number];
+}
+
+export interface BodyPose {
+  name: string;
+  position: [number, number, number];
+  rotation: number[];
 }
 
 export interface NodeState {
@@ -72,6 +84,7 @@ export interface Snapshot {
   ssh: string;
   joints: JointState[];
   links: LinkSegment[];
+  bodies: BodyPose[];
   nodes: NodeState[];
   wires: WireState[];
 }

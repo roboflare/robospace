@@ -20,5 +20,5 @@
 ## 需要本机额外软件才能现场看的部分
 
 - [ ] `apt install libngspice0` 之后，示例配置的导线电流非零。
-- [ ] `robospace assets fetch roboto-origin` 之后，用真实 `rpo.xml` 网格替换近似骨架。
+- [x] `robospace assets fetch roboto-origin` 之后，用真实 `rpo.xml` 网格替换近似骨架。
 - [ ] `robospace board fetch && robospace board up` 之后 SSH 进入 Ubuntu，再在客人机里安装并启动 `roboparty_deploy`。
