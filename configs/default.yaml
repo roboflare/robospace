@@ -1,9 +1,28 @@
+# RDK X5 and the ROBOTO ORIGIN tri-in-one board, shown together.
+# The Type-C 5 V output feeds the compute board, and USB2CAN carries can0-can3.
 circuit:
   modules:
+    - { id: battery, file: boards/battery.yaml }
+    - { id: tri_one, file: boards/tri_one.yaml }
     - { id: rdk_x5, file: boards/rdk_x5.yaml }
   feeds:
-    - module: rdk_x5
-      port: usbc_power
-      voltage_v: 5.0
-      source: "ideal 5 V while the tri-in-one board is not linked"
+    - module: battery
+      port: xt60
+      voltage_v: 48.0
+      source: "ROBOTO ORIGIN 48 V pack, ideal cell behind the XT60 wire"
+  links:
+    - id: battery_xt60
+      kind: power
+      from: { module: battery, port: xt60 }
+      to: { module: tri_one, port: xt60_in }
+      resistance_ohm: 0.02
+    - id: typec_5v
+      kind: power
+      from: { module: tri_one, port: usbc_5v }
+      to: { module: rdk_x5, port: usbc_power }
+      resistance_ohm: 0.02
+    - id: usb_can
+      kind: data
+      from: { module: tri_one, port: usbc_can }
+      to: { module: rdk_x5, port: usb_host }
 motion: robots/roboto_origin.yaml

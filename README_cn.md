@@ -8,13 +8,13 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 
 ## 默认跑什么
 
-- 电气 / 电路：D-Robotics RDK X5。Type-C 5 V 由理想源馈电，负载用待机功耗。
+- 电气 / 电路：D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的 USB。这个网表里没有理想 5 V 源。
 - 运动：ROBOTO ORIGIN，固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
 - 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
 
 ## 扩展电路
 
-板卡是 YAML 模块。系统文件列出模块、理想馈电和连线。[`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml) 加上 ROBOTO ORIGIN 三合一板：
+板卡是 YAML 模块。系统文件列出模块、理想馈电和连线。默认系统和 [`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml) 的接法是：
 
 - 48 V 电池接到 `tri_one.xt60_in`
 - `tri_one.usbc_5v` 接到 `rdk_x5.usbc_power`（理想 5 V 馈电去掉）

@@ -47,8 +47,30 @@ mod system_tests {
     }
 
     #[test]
-    fn default_deck_is_only_the_rdk_x5() {
+    fn default_deck_shows_the_rdk_and_the_tri_one_board() {
         let engine = load("default.yaml");
+        let deck = engine.deck();
+        let scene = engine.scene();
+        let ids: Vec<_> = scene
+            .modules
+            .iter()
+            .map(|module| module.id.as_str())
+            .collect();
+        assert_eq!(ids, ["battery", "tri_one", "rdk_x5"]);
+        assert!(deck.contains("vsense_typec_5v"));
+        assert!(deck.contains("tri_one_rail5v"));
+        assert!(!deck.contains("vfeed_rdk_x5"));
+        assert_eq!(engine.scene().can_path, "tri_one");
+        assert!(engine
+            .scene()
+            .wires
+            .iter()
+            .any(|wire| wire.id == "usb_can" && wire.kind == "data"));
+    }
+
+    #[test]
+    fn lone_rdk_keeps_the_ideal_five_volt_feed() {
+        let engine = load("examples/rdk_x5_only.yaml");
         let deck = engine.deck();
         assert!(deck.contains("vfeed_rdk_x5_usbc_power"));
         assert!(!deck.contains("tri_one"));

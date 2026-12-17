@@ -6,9 +6,9 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 
 | 编号 | 需求 |
 | --- | --- |
-| FR-01 | 电气默认是 RDK X5。YAML 描述轨、端口、功耗和示意外形。5 V 入口在没有上游板时由理想源馈电。 |
+| FR-01 | 默认系统同时展示 RDK X5 和 ROBOTO ORIGIN 三合一板。YAML 描述轨、端口、功耗和示意外形。单独的 RDK X5 在没有上游板时，5 V 入口由理想源馈电。 |
 | FR-02 | 电路模块可叠加。连线把 `power_out` 接到 `power_in`，中间是导线电阻；数据连线把 USB 接到 USB。同一电源输入不能被喂两次。电压不符、悬空输入、未知端口都拒绝启动。 |
-| FR-03 | 示例把 ROBOTO ORIGIN 三合一板接到默认 RDK X5：48 V 进 XT60，Type-C 5 V 进 RDK，USB2CAN 进 RDK USB。接上之后理想 5 V 源消失。 |
+| FR-03 | 默认把 ROBOTO ORIGIN 三合一板接到 RDK X5：48 V 进 XT60，Type-C 5 V 进 RDK，USB2CAN 进 RDK USB。接上之后理想 5 V 源消失。 |
 | FR-04 | 网表交给系统里的 libngspice 做工作点。库缺失时运动仍可跑，`doctor` 说明电压不可用。 |
 | FR-05 | 运动默认是 ROBOTO ORIGIN。结构用 `rpo_description` commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019` 的 `mjcf/rpo.xml`，逐文件 SHA-256，不把网格写进仓库。 |
 | FR-06 | 物理后端是 MuJoCo，固定基座。模型不在缓存里时用同名关节的运动学积分，并标明不是网格。 |
@@ -27,7 +27,8 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 
 ## 验收
 
-- 默认 deck 只有 RDK X5，含理想 5 V 馈电，不含三合一板节点。
+- 默认 deck 含 RDK X5、三合一板和 48 V 电池；含 Type-C 导线，不含 `vfeed_rdk_x5`；USB-CAN 出现在场景里，不出现在网表器件里。
+- 单独的 RDK X5 配置含理想 5 V 馈电，不含三合一板节点。
 - 示例 deck 含 Type-C 导线，不含 `vfeed_rdk_x5`；USB-CAN 出现在场景里，不出现在网表器件里。
 - 重复馈电、电压不符、悬空 `power_in`、未知关节名都报错。
 - 注入一帧达妙位置命令后，膝关节离开保持角，且该关节所有者变为 `board`，其他关节仍是 `hold`。

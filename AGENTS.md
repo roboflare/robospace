@@ -6,7 +6,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `configs/default.yaml` | 只加载 RDK X5，运动指向 ROBOTO ORIGIN |
+| `configs/default.yaml` | RDK X5 与三合一板一起展示，运动指向 ROBOTO ORIGIN |
 | `configs/examples/rdk_x5_tri_one.yaml` | 电池、三合一板、RDK X5 的电源和 USB-CAN 互连 |
 | `configs/boards/` | 板卡模块 |
 | `configs/robots/roboto_origin.yaml` | 模型指针、PD 保持、CAN/IMU 端口 |

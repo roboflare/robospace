@@ -8,13 +8,13 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 
 ## What runs by default
 
-- Electrical / circuit: D-Robotics RDK X5, Type-C 5 V fed by an ideal source, idle-power load.
+- Electrical / circuit: D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board, Type-C 5 V feeds the RDK X5, and USB2CAN lands on the RDK USB host. The ideal 5 V source is not in this deck.
 - Motion: ROBOTO ORIGIN, fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
 - Until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
 
 ## Extend the circuit
 
-Boards are YAML modules. A system file lists modules, ideal feeds, and links. [`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml) adds the ROBOTO ORIGIN tri-in-one board:
+Boards are YAML modules. A system file lists modules, ideal feeds, and links. The default system, and [`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml), connect the boards like this:
 
 - 48 V pack to `tri_one.xt60_in`
 - `tri_one.usbc_5v` to `rdk_x5.usbc_power` (the ideal 5 V feed is removed)

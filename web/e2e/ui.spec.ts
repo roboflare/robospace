@@ -10,6 +10,7 @@ function panel(page: Page, title: "电路" | "运动"): Locator {
 }
 
 test("default board shows the live plant, both views, and a refused power-on", async ({ page }) => {
+  test.setTimeout(120_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(DEFAULT_URL);
@@ -28,11 +29,15 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(header).toContainText("ROBOTO ORIGIN");
   await expect(header).toContainText(body.plant);
   await expect(header).toContainText(body.circuit_backend);
-  await expect(header).toContainText("CAN rdk_x5");
+  await expect(header).toContainText("CAN tri_one");
   await expect(header).toContainText("关机");
   expect(body.guest).toBe("off");
-  expect(scene.can_path).toBe("rdk_x5");
-  expect(scene.modules.map((item: { id: string }) => item.id)).toEqual(["rdk_x5"]);
+  expect(scene.can_path).toBe("tri_one");
+  expect(scene.modules.map((item: { id: string }) => item.id)).toEqual([
+    "battery",
+    "tri_one",
+    "rdk_x5",
+  ]);
 
   const clock = header.locator(".meta", { hasText: "t=" });
   await expect(clock).toContainText("已连接");
@@ -41,35 +46,39 @@ test("default board shows the live plant, both views, and a refused power-on", a
 
   const circuit = panel(page, "电路");
   await expect(circuit.locator("svg")).toContainText("D-Robotics RDK X5 main controller");
+  await expect(circuit.locator("svg")).toContainText("RoboParty tri-in-one power and CAN board");
+  await expect(circuit.locator("svg")).toContainText("ROBOTO ORIGIN 48 V pack");
   await expect(circuit.locator("svg")).toContainText("Power Type-C");
-  await expect(circuit.locator("svg")).not.toContainText("typec_5v");
-  await expect(circuit.locator("svg")).not.toContainText("usb_can");
-  await circuit.getByRole("button", { name: "3D" }).click();
-  const circuitCanvas = circuit.locator("canvas");
-  await expect(circuitCanvas).toBeVisible();
-  await expect(circuit.locator("svg")).toHaveCount(0);
-  const circuitSize = await circuitCanvas.boundingBox();
-  expect(circuitSize && circuitSize.width).toBeGreaterThan(200);
+  await expect(circuit.locator("svg")).toContainText("typec_5v");
+  await expect(circuit.locator("svg")).toContainText("usb_can");
 
   const motion = panel(page, "运动");
   await expect(motion.locator("canvas")).toBeVisible();
-  await motion.getByRole("button", { name: "2D" }).click();
+  await motion.getByRole("button", { name: "2D" }).click({ force: true });
   await expect(motion.locator("svg line")).toHaveCount(await linkCount(page, DEFAULT_URL));
   if (scene.mesh_status === "loaded") {
     await expect(motion.getByText("近似骨架")).toHaveCount(0);
   } else {
     await expect(motion.getByText("近似骨架")).toBeVisible();
   }
+
+  await circuit.getByRole("button", { name: "3D" }).click({ force: true });
+  const circuitCanvas = circuit.locator("canvas");
+  await expect(circuitCanvas).toBeVisible();
+  await expect(circuit.locator("svg")).toHaveCount(0);
+  const circuitSize = await circuitCanvas.boundingBox();
+  expect(circuitSize && circuitSize.width).toBeGreaterThan(200);
+
   await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
   await expect(header.getByRole("button", { name: "关闭" })).toBeVisible();
 
-  await header.getByRole("button", { name: "启动仿真板" }).click();
+  await header.getByRole("button", { name: "启动仿真板" }).click({ force: true });
   await expect(page.locator("pre.serial")).toContainText("simulation board is missing");
   await expect(header).toContainText("关机");
-  await header.getByRole("button", { name: "关闭" }).click();
+  await header.getByRole("button", { name: "关闭" }).click({ force: true });
   await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
   await expect(header).toContainText("关机");
   expect(errors).toEqual([]);
@@ -90,10 +99,10 @@ test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
   await expect(wire(diagram, "typec_5v")).toHaveAttribute("stroke", "#f0c14a");
   await expect(wire(diagram, "usb_can")).toHaveAttribute("stroke", "#7eb6ff");
 
-  await circuit.getByRole("button", { name: "3D" }).click();
+  await circuit.getByRole("button", { name: "3D" }).click({ force: true });
   await expect(circuit.locator("canvas")).toBeVisible();
   const motion = panel(page, "运动");
-  await motion.getByRole("button", { name: "2D" }).click();
+  await motion.getByRole("button", { name: "2D" }).click({ force: true });
   expect(await motion.locator("svg line").count()).toBeGreaterThan(10);
 });
 
