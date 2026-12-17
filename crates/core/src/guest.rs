@@ -153,6 +153,32 @@ pub fn accel_name(kvm: bool) -> &'static str {
     }
 }
 
+pub fn select_cpu(requested: &str, help: &str) -> String {
+    let listed = |name: &str| {
+        help.lines()
+            .any(|line| line.split_whitespace().any(|word| word == name))
+    };
+    if listed(requested) {
+        return requested.to_string();
+    }
+    for fallback in ["cortex-a72", "cortex-a53", "max"] {
+        if listed(fallback) {
+            return fallback.to_string();
+        }
+    }
+    requested.to_string()
+}
+
+fn cpu_help(qemu: &Path) -> Result<String> {
+    let output = Command::new(qemu)
+        .args(["-cpu", "help"])
+        .output()
+        .map_err(|error| Error::Board(format!("failed to start qemu-system-aarch64: {error}")))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok(text)
+}
+
 fn image_url() -> String {
     IMAGE_URL_OVERRIDE
         .with(|slot| slot.borrow().clone())
@@ -258,18 +284,26 @@ impl GuestProcess {
         let image = image_path();
         let firmware = firmware_path().expect("checked");
         let seed = write_seed(can_port, imu_port)?;
+        let qemu = match tool("qemu-system-aarch64") {
+            Ok(path) => path,
+            Err(error) => return Err(error),
+        };
+        let mut launched = guest.clone();
+        launched.cpu = select_cpu(&guest.cpu, &cpu_help(&qemu)?);
+        if launched.cpu != guest.cpu {
+            eprintln!(
+                "qemu-system-aarch64 has no CPU model '{}', using {}",
+                guest.cpu, launched.cpu
+            );
+        }
         let accel = accel_name(Path::new("/dev/kvm").exists());
         let argv = qemu_argv(&QemuRequest {
-            guest,
+            guest: &launched,
             image: &image,
             firmware: &firmware,
             seed: &seed,
             accel,
         });
-        let qemu = match tool("qemu-system-aarch64") {
-            Ok(path) => path,
-            Err(error) => return Err(error),
-        };
         let mut command = Command::new(&qemu);
         command
             .args(&argv[1..])
@@ -503,6 +537,13 @@ mod tests {
             .windows(2)
             .any(|pair| pair[0] == "-accel" && pair[1] == "tcg"));
         assert!(!kvm.iter().any(|arg| arg == "kvm:tcg"));
+        let jammy = "  cortex-a15\n  cortex-a53\n  cortex-a72\n  max\n";
+        assert_eq!(select_cpu("cortex-a55", jammy), "cortex-a72");
+        assert_eq!(
+            select_cpu("cortex-a55", "  cortex-a55\n  max\n"),
+            "cortex-a55"
+        );
+        assert_eq!(select_cpu("cortex-a55", ""), "cortex-a55");
     }
 
     struct Reset;
@@ -722,7 +763,7 @@ mod tests {
         executable(
             &bin,
             "qemu-system-aarch64",
-            "#!/bin/sh\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nsleep 2\n",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nsleep 2\n",
         );
         executable(
             &bin,

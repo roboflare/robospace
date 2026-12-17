@@ -34,6 +34,6 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 - 注入一帧达妙位置命令后，膝关节离开保持角，且该关节所有者变为 `board`，其他关节仍是 `hold`。
 - 打开 MuJoCo feature 时，23 铰链的最小模型能在力矩下离开初始角。
 - 有 libngspice 时，示例里 RDK 的 5 V 电流来自三合一板那根导线。
-- 有 QEMU 和镜像时，`board up` 的命令行是 `virt` + `cortex-a55` + SSH 转发。完整 SSH 登录依赖镜像，不作为无网络单测门槛。
+- 有 QEMU 和镜像时，`board up` 的命令行是 `virt` + 配置的 CPU + SSH 转发。配置写 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。完整 SSH 登录依赖镜像，不作为无网络单测门槛。
 - 默认界面是英文。切换到中文后，电路、运动和仿真板文案变为中文，刷新后仍保持。
 - `assets fetch boards` 之后，电路 3D 使用官方 RDK X5 与三合一板 STEP。文件不在缓存里时仍是示意盒子，并说明需要这条命令。
