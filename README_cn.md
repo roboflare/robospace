@@ -65,6 +65,8 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
+设置了 `HTTPS_PROXY` 或 `HTTP_PROXY` 时，这些下载会走代理。回环地址不经过代理。
+
 `board exec` 通过 SSH 进客人机。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。cloud-init 会建好 `can0`–`can3` 和 `/dev/ttyUSB0`，并桥到主机。
 
 ## 主机需要的包

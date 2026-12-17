@@ -220,7 +220,7 @@ pub fn fetch_image() -> Result<PathBuf> {
         return Ok(destination);
     }
     let url = image_url();
-    let response = ureq::get(&url)
+    let response = crate::http::get(&url)
         .call()
         .map_err(|error| Error::Board(format!("download {url}: {error}")))?;
     let temporary = destination.with_extension("img.partial");

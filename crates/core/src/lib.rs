@@ -13,6 +13,7 @@ pub mod engine;
 pub mod error;
 pub mod fk;
 pub mod guest;
+pub mod http;
 pub mod imu;
 pub mod joints;
 pub mod model;

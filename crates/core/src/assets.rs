@@ -277,7 +277,7 @@ pub fn fetch_into(root: &Path, pins: &[(String, String)], base: &str) -> Result<
         let parent = destination.parent().unwrap_or(Path::new("."));
         crate::error::adapt_io(fs::create_dir_all(parent), parent)?;
         let url = format!("{base}/{relative}");
-        let response = ureq::get(&url)
+        let response = crate::http::get(&url)
             .call()
             .map_err(|error| Error::Config(format!("fetch {url}: {error}")))?;
         let mut file =

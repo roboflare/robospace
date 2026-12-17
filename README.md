@@ -65,6 +65,8 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
+Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is not sent through the proxy.
+
 `board exec` SSHes into the guest. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. The cloud-init seed creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host.
 
 ## Host packages
