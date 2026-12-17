@@ -91,11 +91,13 @@ function fit(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
   const canvas = renderer.domElement;
   const width = canvas.clientWidth || 640;
   const height = canvas.clientHeight || 480;
-  if (canvas.width !== width || canvas.height !== height) {
-    renderer.setSize(width, height, false);
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-  }
+  const ratio = renderer.getPixelRatio();
+  const bufferWidth = Math.floor(width * ratio);
+  const bufferHeight = Math.floor(height * ratio);
+  if (canvas.width === bufferWidth && canvas.height === bufferHeight) return;
+  renderer.setSize(width, height, false);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
 }
 
 export function mountCircuit(canvas: HTMLCanvasElement): View {
