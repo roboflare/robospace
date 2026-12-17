@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
-import { guestLabel, type BodyPose, type ModuleView, type Scene, type Snapshot } from "./types";
+import { guestKey, t } from "./i18n";
+import type { BodyPose, ModuleView, Scene, Snapshot } from "./types";
 
 interface View {
   update(scene: Scene, snap: Snapshot): void;
@@ -17,14 +18,18 @@ function renderer(canvas: HTMLCanvasElement, color: number): THREE.WebGLRenderer
 
 function guestSprite(text: string): THREE.Sprite {
   const canvas = document.createElement("canvas");
-  canvas.width = 512;
+  const font = "44px sans-serif";
+  const measure = canvas.getContext("2d");
+  if (measure) measure.font = font;
+  const textWidth = measure?.measureText(text).width ?? 480;
+  canvas.width = Math.max(512, Math.ceil(textWidth) + 48);
   canvas.height = 128;
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.fillStyle = "rgba(12, 16, 24, 0.88)";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "#e7ecf3";
-    ctx.font = "44px sans-serif";
+    ctx.font = font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(text, canvas.width / 2, canvas.height / 2);
@@ -34,7 +39,7 @@ function guestSprite(text: string): THREE.Sprite {
     transparent: true,
   });
   const sprite = new THREE.Sprite(material);
-  sprite.scale.set(0.1, 0.026, 1);
+  sprite.scale.set(0.1 * (canvas.width / 512), 0.026, 1);
   sprite.name = "guest-label";
   return sprite;
 }
@@ -145,7 +150,7 @@ function placeGuestLabel(
   current: () => string,
   setCurrent: (text: string) => void,
 ) {
-  const text = `RDK X5 · ${guestLabel(snap.guest)}`;
+  const text = `RDK X5 · ${t(guestKey(snap.guest))}`;
   if (text === current() && root.getObjectByName("guest-label")) return;
   setCurrent(text);
   const previous = root.getObjectByName("guest-label");

@@ -32,7 +32,7 @@ cargo build --release
 ./target/release/robospace serve --port 8770
 ```
 
-网页在 `web/`。构建一次后由 `serve` 托管：
+网页在 `web/`。打开时是英文，页头可以换成中文，选择记在浏览器里。构建一次后由 `serve` 托管：
 
 ```bash
 npm --prefix web install

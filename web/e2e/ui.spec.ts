@@ -3,7 +3,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 const DEFAULT_URL = "http://127.0.0.1:8780";
 const EXAMPLE_URL = "http://127.0.0.1:8781";
 
-function panel(page: Page, title: "电路" | "运动"): Locator {
+function panel(page: Page, title: "Circuit" | "Motion"): Locator {
   return page.locator("section").filter({
     has: page.locator("strong", { hasText: title }),
   });
@@ -30,7 +30,7 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(header).toContainText(body.plant);
   await expect(header).toContainText(body.circuit_backend);
   await expect(header).toContainText("CAN tri_one");
-  await expect(header).toContainText("关机");
+  await expect(header).toContainText("Off");
   expect(body.guest).toBe("off");
   expect(scene.can_path).toBe("tri_one");
   expect(scene.modules.map((item: { id: string }) => item.id)).toEqual([
@@ -40,11 +40,11 @@ test("default board shows the live plant, both views, and a refused power-on", a
   ]);
 
   const clock = header.locator(".meta", { hasText: "t=" });
-  await expect(clock).toContainText("已连接");
+  await expect(clock).toContainText("Connected");
   const started = await clock.innerText();
   await expect(clock).not.toHaveText(started);
 
-  const circuit = panel(page, "电路");
+  const circuit = panel(page, "Circuit");
   await expect(circuit.locator("svg")).toContainText("D-Robotics RDK X5 main controller");
   await expect(circuit.locator("svg")).toContainText("RoboParty tri-in-one power and CAN board");
   await expect(circuit.locator("svg")).toContainText("ROBOTO ORIGIN 48 V pack");
@@ -52,14 +52,14 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("typec_5v");
   await expect(circuit.locator("svg")).toContainText("usb_can");
 
-  const motion = panel(page, "运动");
+  const motion = panel(page, "Motion");
   await expect(motion.locator("canvas")).toBeVisible();
   await motion.getByRole("button", { name: "2D" }).click({ force: true });
   await expect(motion.locator("svg line")).toHaveCount(await linkCount(page, DEFAULT_URL));
   if (scene.mesh_status === "loaded") {
-    await expect(motion.getByText("近似骨架")).toHaveCount(0);
+    await expect(motion.getByText("Approximate skeleton")).toHaveCount(0);
   } else {
-    await expect(motion.getByText("近似骨架")).toBeVisible();
+    await expect(motion.getByText("Approximate skeleton")).toBeVisible();
   }
 
   await circuit.getByRole("button", { name: "3D" }).click({ force: true });
@@ -69,28 +69,28 @@ test("default board shows the live plant, both views, and a refused power-on", a
   const circuitSize = await circuitCanvas.boundingBox();
   expect(circuitSize && circuitSize.width).toBeGreaterThan(200);
 
-  await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
+  await expect(page.locator("pre.serial")).toContainText("No serial output yet");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
-  await expect(header.getByRole("button", { name: "关闭" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Stop" })).toBeVisible();
 
-  await header.getByRole("button", { name: "启动仿真板" }).click({ force: true });
+  await header.getByRole("button", { name: "Start guest board" }).click({ force: true });
   await expect(page.locator("pre.serial")).toContainText("simulation board is missing");
-  await expect(header).toContainText("关机");
-  await header.getByRole("button", { name: "关闭" }).click({ force: true });
-  await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
-  await expect(header).toContainText("关机");
+  await expect(header).toContainText("Off");
+  await header.getByRole("button", { name: "Stop" }).click({ force: true });
+  await expect(page.locator("pre.serial")).toContainText("No serial output yet");
+  await expect(header).toContainText("Off");
   expect(errors).toEqual([]);
 });
 
 test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
   await page.goto(EXAMPLE_URL);
   const header = page.locator("header");
-  await expect(header).toContainText("已连接");
+  await expect(header).toContainText("Connected");
   await expect(header).toContainText("CAN tri_one");
 
-  const circuit = panel(page, "电路");
+  const circuit = panel(page, "Circuit");
   const diagram = circuit.locator("svg");
   await expect(diagram).toContainText("ROBOTO ORIGIN 48 V pack");
   await expect(diagram).toContainText("RoboParty tri-in-one power and CAN board");
@@ -101,9 +101,31 @@ test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
 
   await circuit.getByRole("button", { name: "3D" }).click({ force: true });
   await expect(circuit.locator("canvas")).toBeVisible();
-  const motion = panel(page, "运动");
+  const motion = panel(page, "Motion");
   await motion.getByRole("button", { name: "2D" }).click({ force: true });
   expect(await motion.locator("svg line").count()).toBeGreaterThan(10);
+});
+
+test("the header switches between English and Chinese", async ({ page }) => {
+  await page.goto(DEFAULT_URL);
+  const header = page.locator("header");
+  await expect(header).toContainText("Circuit");
+  await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
+  await expect(page.locator("section strong").nth(1)).toHaveText("Motion");
+
+  await page.getByLabel("Language").selectOption("zh");
+  await expect(header).toContainText("电路");
+  await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
+  await expect(page.locator("section strong").nth(1)).toHaveText("运动");
+  await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
+
+  await page.reload();
+  await expect(page.locator("header")).toContainText("电路");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+
+  await page.getByLabel("语言").selectOption("en");
+  await expect(page.locator("header")).toContainText("Circuit");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 
 function wire(diagram: Locator, id: string): Locator {

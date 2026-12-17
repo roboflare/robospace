@@ -32,7 +32,7 @@ cargo build --release
 ./target/release/robospace serve --port 8770
 ```
 
-The web UI is `web/`. Build it once so `serve` can host it:
+The web UI is `web/`. It opens in English. The header switches between English and 中文, and the browser keeps that choice. Build it once so `serve` can host it:
 
 ```bash
 npm --prefix web install

@@ -1,0 +1,93 @@
+import { ref } from "vue";
+import type { Snapshot } from "./types";
+
+export const localeNames = [
+  { id: "en", label: "English" },
+  { id: "zh", label: "中文" },
+] as const;
+
+export type Locale = (typeof localeNames)[number]["id"];
+
+const en = {
+  language: "Language",
+  circuit: "Circuit",
+  motion: "Motion",
+  guestBoard: "Guest board",
+  startBoard: "Start guest board",
+  stopBoard: "Stop",
+  connecting: "Connecting",
+  connected: "Connected",
+  reconnecting: "Reconnecting",
+  guestOff: "Off",
+  guestBooting: "Ubuntu starting",
+  guestUbuntu: "Ubuntu running",
+  guestMotion: "Motion program connected",
+  serialEmpty: "No serial output yet. Start the guest board to see the Ubuntu console.",
+  skeleton: "Approximate skeleton. Meshes need robospace assets fetch roboto-origin.",
+} as const;
+
+const zh: { [K in keyof typeof en]: string } = {
+  language: "语言",
+  circuit: "电路",
+  motion: "运动",
+  guestBoard: "仿真板",
+  startBoard: "启动仿真板",
+  stopBoard: "关闭",
+  connecting: "连接中",
+  connected: "已连接",
+  reconnecting: "重连中",
+  guestOff: "关机",
+  guestBooting: "Ubuntu 启动中",
+  guestUbuntu: "Ubuntu 运行中",
+  guestMotion: "运动程序已连接",
+  serialEmpty: "串口尚无输出。启动仿真板后，这里显示 Ubuntu 控制台。",
+  skeleton: "近似骨架。网格需要 robospace assets fetch roboto-origin。",
+};
+
+const catalogs: Record<Locale, { [K in keyof typeof en]: string }> = { en, zh };
+
+export type MessageKey = keyof typeof en;
+export type StatusKey = "connecting" | "connected" | "reconnecting";
+
+const storageKey = "robospace.locale";
+
+function storedLocale(): Locale {
+  try {
+    const stored = localStorage.getItem(storageKey);
+    if (stored === "en" || stored === "zh") return stored;
+  } catch {
+    // A private window can refuse storage. English remains the default.
+  }
+  return "en";
+}
+
+export const locale = ref<Locale>(storedLocale());
+
+export function applyLocale(next: Locale) {
+  locale.value = next;
+  document.documentElement.lang = next === "zh" ? "zh-CN" : "en";
+  try {
+    localStorage.setItem(storageKey, next);
+  } catch {
+    // The choice still applies for this page load.
+  }
+}
+
+applyLocale(locale.value);
+
+export function t(key: MessageKey): string {
+  return catalogs[locale.value][key];
+}
+
+export function guestKey(phase: Snapshot["guest"]): MessageKey {
+  switch (phase) {
+    case "booting":
+      return "guestBooting";
+    case "ubuntu":
+      return "guestUbuntu";
+    case "motion":
+      return "guestMotion";
+    case "off":
+      return "guestOff";
+  }
+}

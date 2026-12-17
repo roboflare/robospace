@@ -88,16 +88,3 @@ export interface Snapshot {
   nodes: NodeState[];
   wires: WireState[];
 }
-
-export function guestLabel(phase: Snapshot["guest"]): string {
-  switch (phase) {
-    case "off":
-      return "关机";
-    case "booting":
-      return "Ubuntu 启动中";
-    case "ubuntu":
-      return "Ubuntu 运行中";
-    case "motion":
-      return "运动程序已连接";
-  }
-}

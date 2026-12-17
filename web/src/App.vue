@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { guestLabel, type ModuleView, type Scene, type SlotView, type Snapshot } from "./types";
+import { applyLocale, guestKey, locale, localeNames, t, type Locale, type StatusKey } from "./i18n";
+import type { ModuleView, Scene, SlotView, Snapshot } from "./types";
 import { mountCircuit, mountMotion } from "./view3d";
 
 const scene = ref<Scene | null>(null);
 const snap = ref<Snapshot | null>(null);
 const circuitMode = ref<"2d" | "3d">("2d");
 const motionMode = ref<"2d" | "3d">("3d");
-const status = ref("连接中");
+const status = ref<StatusKey>("connecting");
 const notice = ref("");
 const circuitCanvas = ref<HTMLCanvasElement | null>(null);
 const motionCanvas = ref<HTMLCanvasElement | null>(null);
@@ -17,7 +18,7 @@ let circuitView: { update(scene: Scene, snap: Snapshot): void; dispose(): void }
 let motionView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let frame = 0;
 
-const guest = computed(() => (snap.value ? guestLabel(snap.value.guest) : "关机"));
+const guest = computed(() => t(guestKey(snap.value?.guest ?? "off")));
 
 async function loadScene() {
   const response = await fetch("/api/scene");
@@ -28,14 +29,14 @@ function connect() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   socket = new WebSocket(`${protocol}://${location.host}/api/stream`);
   socket.onopen = () => {
-    status.value = "已连接";
+    status.value = "connected";
   };
   socket.onmessage = (event) => {
     snap.value = JSON.parse(event.data as string) as Snapshot;
     draw();
   };
   socket.onclose = () => {
-    status.value = "重连中";
+    status.value = "reconnecting";
     window.setTimeout(connect, 1000);
   };
 }
@@ -88,6 +89,11 @@ function slotAnchor(board: ModuleView, slot: SlotView) {
     y: slot.y_mm + (dy / length) * 7,
     anchor: dx > 6 ? "start" : dx < -6 ? "end" : "middle",
   };
+}
+
+function chooseLocale(event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  if (value === "en" || value === "zh") applyLocale(value as Locale);
 }
 
 async function board(action: "up" | "down") {
@@ -143,17 +149,23 @@ onUnmounted(() => {
   <header>
     <h1>robospace</h1>
     <span class="meta">{{ scene?.robot ?? "ROBOTO ORIGIN" }} · {{ snap?.plant ?? "…" }}</span>
-    <span class="meta">电路 {{ snap?.circuit_backend ?? "…" }}</span>
+    <span class="meta">{{ t("circuit") }} {{ snap?.circuit_backend ?? "…" }}</span>
     <span class="meta">CAN {{ snap?.can_path ?? scene?.can_path }}</span>
-    <span class="meta">仿真板 {{ guest }}</span>
-    <span class="meta">{{ status }} · t={{ snap?.t.toFixed(2) ?? "0.00" }} s</span>
-    <button @click="board('up')">启动仿真板</button>
-    <button @click="board('down')">关闭</button>
+    <span class="meta">{{ t("guestBoard") }} {{ guest }}</span>
+    <span class="meta">{{ t(status) }} · t={{ snap?.t.toFixed(2) ?? "0.00" }} s</span>
+    <label class="lang">
+      <span class="meta">{{ t("language") }}</span>
+      <select :value="locale" :aria-label="t('language')" @change="chooseLocale">
+        <option v-for="item in localeNames" :key="item.id" :value="item.id">{{ item.label }}</option>
+      </select>
+    </label>
+    <button @click="board('up')">{{ t("startBoard") }}</button>
+    <button @click="board('down')">{{ t("stopBoard") }}</button>
   </header>
   <main>
     <section>
       <div class="toolbar">
-        <strong>电路</strong>
+        <strong>{{ t("circuit") }}</strong>
         <span>
           <button :class="{ active: circuitMode === '2d' }" @click="circuitMode = '2d'">2D</button>
           <button :class="{ active: circuitMode === '3d' }" @click="circuitMode = '3d'">3D</button>
@@ -207,11 +219,11 @@ onUnmounted(() => {
         </svg>
         <canvas v-else ref="circuitCanvas" />
       </div>
-      <pre class="serial">{{ notice || snap?.serial_tail || "串口尚无输出。启动仿真板后，这里显示 Ubuntu 控制台。" }}</pre>
+      <pre class="serial">{{ notice || snap?.serial_tail || t("serialEmpty") }}</pre>
     </section>
     <section>
       <div class="toolbar">
-        <strong>运动</strong>
+        <strong>{{ t("motion") }}</strong>
         <span>
           <button :class="{ active: motionMode === '2d' }" @click="motionMode = '2d'">2D</button>
           <button :class="{ active: motionMode === '3d' }" @click="motionMode = '3d'">3D</button>
@@ -233,7 +245,7 @@ onUnmounted(() => {
         </svg>
         <canvas v-else ref="motionCanvas" />
         <div v-if="scene?.mesh_status !== 'loaded'" class="banner">
-          近似骨架。网格需要 robospace assets fetch roboto-origin。
+          {{ t("skeleton") }}
         </div>
       </div>
     </section>

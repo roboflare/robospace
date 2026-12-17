@@ -34,6 +34,8 @@ header h1 { font-size: 1.05rem; margin: 0; }
 
 .meta { color: #9eb0c8; font-size: 0.85rem; }
 
+label.lang { display: flex; align-items: center; gap: 0.4rem; }
+
 main {
   display: grid;
   grid-template-columns: 1fr 1fr;
