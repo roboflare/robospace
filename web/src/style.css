@@ -6,8 +6,19 @@
 
 * { box-sizing: border-box; }
 
+html, body, #app {
+  height: 100%;
+}
+
 body {
   margin: 0;
+  overflow: hidden;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 button, select {
@@ -39,9 +50,12 @@ label.lang { display: flex; align-items: center; gap: 0.4rem; }
 main {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-template-rows: minmax(0, 1fr);
   gap: 0.8rem;
   padding: 0.8rem;
-  min-height: calc(100vh - 64px);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 section {
@@ -49,8 +63,9 @@ section {
   border: 1px solid #2a3344;
   border-radius: 10px;
   padding: 0.7rem;
-  min-height: 520px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
 }
@@ -65,7 +80,7 @@ section {
 .stage {
   flex: 1;
   min-width: 0;
-  min-height: 420px;
+  min-height: 0;
   position: relative;
   overflow: hidden;
 }
@@ -76,7 +91,7 @@ section {
   min-height: 0;
   display: block;
 }
-.stage canvas { position: absolute; inset: 0; }
+.stage canvas, .stage svg { position: absolute; inset: 0; }
 .stage svg { background: #10141c; border-radius: 8px; }
 
 pre.serial {
@@ -103,5 +118,8 @@ pre.serial {
 }
 
 @media (max-width: 960px) {
-  main { grid-template-columns: 1fr; }
+  main {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
 }
