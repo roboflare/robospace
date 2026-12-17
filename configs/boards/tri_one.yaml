@@ -1,4 +1,6 @@
 # ROBOTO ORIGIN tri-in-one power and USB-to-CAN board, V1.0 outline.
+# The rear main switch is an optional power input. Closed, 48 V reaches the
+# buck and the XT30 plugs. Open, those rails are held at 0 V.
 id: tri_one
 name: "RoboParty tri-in-one power and CAN board"
 kind: power_hub
@@ -9,12 +11,16 @@ rails:
     voltage_v: 48.0
     max_current_a: 40.0
     source: "48 V nominal battery through the XT60 input"
+  - id: switched48
+    voltage_v: 48.0
+    max_current_a: 40.0
+    source: "https://www.roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-tri-in-one-circuit-v10-hardware-description&lang=en rear switch. Open: no 5 V and no XT30 voltage."
   - id: rail5v
     voltage_v: 5.0
     max_current_a: 8.0
-    parent: bat48
+    parent: switched48
     converter: { efficiency: 0.92, max_current_a: 8.0 }
-    source: "48->5 V buck, Type-C output limited to 8 A"
+    source: "48->5 V buck, Type-C output limited to 8 A, gated by the rear switch"
 
 ports:
   - id: xt60_in
@@ -24,7 +30,24 @@ ports:
     voltage_v: 48.0
     max_current_a: 40.0
     connector: "XT60"
-    source: "tri-in-one board spec"
+    source: "tri-in-one V1.0 hardware description: XT60 48 V input"
+  - id: switch_tap
+    kind: power_out
+    direction: out
+    rail: bat48
+    voltage_v: 48.0
+    max_current_a: 40.0
+    connector: "rear switch"
+    source: "tri-in-one V1.0 hardware description: hot side of the rear main switch. Not a second connector."
+  - id: switch
+    kind: power_in
+    direction: in
+    rail: switched48
+    voltage_v: 48.0
+    max_current_a: 40.0
+    optional: true
+    connector: "rear switch"
+    source: "tri-in-one V1.0 hardware description: the switch must be closed or the 5 V and XT30 outputs stay off"
   - id: usbc_5v
     kind: power_out
     direction: out
@@ -32,30 +55,111 @@ ports:
     voltage_v: 5.0
     max_current_a: 8.0
     connector: "USB Type-C"
-    source: "tri-in-one board spec: 5 V Type-C, 8 A max"
-  - id: xt30_out
+    source: "tri-in-one V1.0 hardware description: Type-C 5 V, 8 A max"
+  - id: xt30_48v
     kind: power_out
     direction: out
-    rail: bat48
+    rail: switched48
     voltage_v: 48.0
     max_current_a: 10.0
-    count: 4
     connector: "XT30"
-    source: "tri-in-one board spec: four 48 V XT30 outputs"
+    source: "tri-in-one V1.0 hardware render: XT30 48 V plug beside the four CAN plugs"
+  - id: xt30_can3
+    kind: power_out
+    direction: out
+    rail: switched48
+    voltage_v: 48.0
+    max_current_a: 10.0
+    connector: "XT30 2+2"
+    source: "tri-in-one V1.0 hardware render silkscreen CAN3. Guest can3 is the right arm."
+  - id: xt30_can2
+    kind: power_out
+    direction: out
+    rail: switched48
+    voltage_v: 48.0
+    max_current_a: 10.0
+    connector: "XT30 2+2"
+    source: "tri-in-one V1.0 hardware render silkscreen CAN2. Guest can2 is the left arm."
+  - id: xt30_can1
+    kind: power_out
+    direction: out
+    rail: switched48
+    voltage_v: 48.0
+    max_current_a: 10.0
+    connector: "XT30 2+2"
+    source: "tri-in-one V1.0 hardware render silkscreen CAN1. Guest can1 is the right leg and waist."
+  - id: xt30_can0
+    kind: power_out
+    direction: out
+    rail: switched48
+    voltage_v: 48.0
+    max_current_a: 10.0
+    connector: "XT30 2+2"
+    source: "tri-in-one V1.0 hardware render silkscreen CAN0. Guest can0 is the left leg."
+  - id: can3
+    kind: can
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "XT30 2+2 CAN"
+    source: "same plug as xt30_can3. No separate load current is published."
+  - id: can2
+    kind: can
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "XT30 2+2 CAN"
+    source: "same plug as xt30_can2. No separate load current is published."
+  - id: can1
+    kind: can
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "XT30 2+2 CAN"
+    source: "same plug as xt30_can1. No separate load current is published."
+  - id: can0
+    kind: can
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "XT30 2+2 CAN"
+    source: "same plug as xt30_can0. No separate load current is published."
   - id: usbc_can
     kind: usb
     direction: bidirectional
     rail: rail5v
     max_current_a: 0.5
     connector: "USB 2.0 Type-C"
-    source: "tri-in-one board spec: USB 2.0 Type-C to four CAN channels"
-  - id: fan
+    source: "tri-in-one V1.0 hardware description: USB 2.0 Type-C to the four CAN channels"
+  - id: fan_5v_a
     kind: fan
     direction: out
     rail: rail5v
     max_current_a: 0.5
-    connector: "GH1.25 5 V"
-    source: "tri-in-one board spec"
+    connector: "GH1.25"
+    source: "tri-in-one V1.0 hardware render: upper GH1.25 5 V fan"
+  - id: fan_5v_b
+    kind: fan
+    direction: out
+    rail: rail5v
+    max_current_a: 0.5
+    connector: "GH1.25"
+    source: "tri-in-one V1.0 hardware render: lower GH1.25 5 V fan"
+  - id: fan_48v
+    kind: fan
+    direction: out
+    rail: switched48
+    max_current_a: 0.5
+    connector: "GH1.25"
+    source: "tri-in-one V1.0 hardware render: GH1.25 48 V fan"
+  - id: estop
+    kind: io
+    direction: in
+    max_current_a: 0.0
+    connector: "emergency stop pads"
+    source: "tri-in-one V1.0 back-side render: emergency stop pads. Shown only; the modeled gate is the main switch."
+  - id: program
+    kind: io
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "USB2CAN programming pads"
+    source: "tri-in-one V1.0 back-side render: programming pads. Shown only, not wired in the default deck."
 
 limits:
   power_idle_w: 0.6
@@ -65,17 +169,31 @@ visual:
   outline_mm: [100.0, 75.0]
   thickness_mm: 12.0
   slots:
-    - { port_id: xt60_in, edge: left, offset: 0.75, size_mm: [16.0, 10.0], label: "XT60 48V in" }
-    - { port_id: usbc_5v, edge: bottom, offset: 0.30, size_mm: [8.0, 3.0], label: "Type-C 5V" }
-    - { port_id: usbc_can, edge: bottom, offset: 0.60, size_mm: [8.0, 3.0], label: "USB2CAN" }
-    - { port_id: xt30_out, edge: right, offset: 0.30, size_mm: [10.0, 7.0], label: "XT30 48V" }
-    - { port_id: fan, edge: top, offset: 0.50, size_mm: [6.0, 4.0], label: "Fan" }
+    # Origin is the outline center. +x is right and +y is toward the Type-C edge
+    # on the front hardware render. The cached tri_one.step is a bare PCB, so
+    # these centers are read from that render, not from connector solids.
+    - { port_id: usbc_5v, x_mm: -40.0, y_mm: 34.0, side: top, size_mm: [9.0, 4.0], label: "Type-C 5V" }
+    - { port_id: usbc_can, x_mm: 42.0, y_mm: 34.0, side: top, size_mm: [9.0, 4.0], label: "USB2CAN" }
+    - { port_id: fan_5v_a, x_mm: -46.0, y_mm: 18.0, side: top, size_mm: [4.0, 6.0], label: "Fan 5V a" }
+    - { port_id: fan_5v_b, x_mm: -46.0, y_mm: 10.0, side: top, size_mm: [4.0, 6.0], label: "Fan 5V b" }
+    - { port_id: xt60_in, x_mm: -46.0, y_mm: -2.0, side: top, size_mm: [16.0, 10.0], label: "XT60 48V in" }
+    - { port_id: fan_48v, x_mm: -46.0, y_mm: -18.0, side: top, size_mm: [4.0, 6.0], label: "Fan 48V" }
+    - { port_id: xt30_48v, x_mm: -36.0, y_mm: -34.0, side: top, size_mm: [10.0, 8.0], label: "XT30 48V" }
+    - { port_id: xt30_can3, x_mm: -16.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN3 right arm" }
+    - { port_id: xt30_can2, x_mm: -2.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN2 left arm" }
+    - { port_id: xt30_can1, x_mm: 14.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN1 right leg" }
+    - { port_id: xt30_can0, x_mm: 30.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN0 left leg" }
+    - { port_id: switch, x_mm: -28.0, y_mm: 26.0, side: bottom, size_mm: [8.0, 6.0], label: "Rear switch" }
+    - { port_id: estop, x_mm: -8.0, y_mm: -6.0, side: bottom, size_mm: [8.0, 8.0], label: "E-stop" }
+    - { port_id: program, x_mm: 8.0, y_mm: 12.0, side: bottom, size_mm: [28.0, 4.0], label: "Program pads" }
   source: "https://www.roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-tri-in-one-circuit-v10-hardware-description&lang=en"
   notes:
-    - "100 x 75 mm is the published V1.0 outline. Connector coordinates are illustrative."
+    - "100 x 75 mm is the published V1.0 outline. Coordinates are view placement, not a fabrication drawing."
+    - "The cached STEP is one bare PCB solid. Connector centers follow the V1.0 front and back renders."
 
 sources:
   - "RoboParty Tri-in-One Circuit V1.0 hardware description"
 
 notes:
   - "XT30 outputs stay open in the RDK interconnect example. Motor windings are a separate module."
+  - "CAN on each XT30 shares that plug's slot. The guest map is can0 left leg, can1 right leg and waist, can2 left arm, can3 right arm."

@@ -8,7 +8,7 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 
 ## What runs by default
 
-- Electrical / circuit: D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board, Type-C 5 V feeds the RDK X5, and USB2CAN lands on the RDK USB host. The ideal 5 V source is not in this deck.
+- Electrical / circuit: D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
 - Motion: ROBOTO ORIGIN, fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
 - Until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
 
@@ -18,7 +18,8 @@ Boards are YAML modules. A system file lists modules, ideal feeds, and links. Th
 
 - 48 V pack to `tri_one.xt60_in`
 - `tri_one.usbc_5v` to `rdk_x5.usbc_power` (the ideal 5 V feed is removed)
-- `tri_one.usbc_can` to `rdk_x5.usb_host`, so `can0`–`can3` leave through that board
+- a closed rear-switch link on the tri-in-one board, so the 5 V rail and the XT30 plugs are live
+- `tri_one.usbc_can` to `rdk_x5.usb3_1`, so `can0`–`can3` leave through that board
 
 A power input cannot be ideal-fed and linked at the same time. Power links must be `power_out` to `power_in` at compatible voltages.
 
@@ -84,4 +85,4 @@ Without libngspice the deck still elaborates and the plant still steps; voltages
 - Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
 - With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says so.
-- `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 3D view draws them; without the cache it keeps the outline boxes and says so. The 2D diagram stays the labeled schematic.
+- `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 3D view draws them; without the cache it keeps the outline boxes and says so. Connector marks use the same board coordinates in 2D and 3D either way. The battery stays a box. Those coordinates are view placement, not a fabrication drawing.

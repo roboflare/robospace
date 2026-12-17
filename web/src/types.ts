@@ -4,6 +4,8 @@ export interface SlotView {
   x_mm: number;
   y_mm: number;
   z_mm: number;
+  size_mm: [number, number];
+  side: string;
 }
 
 export interface ModuleView {

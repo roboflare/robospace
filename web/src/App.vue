@@ -60,12 +60,20 @@ function draw() {
 const viewBox = computed(() => {
   const modules = scene.value?.modules ?? [];
   if (modules.length === 0) return "0 0 200 120";
-  const left = Math.min(...modules.map((item) => item.origin_mm[0] - item.size_mm[0] / 2)) - 48;
-  const top = Math.min(...modules.map((item) => item.origin_mm[1] - item.size_mm[1] / 2)) - 22;
-  const right = Math.max(...modules.map((item) => item.origin_mm[0] + item.size_mm[0] / 2)) + 56;
-  const bottom = Math.max(...modules.map((item) => item.origin_mm[1] + item.size_mm[1] / 2)) + 22;
+  const left = Math.min(...modules.map((item) => item.origin_mm[0] - item.size_mm[0] / 2)) - 64;
+  const top = Math.min(...modules.map((item) => item.origin_mm[1] - item.size_mm[1] / 2)) - 36;
+  const right = Math.max(...modules.map((item) => item.origin_mm[0] + item.size_mm[0] / 2)) + 72;
+  const bottom = Math.max(...modules.map((item) => item.origin_mm[1] + item.size_mm[1] / 2)) + 36;
   return `${left} ${top} ${right - left} ${bottom - top}`;
 });
+
+function svgY(y: number): number {
+  const modules = scene.value?.modules ?? [];
+  if (modules.length === 0) return y;
+  const top = Math.min(...modules.map((item) => item.origin_mm[1] - item.size_mm[1] / 2));
+  const bottom = Math.max(...modules.map((item) => item.origin_mm[1] + item.size_mm[1] / 2));
+  return top + bottom - y;
+}
 
 function voltage(module: string, port: string): string {
   const node = snap.value?.nodes.find((item) => item.module === module && item.id.includes(port));
@@ -191,20 +199,26 @@ onUnmounted(() => {
           <g v-for="board in scene?.modules ?? []" :key="board.id">
             <rect
               :x="board.origin_mm[0] - board.size_mm[0] / 2"
-              :y="board.origin_mm[1] - board.size_mm[1] / 2"
+              :y="svgY(board.origin_mm[1] + board.size_mm[1] / 2)"
               :width="board.size_mm[0]"
               :height="board.size_mm[1]"
               fill="#243044"
               stroke="#8fb4d9"
             />
-            <text :x="board.origin_mm[0]" :y="board.origin_mm[1]" fill="#e7ecf3" font-size="3.6" text-anchor="middle">
+            <text :x="board.origin_mm[0]" :y="svgY(board.origin_mm[1])" fill="#e7ecf3" font-size="3.6" text-anchor="middle">
               {{ board.name }}
             </text>
-            <g v-for="slot in board.slots" :key="slot.label">
-              <circle :cx="slot.x_mm" :cy="slot.y_mm" r="2.2" fill="#f0c14a" />
+            <g v-for="slot in board.slots" :key="slot.port_id">
+              <rect
+                :x="slot.x_mm - slot.size_mm[0] / 2"
+                :y="svgY(slot.y_mm + slot.size_mm[1] / 2)"
+                :width="slot.size_mm[0]"
+                :height="slot.size_mm[1]"
+                :fill="slot.side === 'bottom' ? '#6e5b2e' : '#f0c14a'"
+              />
               <text
                 :x="slotAnchor(board, slot).x"
-                :y="slotAnchor(board, slot).y"
+                :y="svgY(slotAnchor(board, slot).y)"
                 :text-anchor="slotAnchor(board, slot).anchor"
                 fill="#c5d4c8"
                 font-size="2.4"
@@ -216,15 +230,15 @@ onUnmounted(() => {
           <g v-for="wire in scene?.wires ?? []" :key="wire.id">
             <line
               :x1="wire.from_mm[0]"
-              :y1="wire.from_mm[1]"
+              :y1="svgY(wire.from_mm[1])"
               :x2="wire.to_mm[0]"
-              :y2="wire.to_mm[1]"
+              :y2="svgY(wire.to_mm[1])"
               :stroke="wire.kind === 'data' ? '#7eb6ff' : '#f0c14a'"
               stroke-width="1.2"
             />
             <text
               :x="(wire.from_mm[0] + wire.to_mm[0]) / 2"
-              :y="(wire.from_mm[1] + wire.to_mm[1]) / 2 - 2"
+              :y="svgY((wire.from_mm[1] + wire.to_mm[1]) / 2) - 2"
               fill="#e7ecf3"
               font-size="2.4"
             >

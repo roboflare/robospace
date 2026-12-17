@@ -84,6 +84,8 @@ pub struct SlotView {
     pub x_mm: f32,
     pub y_mm: f32,
     pub z_mm: f32,
+    pub size_mm: [f32; 2],
+    pub side: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

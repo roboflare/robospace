@@ -130,14 +130,22 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
           loadBoardModel(root, board, board.model_url, canvas, ticket, () => generation);
         }
         board.slots.forEach((slot) => {
+          const depth = 0.003;
           const pin = new THREE.Mesh(
-            new THREE.BoxGeometry(0.008, 0.008, 0.004),
-            new THREE.MeshStandardMaterial({ color: 0xd7c07a }),
+            new THREE.BoxGeometry(
+              Math.max(slot.size_mm[0], 1.5) / 1000,
+              Math.max(slot.size_mm[1], 1.5) / 1000,
+              depth,
+            ),
+            new THREE.MeshStandardMaterial({
+              color: slot.side === "bottom" ? 0x8a7340 : 0xd7c07a,
+            }),
           );
+          const face = slot.z_mm / 1000;
           pin.position.set(
             board.origin_m[0] + (slot.x_mm - board.origin_mm[0]) / 1000,
             board.origin_m[1] + (slot.y_mm - board.origin_mm[1]) / 1000,
-            board.size_mm[2] / 1000,
+            face + (slot.side === "bottom" ? -depth / 2 : depth / 2),
           );
           pin.name = `${board.id}:${slot.port_id}`;
           root.add(pin);

@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result};
 use crate::joints::JOINT_NAMES;
-use crate::model::{Board, BoardKind, Feed, Link, LinkKind, PortKind, VisualEdge, Winding};
+use crate::model::{Board, BoardKind, BoardSide, Feed, Link, LinkKind, PortKind, Winding};
 use crate::protocol::{ModuleView, Scene, SceneWire, SlotView, SCHEMA_VERSION};
 
 #[derive(Debug, Clone)]
@@ -42,17 +42,19 @@ pub fn elaborate(
     for board in boards {
         for rail in &board.rails {
             let node = node_name(&board.id, &rail.id);
+            let live = rail_powered(board, &rail.id, feeds, links);
             if let Some(converter) = &rail.converter {
                 let parent = rail.parent.as_deref().unwrap_or("");
                 let source = format!("vreg_{}_{}", spice_id(&board.id), spice_id(&rail.id));
-                lines.push(format!("{source} {node} 0 DC {}", trim(rail.voltage_v)));
+                let voltage = if live { rail.voltage_v } else { 0.0 };
+                lines.push(format!("{source} {node} 0 DC {}", trim(voltage)));
                 let parent_v = board
                     .rail(parent)
                     .map(|item| item.voltage_v)
                     .unwrap_or(rail.voltage_v);
                 let load = downstream_power(board, rail.id.as_str(), boards, links)
                     + local_load_on(board, &rail.id);
-                if load > 0.05 && parent_v > 0.0 && converter.efficiency > 0.0 {
+                if live && load > 0.05 && parent_v > 0.0 && converter.efficiency > 0.0 {
                     let current = load / (converter.efficiency * parent_v);
                     let parent_node = node_name(&board.id, parent);
                     lines.push(format!(
@@ -62,6 +64,12 @@ pub fn elaborate(
                         trim(current)
                     ));
                 }
+            } else if !live {
+                lines.push(format!(
+                    "voff_{}_{} {node} 0 DC 0",
+                    spice_id(&board.id),
+                    spice_id(&rail.id)
+                ));
             }
             probes.push(Probe {
                 id: node.clone(),
@@ -276,7 +284,7 @@ fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Windin
                     board.id, port.id
                 )));
             }
-            if !fed && linked == 0 {
+            if !fed && linked == 0 && !port.optional {
                 return Err(Error::Config(format!(
                     "power input `{}.{}` is neither fed nor linked",
                     board.id, port.id
@@ -369,20 +377,30 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         let mut slots = Vec::new();
         if let Some(visual) = &board.visual {
             for slot in &visual.slots {
-                let rel = slot_xy([outline_w, outline_h], slot.edge, slot.offset as f32);
+                let rel = [slot.x_mm as f32, slot.y_mm as f32];
                 let point = [origin_mm[0] + rel[0], origin_mm[1] + rel[1]];
+                let z_mm = if slot.side == BoardSide::Bottom {
+                    0.0
+                } else {
+                    thickness
+                };
                 slots.push(SlotView {
                     port_id: slot.port_id.clone(),
                     label: slot.label.clone(),
                     x_mm: point[0],
                     y_mm: point[1],
-                    z_mm: thickness,
+                    z_mm,
+                    size_mm: [slot.size_mm[0] as f32, slot.size_mm[1] as f32],
+                    side: match slot.side {
+                        BoardSide::Top => "top".into(),
+                        BoardSide::Bottom => "bottom".into(),
+                    },
                 });
                 centers.push((
                     board.id.clone(),
                     slot.port_id.clone(),
                     point,
-                    slot_m(origin_m, rel, thickness),
+                    slot_m(origin_m, rel, z_mm),
                 ));
             }
         }
@@ -413,8 +431,16 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
     let wires = links
         .iter()
         .map(|link| {
-            let from = port_point(&centers, &link.from.module, &link.from.port);
-            let to = port_point(&centers, &link.to.module, &link.to.port);
+            let mut from = port_point(&centers, &link.from.module, &link.from.port);
+            let mut to = port_point(&centers, &link.to.module, &link.to.port);
+            // An on-board tap, such as the rear-switch hot side, has no slot of
+            // its own. Keep the wire on the connector that does.
+            if from.1 == [0.0, 0.0, 0.0] {
+                from = to;
+            }
+            if to.1 == [0.0, 0.0, 0.0] {
+                to = from;
+            }
             SceneWire {
                 id: link.id.clone(),
                 kind: match link.kind {
@@ -456,23 +482,51 @@ fn port_point(
         .unwrap_or(([0.0, 0.0], [0.0, 0.0, 0.0]))
 }
 
-fn slot_m(origin: [f32; 3], rel_mm: [f32; 2], thickness_mm: f32) -> [f32; 3] {
+fn slot_m(origin: [f32; 3], rel_mm: [f32; 2], z_mm: f32) -> [f32; 3] {
     [
         origin[0] + rel_mm[0] / 1000.0,
         origin[1] + rel_mm[1] / 1000.0,
-        origin[2] + thickness_mm / 2000.0,
+        origin[2] + z_mm / 1000.0,
     ]
 }
 
-fn slot_xy(outline: [f32; 2], edge: VisualEdge, offset: f32) -> [f32; 2] {
-    let [w, h] = outline;
-    let offset = offset.clamp(0.0, 1.0);
-    match edge {
-        VisualEdge::Bottom => [-w / 2.0 + offset * w, -h / 2.0],
-        VisualEdge::Top => [-w / 2.0 + offset * w, h / 2.0],
-        VisualEdge::Left => [-w / 2.0, -h / 2.0 + offset * h],
-        VisualEdge::Right => [w / 2.0, -h / 2.0 + offset * h],
+/// A rail is off when it, or a parent rail, has an optional power input that
+/// nothing has closed. The tri-in-one rear switch is that input.
+fn rail_powered(board: &Board, rail_id: &str, feeds: &[Feed], links: &[Link]) -> bool {
+    let mut id = rail_id.to_string();
+    for _ in 0..8 {
+        if !gate_closed(board, &id, feeds, links) {
+            return false;
+        }
+        match board.rail(&id).and_then(|rail| rail.parent.clone()) {
+            Some(parent) => id = parent,
+            None => return true,
+        }
     }
+    true
+}
+
+fn gate_closed(board: &Board, rail_id: &str, feeds: &[Feed], links: &[Link]) -> bool {
+    let gates: Vec<_> = board
+        .ports
+        .iter()
+        .filter(|port| {
+            port.optional && port.kind == PortKind::PowerIn && port.rail.as_deref() == Some(rail_id)
+        })
+        .collect();
+    if gates.is_empty() {
+        return true;
+    }
+    gates.iter().any(|port| {
+        feeds
+            .iter()
+            .any(|feed| feed.module == board.id && feed.port == port.id)
+            || links.iter().any(|link| {
+                link.kind == LinkKind::Power
+                    && link.to.module == board.id
+                    && link.to.port == port.id
+            })
+    })
 }
 
 fn outline(board: &Board) -> (f32, f32, f32) {
@@ -541,6 +595,7 @@ mod tests {
                 voltage_v: Some(5.0),
                 max_current_a: 2.0,
                 count: 1,
+                optional: false,
                 connector: "test".into(),
                 source: "test".into(),
             }],
@@ -718,6 +773,7 @@ mod tests {
             voltage_v: Some(0.0),
             max_current_a: 1.0,
             count: 1,
+            optional: false,
             connector: "test".into(),
             source: "test".into(),
         });

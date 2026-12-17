@@ -5,7 +5,7 @@
 ## 已落地
 
 - [x] workspace：`spice` / `core` / `server` / `app`。FFI 只在 `spice`。
-- [x] YAML：RDK X5、三合一板、48 V 电池、ROBOTO ORIGIN 运动配置、默认系统、互连示例。
+- [x] YAML：RDK X5、三合一板、48 V 电池、ROBOTO ORIGIN 运动配置、默认系统、互连示例。两块板的连接器各自成端口，坐标写在板面上。
 - [x] 网表展开：馈电、buck、导线电阻、电流探针；电源规则校验。
 - [x] libngspice：`dlopen`、`ngSpice_Init_Sync`、工作点、外部电压源回调。
 - [x] MuJoCo 后端（feature）和没有模型时的运动学积分。
@@ -13,7 +13,7 @@
 - [x] CAN / HIPNUC 桥，达妙 MIT 帧，板端命令接管关节。
 - [x] QEMU 客人机命令行、cloud-init、`board fetch|up|exec`。
 - [x] axum：`/api/scene`、`/api/snapshot`、`/api/stream`、`/api/board`、`/api/assets`。
-- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。界面默认英文，可切换中文。电路 3D 可画官方 PCB STEP。
+- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。界面默认英文，可切换中文。电路 2D/3D 用同一组坐标画接插件。有 STEP 时 3D 画官方 PCB，没有时板体是盒子。
 - [x] Tauri 桌面壳：`robospace-desktop` 在本机 axum 上打开同一套界面。安装包目标是 Ubuntu `.deb`、Windows `.msi`、macOS `.dmg`。
 - [x] 单测：默认网表、三合一板互连、错误连线、CAN 接管、QEMU 参数、MuJoCo 铰链。
 

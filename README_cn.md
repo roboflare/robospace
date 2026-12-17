@@ -8,7 +8,7 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 
 ## 默认跑什么
 
-- 电气 / 电路：D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的 USB。这个网表里没有理想 5 V 源。
+- 电气 / 电路：D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
 - 运动：ROBOTO ORIGIN，固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
 - 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
 
@@ -18,7 +18,8 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 
 - 48 V 电池接到 `tri_one.xt60_in`
 - `tri_one.usbc_5v` 接到 `rdk_x5.usbc_power`（理想 5 V 馈电去掉）
-- `tri_one.usbc_can` 接到 `rdk_x5.usb_host`，于是 `can0`–`can3` 从这块板引出
+- 三合一板背面开关用一条闭合连线接通，5 V 和 XT30 才有输出
+- `tri_one.usbc_can` 接到 `rdk_x5.usb3_1`，于是 `can0`–`can3` 从这块板引出
 
 同一个电源输入不能既被理想源喂、又被连线驱动。电源连线必须是 `power_out` 到 `power_in`，电压要相容。
 
@@ -84,4 +85,4 @@ sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils 
 - 电路是集总平均模型：电阻、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
 - 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。
-- `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路三维视图会画出它们；没有缓存时仍是示意盒子，并说明需要这条命令。二维视图仍是带标注的示意图。
+- `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路三维视图会画出它们；没有缓存时板体仍是盒子，并说明需要这条命令。接插件在二维和三维里用同一组板面坐标。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。

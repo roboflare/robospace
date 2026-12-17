@@ -37,6 +37,8 @@ pub enum PortKind {
     Ethernet,
     Debug,
     Fan,
+    /// A connector that is drawn and budgeted, with no switched PHY in the netlist.
+    Io,
 }
 
 impl PortKind {
@@ -49,6 +51,7 @@ impl PortKind {
             Self::Ethernet => "ethernet",
             Self::Debug => "debug",
             Self::Fan => "fan",
+            Self::Io => "io",
         }
     }
 }
@@ -61,13 +64,12 @@ pub enum PortDirection {
     Bidirectional,
 }
 
+/// Which face of the board the connector sits on. `top` is the component side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum VisualEdge {
+pub enum BoardSide {
     Top,
     Bottom,
-    Left,
-    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +105,9 @@ pub struct Port {
     pub max_current_a: f64,
     #[serde(default = "one")]
     pub count: u32,
+    /// An unfed, unlinked power input is allowed. Used for the tri-in-one rear switch.
+    #[serde(default)]
+    pub optional: bool,
     pub connector: String,
     pub source: String,
 }
@@ -134,8 +139,11 @@ pub struct MountHole {
 #[serde(deny_unknown_fields)]
 pub struct VisualSlot {
     pub port_id: String,
-    pub edge: VisualEdge,
-    pub offset: f64,
+    /// Millimetres from the outline center. `+x` follows `outline_mm[0]`.
+    pub x_mm: f64,
+    /// Millimetres from the outline center. `+y` follows `outline_mm[1]`.
+    pub y_mm: f64,
+    pub side: BoardSide,
     pub size_mm: [f64; 2],
     pub label: String,
 }
@@ -277,10 +285,18 @@ impl Board {
                     self.id
                 )));
             }
+            let half_w = visual.outline_mm[0] / 2.0 + 20.0;
+            let half_h = visual.outline_mm[1] / 2.0 + 20.0;
             for slot in &visual.slots {
-                if !(0.0..=1.0).contains(&slot.offset) {
+                if !slot.x_mm.is_finite()
+                    || !slot.y_mm.is_finite()
+                    || slot.x_mm.abs() > half_w
+                    || slot.y_mm.abs() > half_h
+                    || slot.size_mm[0] <= 0.0
+                    || slot.size_mm[1] <= 0.0
+                {
                     return Err(Error::Config(format!(
-                        "board `{}` slot `{}` offset is outside 0..1",
+                        "board `{}` slot `{}` is outside the outline or has no size",
                         self.id, slot.port_id
                     )));
                 }
@@ -603,6 +619,7 @@ sources: [test]
             PortKind::Ethernet,
             PortKind::Debug,
             PortKind::Fan,
+            PortKind::Io,
         ] {
             assert!(!kind.as_str().is_empty());
         }
@@ -699,13 +716,14 @@ bridge: { can_port: 1, imu_port: 2 }
         board.visual.as_mut().unwrap().source = "test".into();
         board.visual.as_mut().unwrap().slots.push(VisualSlot {
             port_id: "port".into(),
-            edge: VisualEdge::Top,
-            offset: 2.0,
+            x_mm: 80.0,
+            y_mm: 0.0,
+            side: BoardSide::Top,
             size_mm: [1.0, 1.0],
             label: "x".into(),
         });
         assert!(board.validate().is_err());
-        board.visual.as_mut().unwrap().slots[0].offset = 0.5;
+        board.visual.as_mut().unwrap().slots[0].x_mm = 0.0;
         board.visual.as_mut().unwrap().slots[0].port_id = "missing".into();
         assert!(board.validate().is_err());
         board.visual.as_mut().unwrap().slots[0].port_id = "port".into();

@@ -665,6 +665,14 @@ mod tests {
         let engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
         assert_eq!(engine.scene().mesh_status, "approximate");
         assert_eq!(engine.scene().board_models, "approximate");
+        assert!(engine
+            .scene()
+            .modules
+            .iter()
+            .all(|module| module.model_url.is_none()));
+        assert!(engine.scene().modules.iter().any(|module| {
+            module.id == "rdk_x5" && module.slots.iter().any(|slot| slot.label == "HDMI")
+        }));
         assert!(!engine.warning().is_empty());
         assert!(engine
             .doctor_lines()

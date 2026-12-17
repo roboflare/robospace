@@ -96,6 +96,73 @@ mod system_tests {
     }
 
     #[test]
+    fn every_connector_is_placed_and_the_open_switch_kills_the_outputs() {
+        let engine = load("default.yaml");
+        let scene = engine.scene();
+        let labels: Vec<_> = scene
+            .modules
+            .iter()
+            .flat_map(|module| module.slots.iter().map(|slot| slot.label.as_str()))
+            .collect();
+        for label in [
+            "Power Type-C",
+            "USB-C device",
+            "Micro USB",
+            "USB3 1",
+            "USB3 2",
+            "USB3 3",
+            "USB3 4",
+            "RJ45",
+            "CAN FD",
+            "40-pin",
+            "CSI 0",
+            "CSI 2",
+            "DSI",
+            "HDMI",
+            "Audio",
+            "RTC",
+            "TF card",
+            "IPEX",
+            "Type-C 5V",
+            "USB2CAN",
+            "XT60 48V in",
+            "XT30 48V",
+            "XT30 CAN0 left leg",
+            "XT30 CAN1 right leg",
+            "XT30 CAN2 left arm",
+            "XT30 CAN3 right arm",
+            "Fan 5V a",
+            "Fan 48V",
+            "Rear switch",
+            "E-stop",
+            "Program pads",
+        ] {
+            assert!(labels.contains(&label), "missing connector {label}");
+        }
+        assert!(engine.scene().wires.iter().any(|wire| wire.id == "usb_can"));
+        assert!(engine
+            .scene()
+            .wires
+            .iter()
+            .any(|wire| wire.id == "rear_switch"));
+        let deck = engine.deck();
+        assert!(deck.contains("vreg_tri_one_rail5v tri_one_rail5v 0 DC 5.000000"));
+        assert!(deck.contains("rwire_rear_switch"));
+        assert!(!deck.contains("voff_"));
+
+        let open = load("examples/tri_one_switch_open.yaml");
+        let open_deck = open.deck();
+        assert!(open_deck.contains("vreg_tri_one_rail5v tri_one_rail5v 0 DC 0.000000"));
+        assert!(open_deck.contains("voff_tri_one_switched48 tri_one_switched48 0 DC 0"));
+        assert!(!open_deck.contains("rwire_rear_switch"));
+        assert!(open
+            .scene()
+            .wires
+            .iter()
+            .any(|wire| wire.id == "usb_can" && wire.kind == "data"));
+    }
+
+    #[test]
     fn ngspice_missing_skips_the_electrical_solve() {
         let _guard = robospace_spice::test_guard();
         robospace_spice::set_library_override(Some(std::path::PathBuf::new()));
@@ -262,6 +329,7 @@ mod system_tests {
                 voltage_v: Some(5.0),
                 max_current_a: 1.0,
                 count: 1,
+                optional: false,
                 connector: "test".into(),
                 source: "test".into(),
             }],

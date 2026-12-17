@@ -1,6 +1,8 @@
 # D-Robotics RDK X5. Electrical values follow the product specification and the
 # budgets already used by the previous robospace board model. The guest block
 # is the simulated Ubuntu userspace, not a cycle-accurate SoC.
+# One YAML port per connector. HDMI, CSI, USB and the 40-pin header are not a
+# switched PHY; they carry the published load where the manual gives one.
 id: rdk_x5
 name: "D-Robotics RDK X5 main controller"
 kind: compute
@@ -25,31 +27,118 @@ ports:
     rail: vin5v
     voltage_v: 5.0
     max_current_a: 8.0
-    connector: "USB Type-C"
-    source: "tri-in-one board spec: 5 V Type-C output, 8 A max"
-  - id: usb_host
+    connector: "USB Type-C power"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 1, 5 V supply"
+  - id: usbc_device
+    kind: usb
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "USB Type-C QuickLink"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 3, USB device. No load current is published."
+  - id: debug_usb
+    kind: debug
+    direction: bidirectional
+    max_current_a: 0.1
+    connector: "Micro USB debug"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 4. The guest console stays the QEMU serial port."
+  - id: usb3_1
     kind: usb
     direction: out
     rail: vin5v
     voltage_v: 5.0
     max_current_a: 1.0
-    count: 2
     connector: "USB 3.0 Type-A"
-    source: "RDK X5 product page"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 7, USB3 1 A at 5 V"
+  - id: usb3_2
+    kind: usb
+    direction: out
+    rail: vin5v
+    voltage_v: 5.0
+    max_current_a: 1.0
+    connector: "USB 3.0 Type-A"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 7, USB3 1 A at 5 V"
+  - id: usb3_3
+    kind: usb
+    direction: out
+    rail: vin5v
+    voltage_v: 5.0
+    max_current_a: 1.0
+    connector: "USB 3.0 Type-A"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 7, USB3 1 A at 5 V"
+  - id: usb3_4
+    kind: usb
+    direction: out
+    rail: vin5v
+    voltage_v: 5.0
+    max_current_a: 1.0
+    connector: "USB 3.0 Type-A"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 7, USB3 1 A at 5 V"
   - id: eth0
     kind: ethernet
     direction: bidirectional
-    rail: vin5v
     max_current_a: 0.3
-    connector: "RJ45 1GbE"
-    source: "RDK X5 product page"
-  - id: debug_uart
-    kind: debug
+    connector: "RJ45 with PoE"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 6. PoE is this port, not a second connector."
+  - id: can_fd
+    kind: can
     direction: bidirectional
-    rail: vin5v
-    max_current_a: 0.1
-    connector: "3-pin UART"
-    source: "RDK X5 product page"
+    max_current_a: 0.5
+    connector: "CAN FD header"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 8, 500 mA at 3.3 V. Robot CAN stays on USB2CAN."
+  - id: gpio40
+    kind: io
+    direction: bidirectional
+    max_current_a: 1.0
+    connector: "40-pin header"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 9, 1 A at 3.3 V and 1 A at 5 V. One port, not 28 GPIO nets."
+  - id: csi0
+    kind: io
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "MIPI CSI"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 5, mipi_host0 beside the Ethernet port. No load current is published."
+  - id: csi2
+    kind: io
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "MIPI CSI"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 5, mipi_host2 away from the Ethernet port. No load current is published."
+  - id: dsi
+    kind: io
+    direction: out
+    max_current_a: 0.5
+    connector: "MIPI DSI"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 14, 500 mA at 3.3 V"
+  - id: hdmi
+    kind: io
+    direction: out
+    max_current_a: 0.0
+    connector: "HDMI"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 10, 1080p60. No load current is published."
+  - id: audio
+    kind: io
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "3.5 mm audio"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 11. No load current is published."
+  - id: rtc
+    kind: io
+    direction: in
+    max_current_a: 0.001
+    connector: "RTC battery"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 2, charge current above 1 mA"
+  - id: tf
+    kind: io
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "TF card"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 13, bottom side. No load current is published."
+  - id: ipex
+    kind: io
+    direction: bidirectional
+    max_current_a: 0.0
+    connector: "IPEX antenna"
+    source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5 interface 12, IPEX generation 1. No load current is published."
 
 limits:
   power_idle_w: 3.5
@@ -61,13 +150,30 @@ visual:
   outline_mm: [85.0, 56.0]
   thickness_mm: 20.0
   slots:
-    - { port_id: usbc_power, edge: bottom, offset: 0.15, size_mm: [8.0, 3.0], label: "Power Type-C" }
-    - { port_id: debug_uart, edge: bottom, offset: 0.40, size_mm: [6.0, 4.0], label: "Debug UART" }
-    - { port_id: eth0, edge: top, offset: 0.25, size_mm: [16.0, 12.0], label: "Ethernet" }
-    - { port_id: usb_host, edge: top, offset: 0.70, size_mm: [14.0, 10.0], label: "USB host" }
-  source: "https://archive.d-robotics.cc/downloads/hardware/rdk_x5/d_robotics_rdk_x5_zh_v1_1.pdf"
+    # x_mm, y_mm are millimetres from the outline center.
+    # +x points at the RJ45 short edge, +y points at the 40-pin.
+    - { port_id: usbc_power, x_mm: -31.3, y_mm: -25.2, side: top, size_mm: [8.9, 7.9], label: "Power Type-C" }
+    - { port_id: rtc, x_mm: -24.0, y_mm: -22.6, side: top, size_mm: [4.3, 3.7], label: "RTC" }
+    - { port_id: usbc_device, x_mm: -16.7, y_mm: -25.2, side: top, size_mm: [8.9, 7.9], label: "USB-C device" }
+    - { port_id: debug_usb, x_mm: -4.0, y_mm: -26.7, side: top, size_mm: [7.5, 5.0], label: "Micro USB" }
+    - { port_id: csi2, x_mm: 6.3, y_mm: -19.6, side: top, size_mm: [3.5, 16.6], label: "CSI 2" }
+    - { port_id: csi0, x_mm: 12.6, y_mm: -19.6, side: top, size_mm: [3.5, 16.6], label: "CSI 0" }
+    - { port_id: dsi, x_mm: 8.2, y_mm: -24.9, side: bottom, size_mm: [15.4, 6.1], label: "DSI" }
+    - { port_id: eth0, x_mm: 34.9, y_mm: -17.8, side: top, size_mm: [21.6, 16.2], label: "RJ45" }
+    - { port_id: usb3_1, x_mm: 35.5, y_mm: -1.0, side: top, size_mm: [14.0, 7.0], label: "USB3 1" }
+    - { port_id: usb3_2, x_mm: 35.5, y_mm: 6.0, side: top, size_mm: [14.0, 7.0], label: "USB3 2" }
+    - { port_id: usb3_3, x_mm: 35.5, y_mm: 15.0, side: top, size_mm: [14.0, 7.0], label: "USB3 3" }
+    - { port_id: usb3_4, x_mm: 35.5, y_mm: 22.0, side: top, size_mm: [14.0, 7.0], label: "USB3 4" }
+    - { port_id: gpio40, x_mm: -10.0, y_mm: 24.5, side: top, size_mm: [50.8, 5.1], label: "40-pin" }
+    - { port_id: can_fd, x_mm: 24.9, y_mm: 25.6, side: top, size_mm: [5.4, 2.7], label: "CAN FD" }
+    - { port_id: hdmi, x_mm: -36.5, y_mm: 16.0, side: top, size_mm: [15.0, 11.0], label: "HDMI" }
+    - { port_id: audio, x_mm: -37.6, y_mm: -0.3, side: top, size_mm: [14.0, 6.3], label: "Audio" }
+    - { port_id: ipex, x_mm: -32.5, y_mm: -10.0, side: top, size_mm: [4.0, 3.4], label: "IPEX" }
+    - { port_id: tf, x_mm: -34.8, y_mm: -1.8, side: bottom, size_mm: [11.3, 11.4], label: "TF card" }
+  source: "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5"
   notes:
-    - "85 x 56 x 20 mm is the official envelope. Connector coordinates are illustrative."
+    - "85 x 56 x 20 mm is the official envelope. Coordinates are view placement from the outline center, not a fabrication drawing."
+    - "Type-C, Micro USB, CSI, DSI, RJ45, 40-pin, CAN, audio, TF, IPEX and RTC centers are measured on the cached rdk_x5.stp. HDMI and the four USB 3 Type-A solids are absent from that PCB STEP and follow the interface overview in the same frame."
 
 guest:
   ssh_port: 2222
@@ -110,6 +216,7 @@ guest:
 
 sources:
   - "D-Robotics RDK X5 product specification (zh v1.1)"
+  - "https://developer.d-robotics.cc/rdk_x_doc/en/Quick_start/hardware_introduction/rdk_x5"
   - "RoboParty deploy notes: Ubuntu 22.04 on the RDK X5, can0 left leg, can1 right leg and waist, can2 left arm, can3 right arm"
 
 notes:

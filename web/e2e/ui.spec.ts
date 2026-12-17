@@ -49,8 +49,24 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("RoboParty tri-in-one power and CAN board");
   await expect(circuit.locator("svg")).toContainText("ROBOTO ORIGIN 48 V pack");
   await expect(circuit.locator("svg")).toContainText("Power Type-C");
+  await expect(circuit.locator("svg")).toContainText("Micro USB");
+  await expect(circuit.locator("svg")).toContainText("HDMI");
+  await expect(circuit.locator("svg")).toContainText("XT30 CAN0 left leg");
+  await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(circuit.locator("svg")).toContainText("typec_5v");
   await expect(circuit.locator("svg")).toContainText("usb_can");
+  const pageSize = () =>
+    page.evaluate(() => ({
+      w: document.documentElement.scrollWidth,
+      h: document.documentElement.scrollHeight,
+      scale: window.visualViewport?.scale ?? 1,
+    }));
+  const before = await pageSize();
+  await page.waitForTimeout(1000);
+  const after = await pageSize();
+  expect(after.w).toBeLessThanOrEqual(before.w + 1);
+  expect(after.h).toBeLessThanOrEqual(before.h + 1);
+  expect(after.scale).toBeLessThan(1.05);
   if (scene.board_models === "loaded") {
     await expect(circuit.getByText("Outline only")).toHaveCount(0);
   } else {
@@ -103,6 +119,8 @@ test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
   await expect(wire(diagram, "battery_xt60")).toHaveAttribute("stroke", "#f0c14a");
   await expect(wire(diagram, "typec_5v")).toHaveAttribute("stroke", "#f0c14a");
   await expect(wire(diagram, "usb_can")).toHaveAttribute("stroke", "#7eb6ff");
+  await expect(wire(diagram, "rear_switch")).toHaveAttribute("stroke", "#f0c14a");
+  await expect(diagram).toContainText("USB3 1");
 
   await circuit.getByRole("button", { name: "3D" }).click({ force: true });
   await expect(circuit.locator("canvas")).toBeVisible();

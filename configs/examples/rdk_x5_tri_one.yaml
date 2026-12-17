@@ -21,8 +21,13 @@ circuit:
       from: { module: tri_one, port: usbc_5v }
       to: { module: rdk_x5, port: usbc_power }
       resistance_ohm: 0.02
+    - id: rear_switch
+      kind: power
+      from: { module: tri_one, port: switch_tap }
+      to: { module: tri_one, port: switch }
+      resistance_ohm: 0.01
     - id: usb_can
       kind: data
       from: { module: tri_one, port: usbc_can }
-      to: { module: rdk_x5, port: usb_host }
+      to: { module: rdk_x5, port: usb3_1 }
 motion: ../robots/roboto_origin.yaml

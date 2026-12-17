@@ -6,16 +6,16 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 
 | 编号 | 需求 |
 | --- | --- |
-| FR-01 | 默认系统同时展示 RDK X5 和 ROBOTO ORIGIN 三合一板。YAML 描述轨、端口、功耗和示意外形。单独的 RDK X5 在没有上游板时，5 V 入口由理想源馈电。 |
+| FR-01 | 默认系统同时展示 RDK X5 和 ROBOTO ORIGIN 三合一板。YAML 按连接器给出端口、功耗和板面坐标。单独的 RDK X5 在没有上游板时，5 V 入口由理想源馈电。 |
 | FR-02 | 电路模块可叠加。连线把 `power_out` 接到 `power_in`，中间是导线电阻；数据连线把 USB 接到 USB。同一电源输入不能被喂两次。电压不符、悬空输入、未知端口都拒绝启动。 |
-| FR-03 | 默认把 ROBOTO ORIGIN 三合一板接到 RDK X5：48 V 进 XT60，Type-C 5 V 进 RDK，USB2CAN 进 RDK USB。接上之后理想 5 V 源消失。 |
+| FR-03 | 默认把 ROBOTO ORIGIN 三合一板接到 RDK X5：48 V 进 XT60，背面开关闭合后 Type-C 5 V 进 RDK，USB2CAN 进 RDK 的一个 USB 3 口。接上之后理想 5 V 源消失。开关断开时 5 V 和 XT30 没有电压。 |
 | FR-04 | 网表交给系统里的 libngspice 做工作点。库缺失时运动仍可跑，`doctor` 说明电压不可用。 |
 | FR-05 | 运动默认是 ROBOTO ORIGIN。结构用 `rpo_description` commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019` 的 `mjcf/rpo.xml`，逐文件 SHA-256，不把网格写进仓库。 |
 | FR-06 | 物理后端是 MuJoCo，固定基座。模型不在缓存里时用同名关节的运动学积分，并标明不是网格。 |
 | FR-07 | 运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 上。客人机看到 `can0`–`can3` 和 921600 的 HIPNUC 帧。主机不嵌入 ROS 或 ONNX。 |
 | FR-08 | 板端 CAN 命令到达后独占对应关节。在此之前内置 PD 保持默认姿态。 |
 | FR-09 | 可选绕组把关节力矩改成 `N·Kt·I`。默认配置不含绕组。 |
-| FR-10 | Web 同时给出电路 2D/3D 和运动 2D/3D，并显示仿真板开关机、串口尾部和 SSH 地址。界面默认英文，页头可切换为中文，选择记在浏览器里。电路 3D 在缓存齐全时画 RDK X5 和三合一板的官方 PCB 模型，缺失时仍是示意盒子。 |
+| FR-10 | Web 同时给出电路 2D/3D 和运动 2D/3D，并显示仿真板开关机、串口尾部和 SSH 地址。界面默认英文，页头可切换为中文，选择记在浏览器里。电路 2D 和 3D 用同一组板面坐标画接插件。电路 3D 在缓存齐全时画 RDK X5 和三合一板的官方 PCB 模型，缺失时板体仍是盒子，接插件位置不变。电池没有公开模型，继续用盒子。 |
 
 ## 明确不做
 
@@ -36,4 +36,5 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 - 有 libngspice 时，示例里 RDK 的 5 V 电流来自三合一板那根导线。
 - 有 QEMU 和镜像时，`board up` 的命令行是 `virt` + 配置的 CPU + SSH 转发。配置写 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。完整 SSH 登录依赖镜像，不作为无网络单测门槛。
 - 默认界面是英文。切换到中文后，电路、运动和仿真板文案变为中文，刷新后仍保持。
-- `assets fetch boards` 之后，电路 3D 使用官方 RDK X5 与三合一板 STEP。文件不在缓存里时仍是示意盒子，并说明需要这条命令。
+- 两块板的每个连接器都出现在场景里。默认 deck 的背面开关闭合，Type-C 仍是 5 V，USB-CAN 接到 `usb3_1`。开关断开的示例里 5 V 和 XT30 轨是 0 V。
+- `assets fetch boards` 之后，电路 3D 使用官方 RDK X5 与三合一板 STEP。文件不在缓存里时板体仍是盒子，接插件仍在，并说明需要这条命令。坐标是视图布置，不是制造公差。
