@@ -250,6 +250,8 @@ async fn asset(Path(path): Path<String>) -> impl IntoResponse {
 fn content_type(path: &str) -> &'static str {
     if path.ends_with(".STL") || path.ends_with(".stl") {
         "model/stl"
+    } else if path.ends_with(".stp") || path.ends_with(".step") {
+        "model/step"
     } else if path.ends_with(".xml") || path.ends_with(".urdf") {
         "application/xml"
     } else {
@@ -328,6 +330,8 @@ mod tests {
         assert_eq!(content_type("a.xml"), "application/xml");
         assert_eq!(content_type("a.urdf"), "application/xml");
         assert_eq!(content_type("a.png"), "application/octet-stream");
+        assert_eq!(content_type("a.stp"), "model/step");
+        assert_eq!(content_type("a.step"), "model/step");
         assert_eq!(board_status(Ok(Ok(()))).1, "ok");
         assert_eq!(board_status(Ok(Err("bad".into()))).1, "bad");
         assert_eq!(board_status(Err(mpsc::RecvError)).1, "no reply");
@@ -365,6 +369,9 @@ mod tests {
         std::fs::create_dir_all(mjcf.parent().unwrap()).unwrap();
         std::fs::write(&mjcf, hinge_mjcf()).unwrap();
         robospace_core::assets::set_cache_root_global_for_test(Some(root));
+        let boards = temp("boards");
+        std::fs::write(boards.join("rdk_x5.stp"), b"step").unwrap();
+        robospace_core::assets::set_board_cache_root_global_for_test(Some(boards));
         let empty_path = temp("no-tools");
         robospace_core::guest::set_path_override_global_for_test(Some(empty_path.into()));
 
@@ -432,6 +439,12 @@ mod tests {
         assert!(missing_asset.contains("404"));
         let stl = exchange(address, "GET /api/assets/meshes/base_link.STL HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert!(stl.contains("model/stl"), "{stl}");
+        let step = exchange(
+            address,
+            "GET /api/assets/boards/rdk_x5.stp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(step.contains("model/step"), "{step}");
+        assert!(step.contains("step"));
         let xml = exchange(
             address,
             "GET /api/assets/mjcf/rpo.xml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -509,6 +522,7 @@ mod tests {
         let _ = shutdown_tx.send(());
         server.await.unwrap().unwrap();
         robospace_core::assets::set_cache_root_global_for_test(None);
+        robospace_core::assets::set_board_cache_root_global_for_test(None);
         robospace_core::guest::set_path_override_global_for_test(None);
         reset_stops_for_test();
     }

@@ -60,6 +60,7 @@ Ubuntu 需要 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev` 和 `patchelf`。Windows 
 
 ```bash
 robospace assets fetch roboto-origin
+robospace assets fetch boards
 robospace board fetch
 robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
@@ -83,3 +84,4 @@ sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils 
 - 电路是集总平均模型：电阻、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
 - 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。
+- `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路三维视图会画出它们；没有缓存时仍是示意盒子，并说明需要这条命令。二维视图仍是带标注的示意图。

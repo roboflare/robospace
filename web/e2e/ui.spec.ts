@@ -51,6 +51,11 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("Power Type-C");
   await expect(circuit.locator("svg")).toContainText("typec_5v");
   await expect(circuit.locator("svg")).toContainText("usb_can");
+  if (scene.board_models === "loaded") {
+    await expect(circuit.getByText("Outline only")).toHaveCount(0);
+  } else {
+    await expect(circuit.getByText("Outline only")).toBeVisible();
+  }
 
   const motion = panel(page, "Motion");
   await expect(motion.locator("canvas")).toBeVisible();

@@ -55,7 +55,7 @@ enum Command {
 enum AssetAction {
     /// Fetch rpo_description at the pinned commit.
     Fetch {
-        /// Only `roboto-origin` is supported.
+        /// `roboto-origin` or `boards`.
         name: String,
     },
 }
@@ -131,8 +131,18 @@ fn execute(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Assets { action } => match action {
             AssetAction::Fetch { name } => {
+                if name == "boards" {
+                    if let Err(error) = robospace_core::assets::fetch_boards() {
+                        return Err(error.into());
+                    }
+                    println!(
+                        "cached {}",
+                        robospace_core::assets::board_cache_dir().display()
+                    );
+                    return Ok(());
+                }
                 if name != "roboto-origin" {
-                    anyhow::bail!("unknown asset set `{name}` (expected roboto-origin)");
+                    anyhow::bail!("unknown asset set `{name}` (expected roboto-origin or boards)");
                 }
                 if let Err(error) = robospace_core::assets::fetch() {
                     return Err(error.into());
@@ -287,6 +297,8 @@ mod tests {
             robospace_core::assets::set_cache_root_for_test(None);
             robospace_core::assets::set_asset_base_for_test(None);
             robospace_core::assets::set_pins_for_test(None);
+            robospace_core::assets::set_board_cache_root_for_test(None);
+            robospace_core::assets::set_board_pins_for_test(None);
             robospace_server::reset_stops_for_test();
         }
     }

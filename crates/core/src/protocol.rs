@@ -95,6 +95,7 @@ pub struct ModuleView {
     pub origin_m: [f32; 3],
     pub size_mm: [f32; 3],
     pub slots: Vec<SlotView>,
+    pub model_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +122,7 @@ pub struct Scene {
     pub plant: String,
     pub can_path: String,
     pub mesh_status: String,
+    pub board_models: String,
     pub modules: Vec<ModuleView>,
     pub wires: Vec<SceneWire>,
     pub joints: Vec<String>,

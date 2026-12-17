@@ -233,6 +233,9 @@ onUnmounted(() => {
           </g>
         </svg>
         <canvas v-else ref="circuitCanvas" />
+        <div v-if="scene && scene.board_models !== 'loaded'" class="banner">
+          {{ t("boardModels") }}
+        </div>
       </div>
       <pre class="serial">{{ notice || snap?.serial_tail || t("serialEmpty") }}</pre>
     </section>

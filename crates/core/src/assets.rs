@@ -146,13 +146,35 @@ const FILES: &[Pin] = &[
     },
 ];
 
+struct BoardFile {
+    name: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+}
+
+const BOARD_FILES: &[BoardFile] = &[
+    BoardFile {
+        name: "rdk_x5.stp",
+        url: "https://archive.d-robotics.cc/downloads/hardware/rdk_x5/RDK_X5_LPDDR4_4266MHz_V1P0_pcb.stp",
+        sha256: "88d273085e4b41c68cb871427a92f86703971ea9b0d4dd7f108dd7aacb4f2558",
+    },
+    BoardFile {
+        name: "tri_one.step",
+        url: "https://assets.roboparty.com/web/docs/feishu/roboto-origin/attachments/tri-in-one-circuit/3D_PCB5_11_2026-2-1.step",
+        sha256: "893d325dcbb8c0fa465789430b67dd3119a6253fcf869c4c5f142e3b507c8596",
+    },
+];
+
 thread_local! {
     static CACHE_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static ASSET_BASE: RefCell<Option<String>> = const { RefCell::new(None) };
     static PIN_OVERRIDE: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+    static BOARD_CACHE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static BOARD_PINS: RefCell<Option<Vec<(String, String, String)>>> = const { RefCell::new(None) };
 }
 
 static CACHE_GLOBAL: Mutex<Option<PathBuf>> = Mutex::new(None);
+static BOARD_CACHE_GLOBAL: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn set_cache_root_for_test(path: Option<PathBuf>) {
     CACHE_ROOT.with(|slot| *slot.borrow_mut() = path);
@@ -169,6 +191,18 @@ pub fn set_asset_base_for_test(url: Option<String>) {
 
 pub fn set_pins_for_test(pins: Option<Vec<(String, String)>>) {
     PIN_OVERRIDE.with(|slot| *slot.borrow_mut() = pins);
+}
+
+pub fn set_board_cache_root_for_test(path: Option<PathBuf>) {
+    BOARD_CACHE.with(|slot| *slot.borrow_mut() = path);
+}
+
+pub fn set_board_cache_root_global_for_test(path: Option<PathBuf>) {
+    *BOARD_CACHE_GLOBAL.lock().expect("board cache") = path;
+}
+
+pub fn set_board_pins_for_test(pins: Option<Vec<(String, String, String)>>) {
+    BOARD_PINS.with(|slot| *slot.borrow_mut() = pins);
 }
 
 fn home_from(home: Option<OsString>) -> PathBuf {
@@ -211,12 +245,50 @@ pub fn mjcf_path() -> PathBuf {
     cache_dir().join("mjcf/rpo.xml")
 }
 
+pub fn board_cache_dir() -> PathBuf {
+    if let Some(root) = BOARD_CACHE.with(|slot| slot.borrow().clone()) {
+        return root;
+    }
+    if let Some(root) = BOARD_CACHE_GLOBAL.lock().expect("board cache").clone() {
+        return root;
+    }
+    home_from(std::env::var_os("HOME")).join(".cache/robospace/assets/boards")
+}
+
 pub fn resolve(relative: &str) -> Option<PathBuf> {
-    if !FILES.iter().any(|pin| pin.path == relative) {
+    if FILES.iter().any(|pin| pin.path == relative) {
+        let path = cache_dir().join(relative);
+        return path.is_file().then_some(path);
+    }
+    let name = relative.strip_prefix("boards/")?;
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
         return None;
     }
-    let path = cache_dir().join(relative);
+    board_file(name)
+}
+
+fn board_file(name: &str) -> Option<PathBuf> {
+    if !board_pins().iter().any(|pin| pin.0 == name) {
+        return None;
+    }
+    let path = board_cache_dir().join(name);
     path.is_file().then_some(path)
+}
+
+pub fn board_model_name(module: &str) -> Option<&'static str> {
+    match module {
+        "rdk_x5" => Some("rdk_x5.stp"),
+        "tri_one" => Some("tri_one.step"),
+        _ => None,
+    }
+}
+
+pub fn missing_boards() -> Vec<String> {
+    board_pins()
+        .into_iter()
+        .filter(|pin| !board_cache_dir().join(&pin.0).is_file())
+        .map(|pin| pin.0)
+        .collect()
 }
 
 pub fn missing() -> Vec<&'static str> {
@@ -264,6 +336,32 @@ pub fn fetch() -> Result<()> {
     fetch_into(&cache_dir(), &pins(), &asset_base())
 }
 
+pub fn fetch_boards() -> Result<()> {
+    let root = board_cache_dir();
+    fs::create_dir_all(&root).map_err(|error| Error::io(&root, error))?;
+    for (name, url, sha256) in board_pins() {
+        download_verified(&url, &root.join(&name), &sha256)?;
+    }
+    Ok(())
+}
+
+fn board_pins() -> Vec<(String, String, String)> {
+    BOARD_PINS
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| {
+            BOARD_FILES
+                .iter()
+                .map(|pin| {
+                    (
+                        pin.name.to_string(),
+                        pin.url.to_string(),
+                        pin.sha256.to_string(),
+                    )
+                })
+                .collect()
+        })
+}
+
 pub fn fetch_into(root: &Path, pins: &[(String, String)], base: &str) -> Result<()> {
     fs::create_dir_all(root).map_err(|error| Error::io(root, error))?;
     for (relative, sha256) in pins {
@@ -274,28 +372,38 @@ pub fn fetch_into(root: &Path, pins: &[(String, String)], base: &str) -> Result<
                 continue;
             }
         }
-        let parent = destination.parent().unwrap_or(Path::new("."));
-        crate::error::adapt_io(fs::create_dir_all(parent), parent)?;
         let url = format!("{base}/{relative}");
-        let response = crate::http::get(&url)
-            .call()
-            .map_err(|error| Error::Config(format!("fetch {url}: {error}")))?;
-        let mut file =
-            File::create(&destination).map_err(|error| Error::io(&destination, error))?;
-        let mut reader = response.into_reader();
-        crate::error::adapt_io(
-            std::io::copy(&mut reader, &mut file).map(|_| ()),
-            &destination,
-        )?;
-        crate::error::adapt_io(file.flush(), &destination)?;
-        let bytes = crate::error::adapt_io_value(fs::read(&destination), &destination)?;
-        let digest = hex_sha256(&bytes);
-        if digest != *sha256 {
-            let _ = fs::remove_file(&destination);
-            return Err(Error::Config(format!(
-                "{url} sha256 is {digest}, expected {sha256}"
-            )));
+        download_verified(&url, &destination, sha256)?;
+    }
+    Ok(())
+}
+
+fn download_verified(url: &str, destination: &Path, sha256: &str) -> Result<()> {
+    if destination.is_file() {
+        let bytes = crate::error::adapt_io_value(fs::read(destination), destination)?;
+        if hex_sha256(&bytes) == sha256 {
+            return Ok(());
         }
+    }
+    let parent = destination.parent().unwrap_or(Path::new("."));
+    crate::error::adapt_io(fs::create_dir_all(parent), parent)?;
+    let response = crate::http::get(url)
+        .call()
+        .map_err(|error| Error::Config(format!("fetch {url}: {error}")))?;
+    let mut file = File::create(destination).map_err(|error| Error::io(destination, error))?;
+    let mut reader = response.into_reader();
+    crate::error::adapt_io(
+        std::io::copy(&mut reader, &mut file).map(|_| ()),
+        destination,
+    )?;
+    crate::error::adapt_io(file.flush(), destination)?;
+    let bytes = crate::error::adapt_io_value(fs::read(destination), destination)?;
+    let digest = hex_sha256(&bytes);
+    if digest != sha256 {
+        let _ = fs::remove_file(destination);
+        return Err(Error::Config(format!(
+            "{url} sha256 is {digest}, expected {sha256}"
+        )));
     }
     Ok(())
 }
@@ -315,6 +423,8 @@ mod tests {
             set_cache_root_for_test(None);
             set_asset_base_for_test(None);
             set_pins_for_test(None);
+            set_board_cache_root_for_test(None);
+            set_board_pins_for_test(None);
         }
     }
 
@@ -446,5 +556,35 @@ mod tests {
         set_pins_for_test(Some(vec![("a.txt".into(), hex_sha256(b"hi"))]));
         fetch().unwrap();
         verify_present().unwrap();
+    }
+
+    #[test]
+    fn board_models_resolve_from_their_own_cache() {
+        let _reset = Reset;
+        assert_eq!(board_model_name("rdk_x5"), Some("rdk_x5.stp"));
+        assert_eq!(board_model_name("tri_one"), Some("tri_one.step"));
+        assert_eq!(board_model_name("battery"), None);
+        assert!(BOARD_FILES.iter().all(|pin| pin.sha256.len() == 64));
+        assert!(board_cache_dir().ends_with("assets/boards"));
+
+        let root = temp("boards");
+        set_board_cache_root_for_test(Some(root.clone()));
+        assert!(resolve("boards/rdk_x5.stp").is_none());
+        assert!(resolve("boards/../secret").is_none());
+        assert_eq!(missing_boards().len(), 2);
+        fs::write(root.join("rdk_x5.stp"), b"step").unwrap();
+        assert_eq!(resolve("boards/rdk_x5.stp"), Some(root.join("rdk_x5.stp")));
+        assert_eq!(missing_boards(), vec!["tri_one.step".to_string()]);
+
+        let address = serve(b"step");
+        let fresh = temp("boards-fetch");
+        set_board_cache_root_for_test(Some(fresh.clone()));
+        set_board_pins_for_test(Some(vec![(
+            "rdk_x5.stp".into(),
+            format!("http://{address}/rdk_x5.stp"),
+            hex_sha256(b"step"),
+        )]));
+        fetch_boards().unwrap();
+        assert_eq!(fs::read(fresh.join("rdk_x5.stp")).unwrap(), b"step");
     }
 }

@@ -14,6 +14,7 @@ export interface ModuleView {
   origin_m: [number, number, number];
   size_mm: [number, number, number];
   slots: SlotView[];
+  model_url?: string | null;
 }
 
 export interface SceneWire {
@@ -36,6 +37,7 @@ export interface Scene {
   plant: string;
   can_path: string;
   mesh_status: string;
+  board_models?: string;
   modules: ModuleView[];
   wires: SceneWire[];
   joints: string[];

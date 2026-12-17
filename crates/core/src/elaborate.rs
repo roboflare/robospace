@@ -394,6 +394,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
             origin_m,
             size_mm: [outline_w, outline_h, thickness],
             slots,
+            model_url: None,
         });
         cursor += outline_w + 40.0;
     }
@@ -435,6 +436,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         plant: "unopened".into(),
         can_path,
         mesh_status: "approximate".into(),
+        board_models: "approximate".into(),
         modules,
         wires,
         joints: JOINT_NAMES.iter().map(|name| (*name).to_string()).collect(),

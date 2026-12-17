@@ -60,6 +60,7 @@ Assets and the guest image are downloaded, not vendored:
 
 ```bash
 robospace assets fetch roboto-origin
+robospace assets fetch boards
 robospace board fetch
 robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
@@ -83,3 +84,4 @@ Without libngspice the deck still elaborates and the plant still steps; voltages
 - Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
 - With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says so.
+- `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 3D view draws them; without the cache it keeps the outline boxes and says so. The 2D diagram stays the labeled schematic.

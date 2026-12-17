@@ -137,6 +137,7 @@ impl Engine {
         } else {
             scene.mesh_status = "approximate".into();
         }
+        apply_board_models(&mut scene);
         scene
     }
 
@@ -445,6 +446,18 @@ impl Engine {
                 missing.len()
             ));
         }
+        let boards = assets::missing_boards();
+        if boards.is_empty() {
+            lines.push(format!(
+                "board models: verified at {}",
+                assets::board_cache_dir().display()
+            ));
+        } else {
+            lines.push(format!(
+                "board models: {} files missing (`robospace assets fetch boards`)",
+                boards.len()
+            ));
+        }
         let tools = guest::missing_tools();
         if tools.is_empty() {
             lines.push("rdk x5 ubuntu guest: qemu and image are present".into());
@@ -453,6 +466,29 @@ impl Engine {
         }
         lines
     }
+}
+
+fn apply_board_models(scene: &mut crate::protocol::Scene) {
+    let mut wanted = 0;
+    let mut present = 0;
+    for module in &mut scene.modules {
+        let Some(name) = assets::board_model_name(&module.id) else {
+            continue;
+        };
+        wanted += 1;
+        if assets::resolve(&format!("boards/{name}")).is_some() {
+            module.model_url = Some(format!("/api/assets/boards/{name}"));
+            present += 1;
+        }
+    }
+    scene.board_models = if wanted > 0 && present == wanted {
+        "loaded"
+    } else if present > 0 {
+        "partial"
+    } else {
+        "approximate"
+    }
+    .into();
 }
 
 fn mesh_views(bodies: &[BodyNode]) -> Vec<crate::protocol::MeshView> {
@@ -553,6 +589,7 @@ mod tests {
     impl Drop for Reset {
         fn drop(&mut self) {
             assets::set_cache_root_for_test(None);
+            assets::set_board_cache_root_for_test(None);
             guest::set_board_root_for_test(None);
             guest::set_path_override_for_test(None);
             guest::set_firmware_override_for_test(None);
@@ -623,8 +660,11 @@ mod tests {
     #[test]
     fn scene_status_follows_the_cached_meshes() {
         let _reset = Reset;
+        assets::set_cache_root_for_test(Some(temp("empty-meshes")));
+        assets::set_board_cache_root_for_test(Some(temp("empty-boards")));
         let engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
         assert_eq!(engine.scene().mesh_status, "approximate");
+        assert_eq!(engine.scene().board_models, "approximate");
         assert!(!engine.warning().is_empty());
         assert!(engine
             .doctor_lines()
@@ -668,6 +708,28 @@ mod tests {
         let lines = loaded.doctor_lines();
         assert!(lines.iter().any(|line| line.contains("verified")));
         assert!(lines.iter().any(|line| line.contains("present")));
+        assert_eq!(loaded.scene().board_models, "approximate");
+        let boards = temp("board-models");
+        assets::set_board_cache_root_for_test(Some(boards.clone()));
+        std::fs::write(boards.join("rdk_x5.stp"), b"step").unwrap();
+        let partial_boards = loaded.scene();
+        assert_eq!(partial_boards.board_models, "partial");
+        assert!(partial_boards
+            .modules
+            .iter()
+            .any(|module| module.id == "rdk_x5"
+                && module.model_url.as_deref() == Some("/api/assets/boards/rdk_x5.stp")));
+        assert!(partial_boards
+            .modules
+            .iter()
+            .any(|module| module.id == "tri_one" && module.model_url.is_none()));
+        std::fs::write(boards.join("tri_one.step"), b"step").unwrap();
+        let ready = loaded.scene();
+        assert_eq!(ready.board_models, "loaded");
+        assert!(ready
+            .modules
+            .iter()
+            .any(|module| module.id == "battery" && module.model_url.is_none()));
     }
 
     #[test]

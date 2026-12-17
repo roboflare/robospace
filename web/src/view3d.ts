@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { guestKey, t } from "./i18n";
+import { fitBoard, readBoard } from "./step";
 import type { BodyPose, ModuleView, Scene, Snapshot } from "./types";
 
 interface View {
@@ -14,6 +15,48 @@ function renderer(canvas: HTMLCanvasElement, color: number): THREE.WebGLRenderer
   gl.setPixelRatio(window.devicePixelRatio);
   gl.setClearColor(color);
   return gl;
+}
+
+function addBoardBox(root: THREE.Group, board: ModuleView) {
+  const size = board.size_mm.map((mm) => mm / 1000) as [number, number, number];
+  const color = board.id === "rdk_x5" ? 0x3d6b4f : board.id === "battery" ? 0x6b5a3d : 0x3a4f73;
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(size[0], size[1], size[2]),
+    new THREE.MeshStandardMaterial({ color }),
+  );
+  mesh.position.set(board.origin_m[0], board.origin_m[1], size[2] / 2);
+  mesh.name = `box:${board.id}`;
+  root.add(mesh);
+}
+
+function loadBoardModel(
+  root: THREE.Group,
+  board: ModuleView,
+  url: string,
+  canvas: HTMLCanvasElement,
+  ticket: number,
+  current: () => number,
+) {
+  void fetch(url)
+    .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(response.status)))
+    .then((buffer) => readBoard(buffer))
+    .then((group) => {
+      if (!group || current() !== ticket) return;
+      fitBoard(group, board);
+      group.name = `model:${board.id}`;
+      const box = root.getObjectByName(`box:${board.id}`);
+      if (box) root.remove(box);
+      root.add(group);
+      const fitted = new THREE.Box3().setFromObject(group).getSize(new THREE.Vector3());
+      canvas.dataset[`${board.id}Size`] = [fitted.x, fitted.y, fitted.z]
+        .map((value) => value.toFixed(4))
+        .join(",");
+      const names = root.children
+        .flatMap((child) => (child.name.startsWith("model:") ? [child.name.slice(6)] : []))
+        .sort();
+      canvas.dataset.boardModels = names.join(",");
+    })
+    .catch(() => undefined);
 }
 
 function guestSprite(text: string): THREE.Sprite {
@@ -69,22 +112,21 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
   scene3.add(root);
   let built = "";
   let guestText = "";
+  let generation = 0;
 
   const update = (scene: Scene, snap: Snapshot) => {
-    const key = scene.modules.map((item) => item.id).join(",");
+    const key = scene.modules.map((item) => `${item.id}:${item.model_url ?? ""}`).join(",");
     if (key !== built) {
       root.clear();
       built = key;
+      generation += 1;
+      const ticket = generation;
+      delete canvas.dataset.boardModels;
       scene.modules.forEach((board) => {
-        const size = board.size_mm.map((mm) => mm / 1000) as [number, number, number];
-        const color =
-          board.id === "rdk_x5" ? 0x3d6b4f : board.id === "battery" ? 0x6b5a3d : 0x3a4f73;
-        const mesh = new THREE.Mesh(
-          new THREE.BoxGeometry(size[0], size[1], size[2]),
-          new THREE.MeshStandardMaterial({ color }),
-        );
-        mesh.position.set(board.origin_m[0], board.origin_m[1], size[2] / 2);
-        root.add(mesh);
+        addBoardBox(root, board);
+        if (board.model_url) {
+          loadBoardModel(root, board, board.model_url, canvas, ticket, () => generation);
+        }
         board.slots.forEach((slot) => {
           const pin = new THREE.Mesh(
             new THREE.BoxGeometry(0.008, 0.008, 0.004),
@@ -93,7 +135,7 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
           pin.position.set(
             board.origin_m[0] + (slot.x_mm - board.origin_mm[0]) / 1000,
             board.origin_m[1] + (slot.y_mm - board.origin_mm[1]) / 1000,
-            size[2],
+            board.size_mm[2] / 1000,
           );
           pin.name = `${board.id}:${slot.port_id}`;
           root.add(pin);
