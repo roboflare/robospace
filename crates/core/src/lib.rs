@@ -139,6 +139,23 @@ mod system_tests {
         ] {
             assert!(labels.contains(&label), "missing connector {label}");
         }
+        let rdk = scene
+            .modules
+            .iter()
+            .find(|module| module.id == "rdk_x5")
+            .expect("rdk");
+        assert!(rdk
+            .slots
+            .iter()
+            .any(|slot| slot.port_id == "usbc_power" && slot.in_step));
+        assert!(rdk
+            .slots
+            .iter()
+            .any(|slot| slot.port_id == "hdmi" && !slot.in_step));
+        assert!(rdk
+            .slots
+            .iter()
+            .any(|slot| slot.port_id == "usb3_1" && !slot.in_step));
         assert!(engine.scene().wires.iter().any(|wire| wire.id == "usb_can"));
         assert!(engine
             .scene()

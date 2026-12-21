@@ -93,6 +93,8 @@ section {
 }
 .stage canvas, .stage svg { position: absolute; inset: 0; }
 .stage svg { background: #10141c; border-radius: 8px; }
+.stage svg.board { cursor: grab; touch-action: none; user-select: none; }
+.stage svg.board:active { cursor: grabbing; }
 
 pre.serial {
   margin: 0.5rem 0 0;

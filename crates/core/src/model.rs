@@ -146,6 +146,11 @@ pub struct VisualSlot {
     pub side: BoardSide,
     pub size_mm: [f64; 2],
     pub label: String,
+    /// The cached PCB STEP already contains this connector solid.
+    #[serde(default)]
+    pub in_step: bool,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -303,6 +308,12 @@ impl Board {
                 if !self.ports.iter().any(|port| port.id == slot.port_id) {
                     return Err(Error::Config(format!(
                         "board `{}` slot references unknown port `{}`",
+                        self.id, slot.port_id
+                    )));
+                }
+                if slot.in_step && slot.source.trim().is_empty() {
+                    return Err(Error::Config(format!(
+                        "board `{}` slot `{}` is marked in the STEP and needs a source",
                         self.id, slot.port_id
                     )));
                 }
@@ -721,6 +732,8 @@ bridge: { can_port: 1, imu_port: 2 }
             side: BoardSide::Top,
             size_mm: [1.0, 1.0],
             label: "x".into(),
+            in_step: false,
+            source: String::new(),
         });
         assert!(board.validate().is_err());
         board.visual.as_mut().unwrap().slots[0].x_mm = 0.0;

@@ -6,6 +6,7 @@ export interface SlotView {
   z_mm: number;
   size_mm: [number, number];
   side: string;
+  in_step?: boolean;
 }
 
 export interface ModuleView {

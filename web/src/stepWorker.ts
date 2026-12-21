@@ -2,6 +2,7 @@ import occtimportjs from "occt-import-js";
 import wasmUrl from "occt-import-js/dist/occt-import-js.wasm?url";
 
 interface StepMesh {
+  name?: string;
   color?: number[] | null;
   brep_faces?: Array<{ first: number; last: number; color?: number[] | null }>;
   attributes: {

@@ -395,6 +395,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
                         BoardSide::Top => "top".into(),
                         BoardSide::Bottom => "bottom".into(),
                     },
+                    in_step: slot.in_step,
                 });
                 centers.push((
                     board.id.clone(),

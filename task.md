@@ -13,7 +13,7 @@
 - [x] CAN / HIPNUC 桥，达妙 MIT 帧，板端命令接管关节。
 - [x] QEMU 客人机命令行、cloud-init、`board fetch|up|exec`。
 - [x] axum：`/api/scene`、`/api/snapshot`、`/api/stream`、`/api/board`、`/api/assets`。
-- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。界面默认英文，可切换中文。电路 2D/3D 用同一组坐标画接插件。有 STEP 时 3D 画官方 PCB，没有时板体是盒子。
+- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。界面默认英文，可切换中文。电路 2D 是板面俯视，3D 是工作室光，两者用同一组坐标画接插件。有 STEP 时 3D 画官方 PCB；RDK 已有的插座不再叠盒子，HDMI、四个 USB 3 和三合一板接插件仍画简易体。没有 STEP 时板体是盒子，接插件位置不变。
 - [x] Tauri 桌面壳：`robospace-desktop` 在本机 axum 上打开同一套界面。安装包目标是 Ubuntu `.deb`、Windows `.msi`、macOS `.dmg`。
 - [x] 单测：默认网表、三合一板互连、错误连线、CAN 接管、QEMU 参数、MuJoCo 铰链。
 

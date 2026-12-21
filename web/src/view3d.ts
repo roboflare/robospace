@@ -19,14 +19,28 @@ function renderer(canvas: HTMLCanvasElement, color: number): THREE.WebGLRenderer
 
 function addBoardBox(root: THREE.Group, board: ModuleView) {
   const size = board.size_mm.map((mm) => mm / 1000) as [number, number, number];
-  const color = board.id === "rdk_x5" ? 0x3d6b4f : board.id === "battery" ? 0x6b5a3d : 0x3a4f73;
+  const color = board.id === "battery" ? 0x6b5a3d : 0x141612;
   const mesh = new THREE.Mesh(
     new THREE.BoxGeometry(size[0], size[1], size[2]),
-    new THREE.MeshStandardMaterial({ color }),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0.08 }),
   );
   mesh.position.set(board.origin_m[0], board.origin_m[1], size[2] / 2);
   mesh.name = `box:${board.id}`;
   root.add(mesh);
+}
+
+function dropCoveredPins(root: THREE.Group, board: ModuleView) {
+  board.slots.forEach((slot) => {
+    if (!slot.in_step) return;
+    const pin = root.getObjectByName(`${board.id}:${slot.port_id}`);
+    if (!pin) return;
+    root.remove(pin);
+    const mesh = pin as THREE.Mesh;
+    mesh.geometry?.dispose();
+    const material = mesh.material;
+    if (Array.isArray(material)) material.forEach((item) => item.dispose());
+    else material?.dispose();
+  });
 }
 
 function loadBoardModel(
@@ -47,6 +61,7 @@ function loadBoardModel(
       const box = root.getObjectByName(`box:${board.id}`);
       if (box) root.remove(box);
       root.add(group);
+      dropCoveredPins(root, board);
       const fitted = new THREE.Box3().setFromObject(group).getSize(new THREE.Vector3());
       canvas.dataset[`${board.id}Size`] = [fitted.x, fitted.y, fitted.z]
         .map((value) => value.toFixed(4))
@@ -103,13 +118,18 @@ function fit(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
 export function mountCircuit(canvas: HTMLCanvasElement): View {
   const gl = renderer(canvas, 0x10141c);
   const scene3 = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
-  camera.position.set(0.4, -0.45, 0.35);
+  const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 100);
+  camera.up.set(0, 0, 1);
+  camera.position.set(0.4, -0.2, 0.45);
   const controls = new OrbitControls(camera, canvas);
   controls.target.set(0.15, 0, 0.02);
-  const light = new THREE.DirectionalLight(0xffffff, 1.2);
-  light.position.set(1, -1, 2);
-  scene3.add(light, new THREE.AmbientLight(0xffffff, 0.45));
+  const sky = new THREE.HemisphereLight(0xf3f0e8, 0x2a2e28, 0.95);
+  sky.position.set(0, 0, 1);
+  const key = new THREE.DirectionalLight(0xfff6ea, 1.15);
+  key.position.set(0.6, -0.8, 1.4);
+  const fill = new THREE.DirectionalLight(0xd5e2f2, 0.42);
+  fill.position.set(-0.9, 0.55, 0.7);
+  scene3.add(sky, key, fill);
   const root = new THREE.Group();
   scene3.add(root);
   let built = "";
@@ -117,6 +137,7 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
   let generation = 0;
 
   const update = (scene: Scene, snap: Snapshot) => {
+    fit(gl, camera);
     const key = scene.modules.map((item) => `${item.id}:${item.model_url ?? ""}`).join(",");
     if (key !== built) {
       root.clear();
@@ -139,6 +160,8 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
             ),
             new THREE.MeshStandardMaterial({
               color: slot.side === "bottom" ? 0x8a7340 : 0xd7c07a,
+              metalness: 0.55,
+              roughness: 0.35,
             }),
           );
           const face = slot.z_mm / 1000;
@@ -164,12 +187,20 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
         line.userData.kind = wire.kind;
         root.add(line);
       });
-      const xs = scene.modules.map((board) => board.origin_m[0]);
-      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-      const span = Math.max(0.24, Math.max(...xs) - Math.min(...xs) + 0.22);
-      controls.target.set(cx, 0, 0.015);
-      camera.position.set(cx, -span * 0.95, span * 0.62);
-      camera.lookAt(cx, 0, 0.015);
+      const left = Math.min(
+        ...scene.modules.map((board) => board.origin_m[0] - board.size_mm[0] / 2000),
+      );
+      const right = Math.max(
+        ...scene.modules.map((board) => board.origin_m[0] + board.size_mm[0] / 2000),
+      );
+      const depth = Math.max(...scene.modules.map((board) => board.size_mm[1] / 1000));
+      const cx = (left + right) / 2;
+      const aspect = Math.max(camera.aspect, 0.4);
+      const half = Math.tan((camera.fov * Math.PI) / 360);
+      const dist = Math.max((right - left) / (2 * half * aspect), depth / (2 * half)) * 1.35;
+      controls.target.set(cx, 0, 0.02);
+      camera.position.set(cx, -dist * 0.18, dist * 1.12);
+      camera.lookAt(cx, 0, 0.02);
     }
     const compute = scene.modules.find((board) => board.id === "rdk_x5") ?? scene.modules[0];
     if (compute) placeGuestLabel(root, compute, snap, () => guestText, (text) => {
@@ -182,7 +213,6 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
       const current = wire.current_a ?? 0;
       material.color.set(current === 0 ? 0x888888 : 0xf0c14a);
     });
-    fit(gl, camera);
     controls.update();
     gl.render(scene3, camera);
   };

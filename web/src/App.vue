@@ -11,7 +11,10 @@ const motionMode = ref<"2d" | "3d">("3d");
 const status = ref<StatusKey>("connecting");
 const notice = ref("");
 const circuitCanvas = ref<HTMLCanvasElement | null>(null);
+const circuitSvg = ref<SVGSVGElement | null>(null);
 const motionCanvas = ref<HTMLCanvasElement | null>(null);
+const view = ref<{ x: number; y: number; w: number; h: number } | null>(null);
+let drag: { x: number; y: number; vx: number; vy: number } | null = null;
 
 let socket: WebSocket | null = null;
 let reconnect = 0;
@@ -42,7 +45,6 @@ function connect() {
   next.onmessage = (event) => {
     if (socket !== next) return;
     snap.value = JSON.parse(event.data as string) as Snapshot;
-    draw();
   };
   next.onclose = () => {
     if (socket !== next) return;
@@ -57,15 +59,77 @@ function draw() {
   if (motionMode.value === "3d" && motionView) motionView.update(scene.value, snap.value);
 }
 
-const viewBox = computed(() => {
+const fitted = computed(() => {
   const modules = scene.value?.modules ?? [];
-  if (modules.length === 0) return "0 0 200 120";
+  if (modules.length === 0) return { x: 0, y: 0, w: 200, h: 120 };
   const left = Math.min(...modules.map((item) => item.origin_mm[0] - item.size_mm[0] / 2)) - 64;
   const top = Math.min(...modules.map((item) => item.origin_mm[1] - item.size_mm[1] / 2)) - 36;
   const right = Math.max(...modules.map((item) => item.origin_mm[0] + item.size_mm[0] / 2)) + 72;
   const bottom = Math.max(...modules.map((item) => item.origin_mm[1] + item.size_mm[1] / 2)) + 36;
-  return `${left} ${top} ${right - left} ${bottom - top}`;
+  return { x: left, y: top, w: right - left, h: bottom - top };
 });
+
+const viewBox = computed(() => {
+  const box = view.value ?? fitted.value;
+  return `${box.x} ${box.y} ${box.w} ${box.h}`;
+});
+
+watch(fitted, (box) => {
+  view.value = { ...box };
+});
+
+function clientToView(svg: SVGSVGElement, clientX: number, clientY: number) {
+  const rect = svg.getBoundingClientRect();
+  const box = view.value ?? fitted.value;
+  return {
+    x: box.x + ((clientX - rect.left) / Math.max(rect.width, 1)) * box.w,
+    y: box.y + ((clientY - rect.top) / Math.max(rect.height, 1)) * box.h,
+  };
+}
+
+function onWheel(event: WheelEvent) {
+  const svg = circuitSvg.value;
+  const box = view.value ?? fitted.value;
+  if (!svg) return;
+  const point = clientToView(svg, event.clientX, event.clientY);
+  const factor = event.deltaY > 0 ? 1.12 : 1 / 1.12;
+  const width = Math.min(fitted.value.w * 4, Math.max(fitted.value.w / 8, box.w * factor));
+  const height = width * (box.h / box.w);
+  const sx = (point.x - box.x) / box.w;
+  const sy = (point.y - box.y) / box.h;
+  view.value = { x: point.x - sx * width, y: point.y - sy * height, w: width, h: height };
+}
+
+function onPointerDown(event: PointerEvent) {
+  const box = view.value ?? fitted.value;
+  drag = { x: event.clientX, y: event.clientY, vx: box.x, vy: box.y };
+  (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
+}
+
+function onPointerMove(event: PointerEvent) {
+  const svg = circuitSvg.value;
+  const box = view.value ?? fitted.value;
+  if (!drag || !svg) return;
+  const rect = svg.getBoundingClientRect();
+  view.value = {
+    x: drag.vx - ((event.clientX - drag.x) / Math.max(rect.width, 1)) * box.w,
+    y: drag.vy - ((event.clientY - drag.y) / Math.max(rect.height, 1)) * box.h,
+    w: box.w,
+    h: box.h,
+  };
+}
+
+function onPointerUp() {
+  drag = null;
+}
+
+function boardFill(id: string): string {
+  return id === "battery" ? "#243044" : "#141612";
+}
+
+function boardStroke(id: string): string {
+  return id === "battery" ? "#8fb4d9" : "#3c4038";
+}
 
 function svgY(y: number): number {
   const modules = scene.value?.modules ?? [];
@@ -102,11 +166,19 @@ function slotAnchor(board: ModuleView, slot: SlotView) {
   const dx = slot.x_mm - board.origin_mm[0];
   const dy = slot.y_mm - board.origin_mm[1];
   const length = Math.hypot(dx, dy) || 1;
+  const gap = Math.max(slot.size_mm[0], slot.size_mm[1]) / 2 + 2.4;
   return {
-    x: slot.x_mm + (dx / length) * 11,
-    y: slot.y_mm + (dy / length) * 7,
-    anchor: dx > 6 ? "start" : dx < -6 ? "end" : "middle",
+    x: slot.x_mm + (dx / length) * gap,
+    y: slot.y_mm + (dy / length) * gap,
+    anchor: dx > 4 ? "start" : dx < -4 ? "end" : "middle",
   };
+}
+
+function wireStroke(id: string, kind: string): string {
+  if (kind === "data") return "#7eb6ff";
+  const wire = snap.value?.wires.find((item) => item.id === id);
+  if (wire && wire.current_a === 0) return "#888888";
+  return "#f0c14a";
 }
 
 function chooseLocale(event: Event) {
@@ -195,45 +267,83 @@ onUnmounted(() => {
         </span>
       </div>
       <div class="stage">
-        <svg v-if="circuitMode === '2d'" :viewBox="viewBox">
-          <g v-for="board in scene?.modules ?? []" :key="board.id">
-            <rect
-              :x="board.origin_mm[0] - board.size_mm[0] / 2"
-              :y="svgY(board.origin_mm[1] + board.size_mm[1] / 2)"
-              :width="board.size_mm[0]"
-              :height="board.size_mm[1]"
-              fill="#243044"
-              stroke="#8fb4d9"
-            />
-            <text :x="board.origin_mm[0]" :y="svgY(board.origin_mm[1])" fill="#e7ecf3" font-size="3.6" text-anchor="middle">
-              {{ board.name }}
-            </text>
-            <g v-for="slot in board.slots" :key="slot.port_id">
+        <svg
+          v-if="circuitMode === '2d'"
+          ref="circuitSvg"
+          class="board"
+          :viewBox="viewBox"
+          @wheel.prevent="onWheel"
+          @pointerdown="onPointerDown"
+          @pointermove="onPointerMove"
+          @pointerup="onPointerUp"
+          @pointercancel="onPointerUp"
+          @dblclick="view = { ...fitted }"
+        >
+          <g v-memo="[scene]">
+            <g v-for="board in scene?.modules ?? []" :key="board.id">
               <rect
+                :x="board.origin_mm[0] - board.size_mm[0] / 2"
+                :y="svgY(board.origin_mm[1] + board.size_mm[1] / 2)"
+                :width="board.size_mm[0]"
+                :height="board.size_mm[1]"
+                :fill="boardFill(board.id)"
+                :stroke="boardStroke(board.id)"
+                stroke-width="0.6"
+                rx="1.2"
+              />
+              <text
+                :x="board.origin_mm[0]"
+                :y="svgY(board.origin_mm[1])"
+                fill="#d5d8d0"
+                font-size="3.2"
+                text-anchor="middle"
+              >
+                {{ board.name }}
+              </text>
+              <rect
+                v-for="slot in board.slots"
+                :key="slot.port_id"
                 :x="slot.x_mm - slot.size_mm[0] / 2"
                 :y="svgY(slot.y_mm + slot.size_mm[1] / 2)"
                 :width="slot.size_mm[0]"
                 :height="slot.size_mm[1]"
-                :fill="slot.side === 'bottom' ? '#6e5b2e' : '#f0c14a'"
+                :fill="slot.side === 'bottom' ? '#8a7340' : '#d7c07a'"
+                stroke="#f3e6b8"
+                stroke-width="0.25"
+                rx="0.4"
               />
-              <text
-                :x="slotAnchor(board, slot).x"
-                :y="svgY(slotAnchor(board, slot).y)"
-                :text-anchor="slotAnchor(board, slot).anchor"
-                fill="#c5d4c8"
-                font-size="2.4"
-              >
-                {{ slot.label }} {{ voltage(board.id, slot.port_id) }}
-              </text>
             </g>
-          </g>
-          <g v-for="wire in scene?.wires ?? []" :key="wire.id">
             <line
+              v-for="wire in scene?.wires ?? []"
+              :key="wire.id"
               :x1="wire.from_mm[0]"
               :y1="svgY(wire.from_mm[1])"
               :x2="wire.to_mm[0]"
               :y2="svgY(wire.to_mm[1])"
               :stroke="wire.kind === 'data' ? '#7eb6ff' : '#f0c14a'"
+              stroke-width="1.2"
+            />
+          </g>
+          <g v-for="board in scene?.modules ?? []" :key="`label-${board.id}`">
+            <text
+              v-for="slot in board.slots"
+              :key="slot.port_id"
+              :x="slotAnchor(board, slot).x"
+              :y="svgY(slotAnchor(board, slot).y)"
+              :text-anchor="slotAnchor(board, slot).anchor"
+              fill="#e4eadc"
+              font-size="2.3"
+            >
+              {{ slot.label }} {{ voltage(board.id, slot.port_id) }}
+            </text>
+          </g>
+          <g v-for="wire in scene?.wires ?? []" :key="`wire-${wire.id}`">
+            <line
+              :x1="wire.from_mm[0]"
+              :y1="svgY(wire.from_mm[1])"
+              :x2="wire.to_mm[0]"
+              :y2="svgY(wire.to_mm[1])"
+              :stroke="wireStroke(wire.id, wire.kind)"
               stroke-width="1.2"
             />
             <text
