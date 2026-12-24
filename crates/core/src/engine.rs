@@ -170,7 +170,8 @@ impl Engine {
         } else if let Some(guest) = self.guest.as_mut() {
             guest.poll_console();
             let serial = guest.serial_tail();
-            if serial.contains("login:") || serial.contains("Ubuntu") || serial.contains("systemd") {
+            if serial.contains("login:") || serial.contains("Ubuntu") || serial.contains("systemd")
+            {
                 self.guest_ubuntu = true;
             }
         }
