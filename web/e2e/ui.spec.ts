@@ -175,7 +175,7 @@ test("the header switches between English and Chinese", async ({ page }) => {
 });
 
 function wire(diagram: Locator, id: string): Locator {
-  return diagram.locator("g", { hasText: id }).locator("line");
+  return diagram.locator("g", { hasText: id }).locator("polyline");
 }
 
 async function linkCount(page: Page, url: string): Promise<number> {

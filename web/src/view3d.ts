@@ -175,10 +175,10 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
         });
       });
       scene.wires.forEach((wire) => {
-        const geometry = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(...wire.from_m),
-          new THREE.Vector3(...wire.to_m),
-        ]);
+        const path = wire.path_m?.length ? wire.path_m : [wire.from_m, wire.to_m];
+        const geometry = new THREE.BufferGeometry().setFromPoints(
+          path.map((point) => new THREE.Vector3(...point)),
+        );
         const line = new THREE.Line(
           geometry,
           new THREE.LineBasicMaterial({ color: wire.kind === "data" ? 0x7eb6ff : 0xf0c14a }),
@@ -187,13 +187,19 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
         line.userData.kind = wire.kind;
         root.add(line);
       });
+      const path = scene.wires.flatMap((wire) => wire.path_m ?? []);
       const left = Math.min(
         ...scene.modules.map((board) => board.origin_m[0] - board.size_mm[0] / 2000),
+        ...path.map((point) => point[0]),
       );
       const right = Math.max(
         ...scene.modules.map((board) => board.origin_m[0] + board.size_mm[0] / 2000),
+        ...path.map((point) => point[0]),
       );
-      const depth = Math.max(...scene.modules.map((board) => board.size_mm[1] / 1000));
+      const depth = Math.max(
+        ...scene.modules.map((board) => board.size_mm[1] / 1000),
+        ...path.map((point) => Math.abs(point[1]) * 2),
+      );
       const cx = (left + right) / 2;
       const aspect = Math.max(camera.aspect, 0.4);
       const half = Math.tan((camera.fov * Math.PI) / 360);

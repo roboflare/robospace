@@ -161,6 +161,23 @@ mod system_tests {
             .wires
             .iter()
             .any(|wire| wire.id == "rear_switch"));
+        let routed = engine.scene();
+        for id in ["typec_5v", "usb_can", "battery_xt60"] {
+            let wire = routed
+                .wires
+                .iter()
+                .find(|wire| wire.id == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                wire.path_mm.len() >= 4,
+                "{id} should bend around the boards, got {:?}",
+                wire.path_mm
+            );
+            assert_wire_clear_of_boards(&routed, wire);
+        }
+        assert_wires_do_not_overlap(&routed);
+        assert_wires_clear_of_labels(&routed);
+        assert_slot_labels_are_separated(&routed);
         let deck = engine.deck();
         assert!(deck.contains("vreg_tri_one_rail5v tri_one_rail5v 0 DC 5.000000"));
         assert!(deck.contains("rwire_rear_switch"));
@@ -414,6 +431,273 @@ mod system_tests {
             can: Vec::new(),
             sources: vec!["test".into()],
             notes: Vec::new(),
+        }
+    }
+
+    fn assert_wire_clear_of_boards(
+        scene: &crate::protocol::Scene,
+        wire: &crate::protocol::SceneWire,
+    ) {
+        let boards: Vec<_> = scene
+            .modules
+            .iter()
+            .map(|module| {
+                (
+                    module.origin_mm[0] - module.size_mm[0] / 2.0,
+                    module.origin_mm[0] + module.size_mm[0] / 2.0,
+                    module.origin_mm[1] - module.size_mm[1] / 2.0,
+                    module.origin_mm[1] + module.size_mm[1] / 2.0,
+                )
+            })
+            .collect();
+        for (index, pair) in wire.path_mm.windows(2).enumerate() {
+            if index == 0 || index + 2 == wire.path_mm.len() {
+                continue;
+            }
+            for &(left, right, bottom, top) in &boards {
+                assert!(
+                    !ortho_hits_board(pair[0], pair[1], left, right, bottom, top),
+                    "{} segment {:?} crosses a board",
+                    wire.id,
+                    pair
+                );
+            }
+        }
+    }
+
+    fn ortho_hits_board(
+        from: [f32; 2],
+        to: [f32; 2],
+        left: f32,
+        right: f32,
+        bottom: f32,
+        top: f32,
+    ) -> bool {
+        let inset = 0.6;
+        let left = left + inset;
+        let right = right - inset;
+        let bottom = bottom + inset;
+        let top = top - inset;
+        if (from[1] - to[1]).abs() <= 1e-3 {
+            let y = from[1];
+            let x0 = from[0].min(to[0]);
+            let x1 = from[0].max(to[0]);
+            y > bottom && y < top && x1 > left && x0 < right
+        } else if (from[0] - to[0]).abs() <= 1e-3 {
+            let x = from[0];
+            let y0 = from[1].min(to[1]);
+            let y1 = from[1].max(to[1]);
+            x > left && x < right && y1 > bottom && y0 < top
+        } else {
+            true
+        }
+    }
+
+    fn assert_wires_do_not_overlap(scene: &crate::protocol::Scene) {
+        let wires: Vec<_> = scene
+            .wires
+            .iter()
+            .filter(|wire| wire.path_mm.len() >= 2 && wire.from_mm != wire.to_mm)
+            .collect();
+        for (index, left) in wires.iter().enumerate() {
+            for right in wires.iter().skip(index + 1) {
+                for a in left.path_mm.windows(2) {
+                    for b in right.path_mm.windows(2) {
+                        assert!(
+                            !segments_overlap(a[0], a[1], b[0], b[1]),
+                            "{} overlaps {}: {:?} vs {:?}",
+                            left.id,
+                            right.id,
+                            a,
+                            b
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn segments_overlap(a0: [f32; 2], a1: [f32; 2], b0: [f32; 2], b1: [f32; 2]) -> bool {
+        let gap = 0.8;
+        let a_horiz = (a0[1] - a1[1]).abs() <= 1e-3;
+        let b_horiz = (b0[1] - b1[1]).abs() <= 1e-3;
+        let a_vert = (a0[0] - a1[0]).abs() <= 1e-3;
+        let b_vert = (b0[0] - b1[0]).abs() <= 1e-3;
+        if a_horiz && b_horiz && (a0[1] - b0[1]).abs() < gap {
+            let a_min = a0[0].min(a1[0]);
+            let a_max = a0[0].max(a1[0]);
+            let b_min = b0[0].min(b1[0]);
+            let b_max = b0[0].max(b1[0]);
+            return a_max.min(b_max) - a_min.max(b_min) > gap;
+        }
+        if a_vert && b_vert && (a0[0] - b0[0]).abs() < gap {
+            let a_min = a0[1].min(a1[1]);
+            let a_max = a0[1].max(a1[1]);
+            let b_min = b0[1].min(b1[1]);
+            let b_max = b0[1].max(b1[1]);
+            return a_max.min(b_max) - a_min.max(b_min) > gap;
+        }
+        false
+    }
+
+    fn slot_label_box(slot: &crate::protocol::SlotView) -> (f32, f32, f32, f32) {
+        let mut lines = if slot.label_lines.is_empty() {
+            vec![slot.label.clone()]
+        } else {
+            slot.label_lines.clone()
+        };
+        if slot.rail.is_some() {
+            if let Some(last) = lines.last_mut() {
+                last.push_str(" 00.00 V");
+            }
+        }
+        let width = lines
+            .iter()
+            .map(|line| line.trim_end().len() as f32 * 1.25)
+            .fold(0.0_f32, f32::max);
+        let (left, right) = match slot.label_anchor.as_str() {
+            "end" => (slot.label_x_mm - width, slot.label_x_mm),
+            "middle" => (slot.label_x_mm - width / 2.0, slot.label_x_mm + width / 2.0),
+            _ => (slot.label_x_mm, slot.label_x_mm + width),
+        };
+        let extra = (lines.len().saturating_sub(1) as f32) * slot.label_step_mm.abs();
+        if slot.label_step_mm >= 0.0 {
+            (
+                left,
+                right,
+                slot.label_y_mm - 0.8,
+                slot.label_y_mm + 2.8 + extra,
+            )
+        } else {
+            (
+                left,
+                right,
+                slot.label_y_mm - 0.8 - extra,
+                slot.label_y_mm + 2.8,
+            )
+        }
+    }
+
+    fn boxes_overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+        a.0 < b.1 && a.1 > b.0 && a.2 < b.3 && a.3 > b.2
+    }
+
+    fn assert_slot_labels_are_separated(scene: &crate::protocol::Scene) {
+        let mut labels = Vec::new();
+        for module in &scene.modules {
+            for slot in &module.slots {
+                labels.push((
+                    format!("{}:{}", module.id, slot.port_id),
+                    slot_label_box(slot),
+                    slot,
+                    module,
+                ));
+            }
+        }
+        for (index, left) in labels.iter().enumerate() {
+            for right in labels.iter().skip(index + 1) {
+                assert!(
+                    !boxes_overlap(left.1, right.1),
+                    "{} overlaps {}",
+                    left.0,
+                    right.0
+                );
+            }
+        }
+        for (name, _, slot, module) in &labels {
+            let left = module.origin_mm[0] - module.size_mm[0] / 2.0;
+            let right = module.origin_mm[0] + module.size_mm[0] / 2.0;
+            let bottom = module.origin_mm[1] - module.size_mm[1] / 2.0;
+            let top = module.origin_mm[1] + module.size_mm[1] / 2.0;
+            let dist = [
+                (slot.x_mm - left).abs(),
+                (right - slot.x_mm).abs(),
+                (slot.y_mm - bottom).abs(),
+                (top - slot.y_mm).abs(),
+            ];
+            let edge = dist
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .map(|item| item.0)
+                .unwrap_or(3);
+            if slot.side == "bottom" {
+                assert!(
+                    (slot.label_x_mm - slot.x_mm).abs() < 0.2,
+                    "{name} should stay aligned with its port"
+                );
+                assert!(
+                    (slot.label_y_mm - slot.y_mm).abs() <= 12.0,
+                    "{name} should stay near its port"
+                );
+            } else if edge == 2 || edge == 3 {
+                assert_eq!(slot.label_anchor, "middle", "{name} anchor");
+                assert!(
+                    (slot.label_x_mm - slot.x_mm).abs() < 0.2,
+                    "{name} should stay aligned with its port"
+                );
+            } else {
+                assert!(
+                    (slot.label_y_mm - slot.y_mm).abs() <= 6.0,
+                    "{name} should stay aligned with its port"
+                );
+            }
+        }
+    }
+
+    fn assert_wires_clear_of_labels(scene: &crate::protocol::Scene) {
+        let mut labels = Vec::new();
+        for module in &scene.modules {
+            labels.push((
+                module.name.clone(),
+                module.origin_mm[0] - 18.0,
+                module.origin_mm[0] + 18.0,
+                module.origin_mm[1] - 2.2,
+                module.origin_mm[1] + 2.2,
+            ));
+            for slot in &module.slots {
+                let (left, right, bottom, top) = slot_label_box(slot);
+                labels.push((slot.label.clone(), left, right, bottom, top));
+            }
+        }
+        for wire in &scene.wires {
+            let text = format!("{} 0.00 A", wire.label);
+            let width = text.len() as f32 * 1.3;
+            let (left, right) = match wire.label_anchor.as_str() {
+                "end" => (wire.label_x_mm - width, wire.label_x_mm),
+                "middle" => (wire.label_x_mm - width / 2.0, wire.label_x_mm + width / 2.0),
+                _ => (wire.label_x_mm, wire.label_x_mm + width),
+            };
+            labels.push((
+                wire.label.clone(),
+                left,
+                right,
+                wire.label_y_mm - 0.8,
+                wire.label_y_mm + 2.8,
+            ));
+        }
+        for wire in &scene.wires {
+            if wire.from_mm == wire.to_mm {
+                let point = wire.from_mm;
+                for (name, left, right, bottom, top) in &labels {
+                    let inside = point[0] > *left
+                        && point[0] < *right
+                        && point[1] > *bottom
+                        && point[1] < *top;
+                    assert!(!inside, "{} covers label {name} at {:?}", wire.id, point);
+                }
+                continue;
+            }
+            for pair in wire.path_mm.windows(2) {
+                for (name, left, right, bottom, top) in &labels {
+                    assert!(
+                        !ortho_hits_board(pair[0], pair[1], *left, *right, *bottom, *top),
+                        "{} covers label {name} at {:?}",
+                        wire.id,
+                        pair
+                    );
+                }
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { applyLocale, guestKey, locale, localeNames, t, type Locale, type StatusKey } from "./i18n";
-import type { ModuleView, Scene, SlotView, Snapshot } from "./types";
+import type { Scene, SceneWire, SlotView, Snapshot } from "./types";
 import { mountCircuit, mountMotion } from "./view3d";
 
 const scene = ref<Scene | null>(null);
@@ -62,10 +62,44 @@ function draw() {
 const fitted = computed(() => {
   const modules = scene.value?.modules ?? [];
   if (modules.length === 0) return { x: 0, y: 0, w: 200, h: 120 };
-  const left = Math.min(...modules.map((item) => item.origin_mm[0] - item.size_mm[0] / 2)) - 64;
-  const top = Math.min(...modules.map((item) => item.origin_mm[1] - item.size_mm[1] / 2)) - 36;
-  const right = Math.max(...modules.map((item) => item.origin_mm[0] + item.size_mm[0] / 2)) + 72;
-  const bottom = Math.max(...modules.map((item) => item.origin_mm[1] + item.size_mm[1] / 2)) + 36;
+  const path = (scene.value?.wires ?? []).flatMap((wire) => wire.path_mm ?? []);
+  const labels = [
+    ...modules.flatMap((item) =>
+      item.slots.flatMap((slot) => {
+        const lines = Math.max(slot.label_lines?.length ?? 1, 1);
+        const step = slot.label_step_mm ?? -2.6;
+        return [
+          [slot.label_x_mm, slot.label_y_mm],
+          [slot.label_x_mm, slot.label_y_mm + step * (lines - 1)],
+        ];
+      }),
+    ),
+    ...(scene.value?.wires ?? []).map((wire) => [wire.label_x_mm, wire.label_y_mm]),
+  ];
+  const left =
+    Math.min(
+      ...modules.map((item) => item.origin_mm[0] - item.size_mm[0] / 2),
+      ...path.map((point) => point[0]),
+      ...labels.map((point) => point[0]),
+    ) - 64;
+  const top =
+    Math.min(
+      ...modules.map((item) => item.origin_mm[1] - item.size_mm[1] / 2),
+      ...path.map((point) => point[1]),
+      ...labels.map((point) => point[1]),
+    ) - 36;
+  const right =
+    Math.max(
+      ...modules.map((item) => item.origin_mm[0] + item.size_mm[0] / 2),
+      ...path.map((point) => point[0]),
+      ...labels.map((point) => point[0]),
+    ) + 72;
+  const bottom =
+    Math.max(
+      ...modules.map((item) => item.origin_mm[1] + item.size_mm[1] / 2),
+      ...path.map((point) => point[1]),
+      ...labels.map((point) => point[1]),
+    ) + 36;
   return { x: left, y: top, w: right - left, h: bottom - top };
 });
 
@@ -160,6 +194,20 @@ function voltage(module: string, slot: SlotView): string {
   return formatVoltage(node?.voltage_v);
 }
 
+function slotLines(module: string, slot: SlotView): string[] {
+  const lines = slot.label_lines?.length ? [...slot.label_lines] : [slot.label];
+  const volts = voltage(module, slot);
+  if (volts) {
+    const last = lines.length - 1;
+    lines[last] = `${lines[last].trimEnd()} ${volts}`;
+  }
+  return lines;
+}
+
+function slotLineDy(slot: SlotView): number {
+  return -(slot.label_step_mm ?? -2.6);
+}
+
 function current(id: string): string {
   const wire = snap.value?.wires.find((item) => item.id === id);
   return formatCurrent(wire?.current_a);
@@ -214,16 +262,9 @@ const stick = computed(() => {
   }));
 });
 
-function slotAnchor(board: ModuleView, slot: SlotView) {
-  const dx = slot.x_mm - board.origin_mm[0];
-  const dy = slot.y_mm - board.origin_mm[1];
-  const length = Math.hypot(dx, dy) || 1;
-  const gap = Math.max(slot.size_mm[0], slot.size_mm[1]) / 2 + 2.4;
-  return {
-    x: slot.x_mm + (dx / length) * gap,
-    y: slot.y_mm + (dy / length) * gap,
-    anchor: dx > 4 ? "start" : dx < -4 ? "end" : "middle",
-  };
+function wirePath(wire: SceneWire): string {
+  const path = wire.path_mm?.length ? wire.path_mm : [wire.from_mm, wire.to_mm];
+  return path.map((point) => `${point[0]},${svgY(point[1])}`).join(" ");
 }
 
 function wireStroke(id: string, kind: string): string {
@@ -365,13 +406,11 @@ onUnmounted(() => {
                 rx="0.4"
               />
             </g>
-            <line
+            <polyline
               v-for="wire in scene?.wires ?? []"
               :key="wire.id"
-              :x1="wire.from_mm[0]"
-              :y1="svgY(wire.from_mm[1])"
-              :x2="wire.to_mm[0]"
-              :y2="svgY(wire.to_mm[1])"
+              :points="wirePath(wire)"
+              fill="none"
               :stroke="wire.kind === 'data' ? '#7eb6ff' : '#f0c14a'"
               stroke-width="1.2"
             />
@@ -380,27 +419,33 @@ onUnmounted(() => {
             <text
               v-for="slot in board.slots"
               :key="slot.port_id"
-              :x="slotAnchor(board, slot).x"
-              :y="svgY(slotAnchor(board, slot).y)"
-              :text-anchor="slotAnchor(board, slot).anchor"
+              :x="slot.label_x_mm"
+              :y="svgY(slot.label_y_mm)"
+              :text-anchor="slot.label_anchor"
               fill="#e4eadc"
               font-size="2.3"
             >
-              {{ slot.label }} {{ voltage(board.id, slot) }}
+              <tspan
+                v-for="(line, index) in slotLines(board.id, slot)"
+                :key="`${slot.port_id}-${index}`"
+                :x="slot.label_x_mm"
+                :dy="index === 0 ? 0 : slotLineDy(slot)"
+              >
+                {{ line }}
+              </tspan>
             </text>
           </g>
           <g v-for="wire in scene?.wires ?? []" :key="`wire-${wire.id}`">
-            <line
-              :x1="wire.from_mm[0]"
-              :y1="svgY(wire.from_mm[1])"
-              :x2="wire.to_mm[0]"
-              :y2="svgY(wire.to_mm[1])"
+            <polyline
+              :points="wirePath(wire)"
+              fill="none"
               :stroke="wireStroke(wire.id, wire.kind)"
               stroke-width="1.2"
             />
             <text
-              :x="(wire.from_mm[0] + wire.to_mm[0]) / 2"
-              :y="svgY((wire.from_mm[1] + wire.to_mm[1]) / 2) - 2"
+              :x="wire.label_x_mm"
+              :y="svgY(wire.label_y_mm)"
+              :text-anchor="wire.label_anchor"
               fill="#e7ecf3"
               font-size="2.4"
             >

@@ -89,6 +89,14 @@ pub struct SlotView {
     pub in_step: bool,
     /// Power rail this connector sits on. USB, HDMI and other data ports are empty.
     pub rail: Option<String>,
+    /// Label origin in the 2D view, kept off the wire that leaves this connector.
+    pub label_x_mm: f32,
+    pub label_y_mm: f32,
+    pub label_anchor: String,
+    /// Wrapped connector name. Empty means the view should draw `label`.
+    pub label_lines: Vec<String>,
+    /// Board-millimetre step from one wrapped line to the next.
+    pub label_step_mm: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,6 +120,13 @@ pub struct SceneWire {
     pub to_mm: [f32; 2],
     pub from_m: [f32; 3],
     pub to_m: [f32; 3],
+    /// Orthogonal polyline that leaves each connector and stays outside the boards.
+    pub path_mm: Vec<[f32; 2]>,
+    pub path_m: Vec<[f32; 3]>,
+    /// Wire caption, placed beside the polyline rather than on it.
+    pub label_x_mm: f32,
+    pub label_y_mm: f32,
+    pub label_anchor: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -8,6 +8,11 @@ export interface SlotView {
   side: string;
   in_step?: boolean;
   rail?: string | null;
+  label_x_mm: number;
+  label_y_mm: number;
+  label_anchor: "start" | "middle" | "end" | string;
+  label_lines?: string[];
+  label_step_mm?: number;
 }
 
 export interface ModuleView {
@@ -29,6 +34,11 @@ export interface SceneWire {
   to_mm: [number, number];
   from_m: [number, number, number];
   to_m: [number, number, number];
+  path_mm: [number, number][];
+  path_m: [number, number, number][];
+  label_x_mm: number;
+  label_y_mm: number;
+  label_anchor: "start" | "middle" | "end" | string;
 }
 
 export interface MeshView {

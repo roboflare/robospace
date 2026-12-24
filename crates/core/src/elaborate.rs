@@ -399,6 +399,11 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
                     },
                     in_step: slot.in_step,
                     rail: board.port(&slot.port_id).and_then(|port| port.rail.clone()),
+                    label_x_mm: point[0],
+                    label_y_mm: point[1],
+                    label_anchor: "middle".into(),
+                    label_lines: vec![slot.label.clone()],
+                    label_step_mm: -2.6,
                 });
                 centers.push((
                     board.id.clone(),
@@ -420,12 +425,16 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         });
         cursor += outline_w + 40.0;
     }
+    for module in &mut modules {
+        place_slot_labels(module);
+    }
 
     let can_path = can_path(boards, links);
 
-    let wires = links
+    let mut wires: Vec<SceneWire> = links
         .iter()
-        .map(|link| {
+        .enumerate()
+        .map(|(lane, link)| {
             let mut from = port_point(&centers, &link.from.module, &link.from.port);
             let mut to = port_point(&centers, &link.to.module, &link.to.port);
             // An on-board tap, such as the rear-switch hot side, has no slot of
@@ -436,6 +445,46 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
             if to.1 == [0.0, 0.0, 0.0] {
                 to = from;
             }
+            let path_mm = route_wire(
+                from.0,
+                to.0,
+                module_rect_mm(&modules, &link.from.module),
+                module_rect_mm(&modules, &link.to.module),
+                &modules.iter().map(module_box_mm).collect::<Vec<_>>(),
+                Lane {
+                    clearance: 10.0,
+                    index: lane,
+                    step: 5.0,
+                },
+            );
+            let path_xy_m = route_wire(
+                [from.1[0], from.1[1]],
+                [to.1[0], to.1[1]],
+                module_rect_m(&modules, &link.from.module),
+                module_rect_m(&modules, &link.to.module),
+                &modules.iter().map(module_box_m).collect::<Vec<_>>(),
+                Lane {
+                    clearance: 0.010,
+                    index: lane,
+                    step: 0.005,
+                },
+            );
+            let lift = from.1[2].max(to.1[2]);
+            let path_m = path_xy_m
+                .iter()
+                .enumerate()
+                .map(|(index, point)| {
+                    let z = if index == 0 {
+                        from.1[2]
+                    } else if index + 1 == path_xy_m.len() {
+                        to.1[2]
+                    } else {
+                        lift
+                    };
+                    [point[0], point[1], z]
+                })
+                .collect();
+            let (label_at, label_anchor) = wire_label_pose(&path_mm, &modules);
             SceneWire {
                 id: link.id.clone(),
                 kind: match link.kind {
@@ -447,9 +496,15 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
                 to_mm: to.0,
                 from_m: from.1,
                 to_m: to.1,
+                path_mm,
+                path_m,
+                label_x_mm: label_at[0],
+                label_y_mm: label_at[1],
+                label_anchor,
             }
         })
         .collect();
+    layout_scene_labels(&mut modules, &mut wires);
 
     Scene {
         schema: SCHEMA_VERSION,
@@ -463,6 +518,648 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         joints: JOINT_NAMES.iter().map(|name| (*name).to_string()).collect(),
         motors: Vec::new(),
         meshes: Vec::new(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BoardRect {
+    left: f32,
+    right: f32,
+    bottom: f32,
+    top: f32,
+}
+
+fn module_box_mm(module: &ModuleView) -> BoardRect {
+    BoardRect {
+        left: module.origin_mm[0] - module.size_mm[0] / 2.0,
+        right: module.origin_mm[0] + module.size_mm[0] / 2.0,
+        bottom: module.origin_mm[1] - module.size_mm[1] / 2.0,
+        top: module.origin_mm[1] + module.size_mm[1] / 2.0,
+    }
+}
+
+fn module_box_m(module: &ModuleView) -> BoardRect {
+    BoardRect {
+        left: module.origin_m[0] - module.size_mm[0] / 2000.0,
+        right: module.origin_m[0] + module.size_mm[0] / 2000.0,
+        bottom: module.origin_m[1] - module.size_mm[1] / 2000.0,
+        top: module.origin_m[1] + module.size_mm[1] / 2000.0,
+    }
+}
+
+fn module_rect_mm(modules: &[ModuleView], id: &str) -> Option<BoardRect> {
+    modules
+        .iter()
+        .find(|module| module.id == id)
+        .map(module_box_mm)
+}
+
+fn module_rect_m(modules: &[ModuleView], id: &str) -> Option<BoardRect> {
+    modules
+        .iter()
+        .find(|module| module.id == id)
+        .map(module_box_m)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Left,
+    Right,
+    Bottom,
+    Top,
+}
+
+fn nearest_edge(point: [f32; 2], rect: BoardRect) -> Edge {
+    let dist = [
+        (Edge::Left, (point[0] - rect.left).abs()),
+        (Edge::Right, (rect.right - point[0]).abs()),
+        (Edge::Bottom, (point[1] - rect.bottom).abs()),
+        (Edge::Top, (rect.top - point[1]).abs()),
+    ];
+    dist.into_iter()
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|item| item.0)
+        .unwrap_or(Edge::Top)
+}
+
+fn exit_point(point: [f32; 2], rect: BoardRect, clearance: f32) -> ([f32; 2], Edge) {
+    let edge = nearest_edge(point, rect);
+    let exited = match edge {
+        Edge::Left => [rect.left - clearance, point[1]],
+        Edge::Right => [rect.right + clearance, point[1]],
+        Edge::Bottom => [point[0], rect.bottom - clearance],
+        Edge::Top => [point[0], rect.top + clearance],
+    };
+    (exited, edge)
+}
+
+fn nearly(left: f32, right: f32) -> bool {
+    (left - right).abs() <= 1e-4
+}
+
+fn push_point(path: &mut Vec<[f32; 2]>, point: [f32; 2]) {
+    if path
+        .last()
+        .is_some_and(|prev| nearly(prev[0], point[0]) && nearly(prev[1], point[1]))
+    {
+        return;
+    }
+    path.push(point);
+}
+
+struct Lane {
+    clearance: f32,
+    index: usize,
+    step: f32,
+}
+
+fn route_wire(
+    from: [f32; 2],
+    to: [f32; 2],
+    from_board: Option<BoardRect>,
+    to_board: Option<BoardRect>,
+    boards: &[BoardRect],
+    lane: Lane,
+) -> Vec<[f32; 2]> {
+    let clearance = lane.clearance;
+    let lane_step = lane.step;
+    let lane = lane.index;
+    if nearly(from[0], to[0]) && nearly(from[1], to[1]) {
+        return vec![from, to];
+    }
+    if boards.is_empty() {
+        return vec![from, to];
+    }
+    let lane_off = lane as f32 * lane_step;
+    let (start, start_edge) = match from_board {
+        Some(rect) => exit_point(from, rect, clearance),
+        None => (from, Edge::Top),
+    };
+    let (end, end_edge) = match to_board {
+        Some(rect) => exit_point(to, rect, clearance),
+        None => (to, Edge::Top),
+    };
+    let left = boards
+        .iter()
+        .map(|board| board.left)
+        .fold(f32::INFINITY, f32::min)
+        - clearance
+        - lane_off;
+    let right = boards
+        .iter()
+        .map(|board| board.right)
+        .fold(f32::NEG_INFINITY, f32::max)
+        + clearance
+        + lane_off;
+    let bottom = boards
+        .iter()
+        .map(|board| board.bottom)
+        .fold(f32::INFINITY, f32::min)
+        - clearance
+        - lane_off;
+    let top = boards
+        .iter()
+        .map(|board| board.top)
+        .fold(f32::NEG_INFINITY, f32::max)
+        + clearance
+        + lane_off;
+    let mut ordered = boards.to_vec();
+    ordered.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut verticals = vec![left, right];
+    for pair in ordered.windows(2) {
+        let gap = pair[1].left - pair[0].right;
+        let mid = (pair[0].right + pair[1].left) / 2.0;
+        let shift = (lane as f32 - 1.0) * (lane_step * 0.45);
+        let limit = (gap / 2.0 - clearance * 0.25).max(0.0);
+        verticals.push(mid + shift.clamp(-limit, limit));
+    }
+
+    let start_ring = escape(start, start_edge, top, bottom, &verticals);
+    let end_ring = escape(end, end_edge, top, bottom, &verticals);
+
+    let mut path = Vec::new();
+    push_point(&mut path, from);
+    push_point(&mut path, start);
+    for point in start_ring {
+        push_point(&mut path, point);
+    }
+    for point in connect_ring(
+        *path.last().unwrap_or(&start),
+        *end_ring.last().unwrap_or(&end),
+        top,
+        bottom,
+        left,
+        right,
+        &verticals,
+    ) {
+        push_point(&mut path, point);
+    }
+    for point in end_ring.into_iter().rev() {
+        push_point(&mut path, point);
+    }
+    push_point(&mut path, end);
+    push_point(&mut path, to);
+    path
+}
+
+fn escape(point: [f32; 2], edge: Edge, top: f32, bottom: f32, verticals: &[f32]) -> Vec<[f32; 2]> {
+    match edge {
+        Edge::Top => vec![[point[0], top]],
+        Edge::Bottom => vec![[point[0], bottom]],
+        Edge::Left | Edge::Right => {
+            let channel = verticals
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - point[0]).abs().total_cmp(&(b - point[0]).abs()))
+                .unwrap_or(point[0]);
+            vec![[channel, point[1]]]
+        }
+    }
+}
+
+fn connect_ring(
+    from: [f32; 2],
+    to: [f32; 2],
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+    verticals: &[f32],
+) -> Vec<[f32; 2]> {
+    if nearly(from[0], to[0]) && nearly(from[1], to[1]) {
+        return vec![from];
+    }
+    if nearly(from[0], to[0]) || nearly(from[1], to[1]) {
+        return vec![from, to];
+    }
+    let from_top = nearly(from[1], top);
+    let from_bottom = nearly(from[1], bottom);
+    let to_top = nearly(to[1], top);
+    let to_bottom = nearly(to[1], bottom);
+    if (from_top && to_top) || (from_bottom && to_bottom) {
+        return vec![from, to];
+    }
+    if (from_top && to_bottom) || (from_bottom && to_top) {
+        let channel = nearest_channel((from[0] + to[0]) / 2.0, verticals, left, right);
+        return vec![from, [channel, from[1]], [channel, to[1]], to];
+    }
+    if from_top || from_bottom {
+        let side = if (to[0] - left).abs() < (to[0] - right).abs() {
+            left
+        } else {
+            right
+        };
+        return vec![from, [side, from[1]], [side, to[1]], to];
+    }
+    if to_top || to_bottom {
+        let side = if (from[0] - left).abs() < (from[0] - right).abs() {
+            left
+        } else {
+            right
+        };
+        return vec![from, [from[0], from[1]], [side, from[1]], [side, to[1]], to];
+    }
+    let rail = if (from[1] + to[1]) / 2.0 >= (top + bottom) / 2.0 {
+        top
+    } else {
+        bottom
+    };
+    vec![from, [from[0], rail], [to[0], rail], to]
+}
+
+fn nearest_channel(target: f32, verticals: &[f32], left: f32, right: f32) -> f32 {
+    verticals
+        .iter()
+        .copied()
+        .chain([left, right])
+        .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
+        .unwrap_or(target)
+}
+
+fn slot_edge(slot: &SlotView, rect: BoardRect) -> Edge {
+    nearest_edge([slot.x_mm, slot.y_mm], rect)
+}
+
+fn wrap_label_two_lines(label: &str) -> Vec<String> {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    if words.len() < 2 {
+        return vec![label.to_string()];
+    }
+    let mut best = 1;
+    let mut best_delta = usize::MAX;
+    for split in 1..words.len() {
+        let left = words[..split].join(" ").len();
+        let right = words[split..].join(" ").len();
+        let delta = left.abs_diff(right);
+        if delta < best_delta {
+            best = split;
+            best_delta = delta;
+        }
+    }
+    vec![
+        format!("{} ", words[..best].join(" ")),
+        words[best..].join(" "),
+    ]
+}
+
+fn place_slot_labels(module: &mut ModuleView) {
+    let rect = module_box_mm(module);
+    let edges: Vec<Edge> = module
+        .slots
+        .iter()
+        .map(|slot| slot_edge(slot, rect))
+        .collect();
+    for (index, slot) in module.slots.iter_mut().enumerate() {
+        let edge = edges[index];
+        if slot.side == "bottom" {
+            slot.label_x_mm = slot.x_mm;
+            slot.label_y_mm = slot.y_mm - slot.size_mm[1] / 2.0 - 2.8;
+            slot.label_anchor = "middle".into();
+            slot.label_step_mm = -2.6;
+            slot.label_lines = vec![slot.label.clone()];
+            continue;
+        }
+        match edge {
+            Edge::Top => {
+                slot.label_x_mm = slot.x_mm;
+                slot.label_y_mm = rect.top + 3.6;
+                slot.label_anchor = "middle".into();
+                slot.label_step_mm = 2.6;
+            }
+            Edge::Bottom => {
+                slot.label_x_mm = slot.x_mm;
+                slot.label_y_mm = rect.bottom - 3.6;
+                slot.label_anchor = "middle".into();
+                slot.label_step_mm = -2.6;
+            }
+            Edge::Left => {
+                slot.label_x_mm = rect.left - 1.8;
+                slot.label_y_mm = slot.y_mm;
+                slot.label_anchor = "end".into();
+                slot.label_step_mm = -2.6;
+            }
+            Edge::Right => {
+                slot.label_x_mm = rect.right + 1.8;
+                slot.label_y_mm = slot.y_mm;
+                slot.label_anchor = "start".into();
+                slot.label_step_mm = -2.6;
+            }
+        }
+        slot.label_lines = vec![slot.label.clone()];
+    }
+}
+
+fn slot_display_lines(slot: &SlotView) -> Vec<String> {
+    let mut lines = if slot.label_lines.is_empty() {
+        vec![slot.label.clone()]
+    } else {
+        slot.label_lines.clone()
+    };
+    if slot.rail.is_some() {
+        if let Some(last) = lines.last_mut() {
+            last.push_str(" 00.00 V");
+        }
+    }
+    lines
+}
+
+fn line_width(text: &str) -> f32 {
+    text.trim_end().len() as f32 * 1.25
+}
+
+fn slot_label_box(slot: &SlotView) -> (f32, f32, f32, f32) {
+    let lines = slot_display_lines(slot);
+    let width = lines
+        .iter()
+        .map(|line| line_width(line))
+        .fold(0.0_f32, f32::max);
+    let (left, right) = match slot.label_anchor.as_str() {
+        "end" => (slot.label_x_mm - width, slot.label_x_mm),
+        "middle" => (slot.label_x_mm - width / 2.0, slot.label_x_mm + width / 2.0),
+        _ => (slot.label_x_mm, slot.label_x_mm + width),
+    };
+    let extra = (lines.len().saturating_sub(1) as f32) * slot.label_step_mm.abs();
+    if slot.label_step_mm >= 0.0 {
+        (
+            left,
+            right,
+            slot.label_y_mm - 0.8,
+            slot.label_y_mm + 2.8 + extra,
+        )
+    } else {
+        (
+            left,
+            right,
+            slot.label_y_mm - 0.8 - extra,
+            slot.label_y_mm + 2.8,
+        )
+    }
+}
+
+fn wire_label_box(wire: &SceneWire) -> (f32, f32, f32, f32) {
+    let text = format!("{} 0.00 A", wire.label);
+    let width = text.len() as f32 * 1.3;
+    let (left, right) = match wire.label_anchor.as_str() {
+        "end" => (wire.label_x_mm - width, wire.label_x_mm),
+        "middle" => (wire.label_x_mm - width / 2.0, wire.label_x_mm + width / 2.0),
+        _ => (wire.label_x_mm, wire.label_x_mm + width),
+    };
+    (left, right, wire.label_y_mm - 0.8, wire.label_y_mm + 2.8)
+}
+
+fn label_hits_wires(box_: (f32, f32, f32, f32), wires: &[SceneWire]) -> bool {
+    let (left, right, bottom, top) = box_;
+    wires.iter().any(|wire| {
+        if wire.from_mm == wire.to_mm {
+            return false;
+        }
+        wire.path_mm
+            .windows(2)
+            .any(|pair| ortho_hits_label(pair[0], pair[1], left, right, bottom, top))
+    })
+}
+
+fn ortho_hits_label(
+    from: [f32; 2],
+    to: [f32; 2],
+    left: f32,
+    right: f32,
+    bottom: f32,
+    top: f32,
+) -> bool {
+    if (from[1] - to[1]).abs() <= 1e-3 {
+        let y = from[1];
+        let x0 = from[0].min(to[0]);
+        let x1 = from[0].max(to[0]);
+        y > bottom && y < top && x1 > left && x0 < right
+    } else if (from[0] - to[0]).abs() <= 1e-3 {
+        let x = from[0];
+        let y0 = from[1].min(to[1]);
+        let y1 = from[1].max(to[1]);
+        x > left && x < right && y1 > bottom && y0 < top
+    } else {
+        true
+    }
+}
+
+fn board_name_box(module: &ModuleView) -> (f32, f32, f32, f32) {
+    let width = module.name.len() as f32 * 1.15;
+    (
+        module.origin_mm[0] - width / 2.0,
+        module.origin_mm[0] + width / 2.0,
+        module.origin_mm[1] - 2.2,
+        module.origin_mm[1] + 2.2,
+    )
+}
+
+fn slot_hits_others(
+    modules: &[ModuleView],
+    module_index: usize,
+    slot_index: usize,
+    wires: &[SceneWire],
+) -> bool {
+    let slot = &modules[module_index].slots[slot_index];
+    let box_ = slot_label_box(slot);
+    if label_hits_wires(box_, wires) {
+        return true;
+    }
+    for (other_module, module) in modules.iter().enumerate() {
+        if boxes_overlap(box_, board_name_box(module)) {
+            return true;
+        }
+        for (other_slot, other) in module.slots.iter().enumerate() {
+            if other_module == module_index && other_slot == slot_index {
+                continue;
+            }
+            if boxes_overlap(box_, slot_label_box(other)) {
+                return true;
+            }
+        }
+    }
+    wires
+        .iter()
+        .any(|wire| boxes_overlap(box_, wire_label_box(wire)))
+}
+
+fn nudge_slot_outward(slot: &mut SlotView, edge: Edge, step: f32) {
+    match edge {
+        Edge::Top => slot.label_y_mm += step,
+        Edge::Bottom => slot.label_y_mm -= step,
+        Edge::Left => slot.label_x_mm -= step,
+        Edge::Right => slot.label_x_mm += step,
+    }
+}
+
+fn wrap_overlapping_labels(modules: &mut [ModuleView]) {
+    for module_index in 0..modules.len() {
+        for slot_index in 0..modules[module_index].slots.len() {
+            let overlaps = modules.iter().enumerate().any(|(other_module, module)| {
+                module.slots.iter().enumerate().any(|(other_slot, other)| {
+                    if other_module == module_index && other_slot == slot_index {
+                        return false;
+                    }
+                    boxes_overlap(
+                        slot_label_box(&modules[module_index].slots[slot_index]),
+                        slot_label_box(other),
+                    )
+                })
+            });
+            let label = modules[module_index].slots[slot_index].label.clone();
+            if overlaps && label.len() > 14 && label.contains(' ') {
+                modules[module_index].slots[slot_index].label_lines = wrap_label_two_lines(&label);
+            }
+        }
+    }
+}
+
+fn layout_scene_labels(modules: &mut [ModuleView], wires: &mut [SceneWire]) {
+    wrap_overlapping_labels(modules);
+    for _ in 0..8 {
+        let mut moved = false;
+        for module_index in 0..modules.len() {
+            for slot_index in 0..modules[module_index].slots.len() {
+                if !slot_hits_others(modules, module_index, slot_index, wires) {
+                    continue;
+                }
+                let rect = module_box_mm(&modules[module_index]);
+                let edge = slot_edge(&modules[module_index].slots[slot_index], rect);
+                let step = match edge {
+                    Edge::Top | Edge::Bottom => 3.4,
+                    Edge::Left | Edge::Right => 4.2,
+                };
+                let origin = (
+                    modules[module_index].slots[slot_index].label_x_mm,
+                    modules[module_index].slots[slot_index].label_y_mm,
+                );
+                let mut placed = false;
+                if matches!(edge, Edge::Left | Edge::Right) {
+                    for dy in [3.4_f32, -3.4, 5.0, -5.0] {
+                        modules[module_index].slots[slot_index].label_y_mm = origin.1 + dy;
+                        let aligned = (modules[module_index].slots[slot_index].label_y_mm
+                            - modules[module_index].slots[slot_index].y_mm)
+                            .abs()
+                            <= 6.0;
+                        if aligned && !slot_hits_others(modules, module_index, slot_index, wires) {
+                            placed = true;
+                            moved = true;
+                            break;
+                        }
+                    }
+                    if !placed {
+                        modules[module_index].slots[slot_index].label_y_mm = origin.1;
+                    }
+                }
+                if !placed {
+                    for _ in 0..8 {
+                        nudge_slot_outward(
+                            &mut modules[module_index].slots[slot_index],
+                            edge,
+                            step,
+                        );
+                        if !slot_hits_others(modules, module_index, slot_index, wires) {
+                            placed = true;
+                            moved = true;
+                            break;
+                        }
+                    }
+                }
+                if !placed {
+                    modules[module_index].slots[slot_index].label_x_mm = origin.0;
+                    modules[module_index].slots[slot_index].label_y_mm = origin.1;
+                }
+            }
+        }
+        let snapshot = wires.to_vec();
+        for wire_index in 0..wires.len() {
+            let hits_slot = modules.iter().any(|module| {
+                module.slots.iter().any(|slot| {
+                    boxes_overlap(wire_label_box(&wires[wire_index]), slot_label_box(slot))
+                })
+            });
+            let hits_name = modules.iter().any(|module| {
+                boxes_overlap(wire_label_box(&wires[wire_index]), board_name_box(module))
+            });
+            if !label_hits_wires(wire_label_box(&wires[wire_index]), &snapshot)
+                && !hits_slot
+                && !hits_name
+            {
+                continue;
+            }
+            let origin = (wires[wire_index].label_x_mm, wires[wire_index].label_y_mm);
+            let mut placed = false;
+            for shift in [
+                [0.0, 3.4],
+                [0.0, -3.4],
+                [4.0, 0.0],
+                [-4.0, 0.0],
+                [0.0, 6.8],
+                [0.0, -6.8],
+                [8.0, 0.0],
+                [-8.0, 0.0],
+            ] {
+                wires[wire_index].label_x_mm = origin.0 + shift[0];
+                wires[wire_index].label_y_mm = origin.1 + shift[1];
+                let hits_slot = modules.iter().any(|module| {
+                    module.slots.iter().any(|slot| {
+                        boxes_overlap(wire_label_box(&wires[wire_index]), slot_label_box(slot))
+                    })
+                });
+                if !label_hits_wires(wire_label_box(&wires[wire_index]), wires)
+                    && !hits_slot
+                    && !modules.iter().any(|module| {
+                        boxes_overlap(wire_label_box(&wires[wire_index]), board_name_box(module))
+                    })
+                {
+                    placed = true;
+                    moved = true;
+                    break;
+                }
+            }
+            if !placed {
+                wires[wire_index].label_x_mm = origin.0;
+                wires[wire_index].label_y_mm = origin.1;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+fn boxes_overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    a.0 < b.1 && a.1 > b.0 && a.2 < b.3 && a.3 > b.2
+}
+
+fn wire_label_pose(path: &[[f32; 2]], modules: &[ModuleView]) -> ([f32; 2], String) {
+    if path.len() < 2 {
+        return (path.first().copied().unwrap_or([0.0, 0.0]), "start".into());
+    }
+    if path.len() == 2 && nearly(path[0][0], path[1][0]) && nearly(path[0][1], path[1][1]) {
+        return ([path[0][0] + 4.2, path[0][1] + 3.8], "start".into());
+    }
+    let mut best = (0.0_f32, path[0], path[1]);
+    for pair in path.windows(2) {
+        let len = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        if len > best.0 {
+            best = (len, pair[0], pair[1]);
+        }
+    }
+    let mid = [(best.1[0] + best.2[0]) / 2.0, (best.1[1] + best.2[1]) / 2.0];
+    let horizontal = (best.1[1] - best.2[1]).abs() <= 1e-3;
+    let boards: Vec<_> = modules.iter().map(module_box_mm).collect();
+    if horizontal {
+        let above = boards.iter().all(|board| mid[1] >= board.top - 0.2);
+        (
+            [mid[0], mid[1] + if above { 3.6 } else { -2.2 }],
+            "middle".into(),
+        )
+    } else {
+        let right = boards.iter().all(|board| mid[0] >= board.right - 0.2);
+        if right {
+            ([mid[0] + 2.4, mid[1] + 1.0], "start".into())
+        } else {
+            ([mid[0] - 2.4, mid[1] + 1.0], "end".into())
+        }
     }
 }
 
