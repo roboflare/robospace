@@ -139,17 +139,69 @@ function svgY(y: number): number {
   return top + bottom - y;
 }
 
-function voltage(module: string, port: string): string {
-  const node = snap.value?.nodes.find((item) => item.module === module && item.id.includes(port));
-  if (!node || node.voltage_v == null) return "";
-  return `${node.voltage_v.toFixed(2)} V`;
+function formatVoltage(value: number | null | undefined): string {
+  if (value == null) return "";
+  return `${value.toFixed(2)} V`;
+}
+
+function formatCurrent(value: number | null | undefined): string {
+  if (value == null) return "";
+  return `${value.toFixed(2)} A`;
+}
+
+function formatNumber(value: number | null | undefined, digits: number): string {
+  if (value == null) return "";
+  return value.toFixed(digits);
+}
+
+function voltage(module: string, slot: SlotView): string {
+  if (!slot.rail) return "";
+  const node = snap.value?.nodes.find((item) => item.module === module && item.rail === slot.rail);
+  return formatVoltage(node?.voltage_v);
 }
 
 function current(id: string): string {
   const wire = snap.value?.wires.find((item) => item.id === id);
-  if (!wire || wire.current_a == null) return "";
-  return `${wire.current_a.toFixed(2)} A`;
+  return formatCurrent(wire?.current_a);
 }
+
+const circuitBoards = computed(() => {
+  const modules = scene.value?.modules ?? [];
+  const nodes = snap.value?.nodes ?? [];
+  return modules.map((board) => ({
+    id: board.id,
+    name: board.name,
+    rails: nodes
+      .filter((node) => node.module === board.id)
+      .map((node) => ({
+        rail: node.rail,
+        voltage: formatVoltage(node.voltage_v) || t("emptyValue"),
+      })),
+  }));
+});
+
+const circuitWires = computed(() =>
+  (scene.value?.wires ?? []).map((wire) => ({
+    id: wire.id,
+    current:
+      formatCurrent(snap.value?.wires.find((item) => item.id === wire.id)?.current_a) ||
+      t("emptyValue"),
+  })),
+);
+
+const motorRows = computed(() =>
+  (scene.value?.motors ?? []).map((motor) => {
+    const joint = snap.value?.joints.find((item) => item.name === motor.name);
+    return {
+      ...motor,
+      position: formatNumber(joint?.position, 3) || t("emptyValue"),
+      velocity: formatNumber(joint?.velocity, 3) || t("emptyValue"),
+      torque: formatNumber(joint?.torque, 3) || t("emptyValue"),
+      owner: joint?.owner || t("emptyValue"),
+      winding: formatNumber(joint?.current_a, 2) || t("emptyValue"),
+    };
+  }),
+);
 
 const stick = computed(() => {
   const links = snap.value?.links ?? [];
@@ -334,7 +386,7 @@ onUnmounted(() => {
               fill="#e4eadc"
               font-size="2.3"
             >
-              {{ slot.label }} {{ voltage(board.id, slot.port_id) }}
+              {{ slot.label }} {{ voltage(board.id, slot) }}
             </text>
           </g>
           <g v-for="wire in scene?.wires ?? []" :key="`wire-${wire.id}`">
@@ -359,6 +411,20 @@ onUnmounted(() => {
         <canvas v-else ref="circuitCanvas" />
         <div v-if="scene && scene.board_models !== 'loaded'" class="banner">
           {{ t("boardModels") }}
+        </div>
+      </div>
+      <div class="circuit-status">
+        <strong>{{ t("circuitStatus") }}</strong>
+        <div v-for="board in circuitBoards" :key="board.id" class="rails">
+          <span class="mod">{{ board.name }}</span>
+          <span v-for="rail in board.rails" :key="rail.rail">
+            {{ rail.rail }} {{ t("voltage") }} {{ rail.voltage }}
+          </span>
+        </div>
+        <div class="links">
+          <span v-for="wire in circuitWires" :key="wire.id">
+            {{ wire.id }} {{ t("current") }} {{ wire.current }}
+          </span>
         </div>
       </div>
       <pre class="serial">{{ notice || snap?.serial_tail || t("serialEmpty") }}</pre>
@@ -399,14 +465,24 @@ onUnmounted(() => {
               <th>{{ t("canBus") }}</th>
               <th>{{ t("canId") }}</th>
               <th>{{ t("masterId") }}</th>
+              <th>{{ t("position") }}</th>
+              <th>{{ t("velocity") }}</th>
+              <th>{{ t("torque") }}</th>
+              <th>{{ t("owner") }}</th>
+              <th>{{ t("winding") }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="motor in scene?.motors ?? []" :key="motor.name">
+            <tr v-for="motor in motorRows" :key="motor.name">
               <td>{{ motor.name }}</td>
               <td>{{ motor.can }}</td>
               <td>{{ motor.can_id }}</td>
               <td>{{ motor.master_id }}</td>
+              <td>{{ motor.position }}</td>
+              <td>{{ motor.velocity }}</td>
+              <td>{{ motor.torque }}</td>
+              <td>{{ motor.owner }}</td>
+              <td>{{ motor.winding }}</td>
             </tr>
           </tbody>
         </table>

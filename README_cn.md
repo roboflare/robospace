@@ -12,6 +12,7 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 - 运动：ROBOTO ORIGIN，固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
 - 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
 - `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
+- 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。
 
 ## 扩展电路
 

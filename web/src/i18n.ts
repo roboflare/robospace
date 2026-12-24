@@ -30,6 +30,15 @@ const en = {
   canBus: "CAN",
   canId: "CAN ID",
   masterId: "Master ID",
+  circuitStatus: "Rails and links",
+  voltage: "Voltage",
+  current: "Current",
+  position: "Position",
+  velocity: "Velocity",
+  torque: "Torque",
+  owner: "Owner",
+  winding: "Winding",
+  emptyValue: "—",
 } as const;
 
 const zh: { [K in keyof typeof en]: string } = {
@@ -54,6 +63,15 @@ const zh: { [K in keyof typeof en]: string } = {
   canBus: "CAN",
   canId: "CAN ID",
   masterId: "Master ID",
+  circuitStatus: "轨与连线",
+  voltage: "电压",
+  current: "电流",
+  position: "位置",
+  velocity: "速度",
+  torque: "力矩",
+  owner: "所有者",
+  winding: "绕组",
+  emptyValue: "—",
 };
 
 const catalogs: Record<Locale, { [K in keyof typeof en]: string }> = { en, zh };

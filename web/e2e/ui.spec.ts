@@ -59,6 +59,17 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(circuit.locator("svg")).toContainText("typec_5v");
   await expect(circuit.locator("svg")).toContainText("usb_can");
+  const circuitStatus = circuit.locator(".circuit-status");
+  await expect(circuitStatus).toContainText("vin5v");
+  await expect(circuitStatus).toContainText("rail5v");
+  await expect(circuitStatus).toContainText("bat48");
+  await expect(circuitStatus).toContainText("typec_5v");
+  if (body.circuit_backend === "ngspice") {
+    await expect(circuitStatus).toContainText("V");
+    await expect(circuitStatus).toContainText("A");
+    await expect(circuit.locator("svg")).toContainText("Power Type-C");
+    await expect(circuit.locator("svg")).toContainText(" V");
+  }
   const pageSize = () =>
     page.evaluate(() => ({
       w: document.documentElement.scrollWidth,
@@ -82,6 +93,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(motion.locator("table")).toContainText("left_thigh_yaw_joint");
   await expect(motion.locator("table")).toContainText("right_knee_joint");
   await expect(motion.locator("table")).toContainText("can1");
+  await expect(motion.locator("table")).toContainText("hold");
+  await expect(motion.locator("table thead")).toContainText("Position");
+  expect(await motion.locator("table tbody tr").count()).toBe(23);
   await motion.getByRole("button", { name: "2D" }).click({ force: true });
   await expect(motion.locator("svg line")).toHaveCount(await linkCount(page, DEFAULT_URL));
   if (scene.mesh_status === "loaded") {
@@ -141,13 +155,15 @@ test("the header switches between English and Chinese", async ({ page }) => {
   const header = page.locator("header");
   await expect(header).toContainText("Circuit");
   await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
-  await expect(page.locator("section strong").nth(1)).toHaveText("Motion");
+  await expect(panel(page, "Motion").locator(".toolbar strong")).toHaveText("Motion");
 
   await page.getByLabel("Language").selectOption("zh");
   await expect(header).toContainText("电路");
   await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
-  await expect(page.locator("section strong").nth(1)).toHaveText("运动");
+  await expect(page.locator("section").nth(1).locator(".toolbar strong")).toHaveText("运动");
   await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
+  await expect(page.locator(".circuit-status")).toContainText("轨与连线");
+  await expect(page.locator(".motors thead")).toContainText("位置");
 
   await page.reload();
   await expect(page.locator("header")).toContainText("电路");

@@ -144,14 +144,13 @@ mod system_tests {
             .iter()
             .find(|module| module.id == "rdk_x5")
             .expect("rdk");
+        assert!(rdk.slots.iter().any(|slot| {
+            slot.port_id == "usbc_power" && slot.in_step && slot.rail.as_deref() == Some("vin5v")
+        }));
         assert!(rdk
             .slots
             .iter()
-            .any(|slot| slot.port_id == "usbc_power" && slot.in_step));
-        assert!(rdk
-            .slots
-            .iter()
-            .any(|slot| slot.port_id == "hdmi" && !slot.in_step));
+            .any(|slot| slot.port_id == "hdmi" && !slot.in_step && slot.rail.is_none()));
         assert!(rdk
             .slots
             .iter()

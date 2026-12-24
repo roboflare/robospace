@@ -398,6 +398,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
                         BoardSide::Bottom => "bottom".into(),
                     },
                     in_step: slot.in_step,
+                    rail: board.port(&slot.port_id).and_then(|port| port.rail.clone()),
                 });
                 centers.push((
                     board.id.clone(),

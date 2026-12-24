@@ -7,6 +7,7 @@ export interface SlotView {
   size_mm: [number, number];
   side: string;
   in_step?: boolean;
+  rail?: string | null;
 }
 
 export interface ModuleView {
@@ -61,6 +62,7 @@ export interface JointState {
   velocity: number;
   torque: number;
   owner: string;
+  current_a: number | null;
 }
 
 export interface LinkSegment {

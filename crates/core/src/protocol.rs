@@ -87,6 +87,8 @@ pub struct SlotView {
     pub size_mm: [f32; 2],
     pub side: String,
     pub in_step: bool,
+    /// Power rail this connector sits on. USB, HDMI and other data ports are empty.
+    pub rail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
