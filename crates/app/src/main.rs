@@ -30,6 +30,9 @@ enum Command {
     },
     /// Serve the web UI and the snapshot stream.
     Serve {
+        /// Listen address. The CLI stays on loopback; the container passes 0.0.0.0.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
         #[arg(long, default_value_t = 8770)]
         port: u16,
         #[arg(long)]
@@ -105,10 +108,14 @@ fn execute(cli: Cli) -> anyhow::Result<()> {
                 serde_json::to_string_pretty(&engine.snapshot()).unwrap_or_default()
             );
         }
-        Command::Serve { port, web_dir } => {
+        Command::Serve {
+            host,
+            port,
+            web_dir,
+        } => {
             let web_dir = web_dir.unwrap_or_else(default_web);
             let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-            match runtime.block_on(robospace_server::serve(config, port, web_dir)) {
+            match runtime.block_on(robospace_server::serve(config, &host, port, web_dir)) {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }

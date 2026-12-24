@@ -73,6 +73,8 @@ robospace board exec -- ./tools/start_robot.sh rpo default
 
 `board exec` 通过 SSH 进客人机。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。cloud-init 会建好 `can0`–`can3` 和 `/dev/ttyUSB0`，并桥到主机。
 
+客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台可以输入命令。点一下该区域即可打字，也可以在这个 shell 里启动运动程序。
+
 ## 主机需要的包
 
 ```bash

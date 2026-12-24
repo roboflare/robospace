@@ -109,7 +109,7 @@ section {
 
 pre.serial {
   margin: 0.5rem 0 0;
-  max-height: 120px;
+  max-height: 9.5rem;
   min-width: 0;
   overflow: auto;
   white-space: pre-wrap;
@@ -118,6 +118,15 @@ pre.serial {
   color: #c5d4c8;
   font-size: 12px;
   padding: 0.4rem;
+  outline: none;
+}
+
+pre.serial.live {
+  cursor: text;
+}
+
+pre.serial.live:focus {
+  box-shadow: inset 0 0 0 1px #3d4d66;
 }
 
 .banner {

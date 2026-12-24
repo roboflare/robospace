@@ -73,6 +73,8 @@ Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is n
 
 `board exec` SSHes into the guest. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. The cloud-init seed creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host.
 
+After the guest kernel reaches the serial login prompt, the page signs in as `ubuntu` and the circuit panel console accepts commands. Click that pane to type, or run the motion program from the shell.
+
 ## Host packages
 
 ```bash

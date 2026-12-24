@@ -33,6 +33,7 @@ pub struct Engine {
     circuit_backend: String,
     warning: String,
     guest: Option<GuestProcess>,
+    guest_ubuntu: bool,
     _can_thread: Option<JoinHandle<()>>,
     imu: Arc<Mutex<([f32; 3], [f32; 3])>>,
     _imu_thread: Option<JoinHandle<()>>,
@@ -107,6 +108,7 @@ impl Engine {
             },
             warning,
             guest: None,
+            guest_ubuntu: false,
             _can_thread: can_thread,
             imu,
             _imu_thread: imu_thread,
@@ -163,6 +165,15 @@ impl Engine {
             self.t += f64::from(dt);
         }
         self.solve_circuit();
+        if self.guest.as_mut().is_some_and(|guest| !guest.running()) {
+            self.board_down();
+        } else if let Some(guest) = self.guest.as_mut() {
+            guest.poll_console();
+            let serial = guest.serial_tail();
+            if serial.contains("login:") || serial.contains("Ubuntu") || serial.contains("systemd") {
+                self.guest_ubuntu = true;
+            }
+        }
         self.bridge.publish_feedback(
             self.plant.positions(),
             self.plant.velocities(),
@@ -355,7 +366,8 @@ impl Engine {
         let serial = guest.serial_tail();
         let phase = if self.bridge_motion() {
             GuestPhase::Motion
-        } else if serial.contains("login:")
+        } else if self.guest_ubuntu
+            || serial.contains("login:")
             || serial.contains("Ubuntu")
             || serial.contains("systemd")
         {
@@ -397,6 +409,7 @@ impl Engine {
             self.system.motion.bridge.can_port,
             self.system.motion.bridge.imu_port,
         )?);
+        self.guest_ubuntu = false;
         Ok(())
     }
 
@@ -404,6 +417,7 @@ impl Engine {
         if let Some(mut guest) = self.guest.take() {
             guest.stop();
         }
+        self.guest_ubuntu = false;
     }
 
     pub fn board_exec(&self, command: &str) -> Result<()> {
@@ -414,6 +428,14 @@ impl Engine {
             .find_map(|board| board.guest.clone())
             .ok_or_else(|| Error::Board("no board defines a guest Ubuntu".into()))?;
         guest::ssh_exec(&guest, command)
+    }
+
+    pub fn board_serial(&mut self, data: &str) -> Result<()> {
+        let guest = self
+            .guest
+            .as_mut()
+            .ok_or_else(|| Error::Board("guest Ubuntu is off".into()))?;
+        guest.write_serial(data)
     }
 
     pub fn rate_hz(&self) -> u32 {
@@ -895,6 +917,7 @@ mod tests {
         assert!(engine.board_exec("false").is_err());
         engine.board_down();
         engine.board_down();
+        assert!(engine.board_serial("id\n").is_err());
 
         for board in &mut engine.system.boards {
             board.guest = None;

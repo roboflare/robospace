@@ -24,6 +24,7 @@ enum Job {
     Up(Sender<std::result::Result<(), String>>),
     Down(Sender<std::result::Result<(), String>>),
     Exec(String, Sender<std::result::Result<(), String>>),
+    Serial(String, Sender<std::result::Result<(), String>>),
 }
 
 struct Hub {
@@ -55,8 +56,8 @@ pub fn reset_stops_for_test() {
     STREAM_STOP.store(false, Ordering::Relaxed);
 }
 
-pub async fn serve(config: PathBuf, port: u16, web_dir: PathBuf) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+pub async fn serve(config: PathBuf, host: &str, port: u16, web_dir: PathBuf) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind((host, port)).await?;
     serve_listener(listener, config, web_dir, async {
         while !SERVE_STOP.load(Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -155,6 +156,13 @@ fn engine_loop(
                         .map_err(|error| error.to_string()),
                 );
             }
+            Ok(Job::Serial(data, reply)) => {
+                let _ = reply.send(
+                    engine
+                        .board_serial(&data)
+                        .map_err(|error| error.to_string()),
+                );
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -211,6 +219,7 @@ async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> im
         "up" => Job::Up(tx),
         "down" => Job::Down(tx),
         "exec" => Job::Exec(body.command, tx),
+        "serial" => Job::Serial(body.command, tx),
         other => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -342,6 +351,7 @@ mod tests {
         reset_stops_for_test();
         let missing = serve(
             PathBuf::from("/no/such.yaml"),
+            "127.0.0.1",
             0,
             PathBuf::from("missing-web"),
         )
@@ -350,7 +360,7 @@ mod tests {
 
         let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = held.local_addr().unwrap().port();
-        let taken = serve(config(), port, PathBuf::from("missing-web")).await;
+        let taken = serve(config(), "127.0.0.1", port, PathBuf::from("missing-web")).await;
         assert!(taken.is_err());
         drop(held);
 
@@ -427,6 +437,11 @@ mod tests {
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"action\":\"exec\",\"command\":\"true\"}",
         );
         assert!(exec.contains("400"), "{exec}");
+        let serial = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 36\r\nConnection: close\r\n\r\n{\"action\":\"serial\",\"command\":\"id\\n\"}",
+        );
+        assert!(serial.contains("400"), "{serial}");
         let other = exchange(
             address,
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"nope\"}",

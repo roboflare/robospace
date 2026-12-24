@@ -273,12 +273,81 @@ const serialText = computed(
   () => notice.value || snap.value?.serial_tail || t("serialEmpty"),
 );
 
+const serialLive = computed(
+  () => !notice.value && (snap.value?.guest ?? "off") !== "off",
+);
+
 function pinSerial() {
   const pane = serialPane.value;
   if (pane) pane.scrollTop = pane.scrollHeight;
 }
 
 watch(serialText, pinSerial, { flush: "post" });
+
+watch(
+  () => snap.value?.guest,
+  async (phase) => {
+    if (phase === "ubuntu" || phase === "motion") {
+      await nextTick();
+      serialPane.value?.focus();
+    }
+  },
+);
+
+async function sendSerial(data: string) {
+  if (!serialLive.value || !data) return;
+  await fetch("/api/board", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "serial", command: data }),
+  });
+}
+
+function serialBytes(event: KeyboardEvent): string | null {
+  if (event.ctrlKey && !event.metaKey && !event.altKey) {
+    const key = event.key.toLowerCase();
+    if (key === "c") return "\x03";
+    if (key === "d") return "\x04";
+    if (key === "l") return "\x0c";
+    if (key === "u") return "\x15";
+    return null;
+  }
+  if (event.metaKey || event.altKey) return null;
+  switch (event.key) {
+    case "Enter":
+      return "\n";
+    case "Backspace":
+      return "\x7f";
+    case "Tab":
+      return "\t";
+    case "Escape":
+      return "\x1b";
+    case "ArrowUp":
+      return "\x1b[A";
+    case "ArrowDown":
+      return "\x1b[B";
+    case "ArrowRight":
+      return "\x1b[C";
+    case "ArrowLeft":
+      return "\x1b[D";
+    default:
+      return event.key.length === 1 ? event.key : null;
+  }
+}
+
+function onSerialKey(event: KeyboardEvent) {
+  const data = serialBytes(event);
+  if (data == null) return;
+  event.preventDefault();
+  void sendSerial(data);
+}
+
+function onSerialPaste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData("text") ?? "";
+  if (!text) return;
+  event.preventDefault();
+  void sendSerial(text.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
+}
 
 async function board(action: "up" | "down") {
   const response = await fetch("/api/board", {
@@ -467,7 +536,15 @@ onUnmounted(() => {
           </span>
         </div>
       </div>
-      <pre ref="serialPane" class="serial">{{ serialText }}</pre>
+      <pre
+        ref="serialPane"
+        class="serial"
+        :class="{ live: serialLive }"
+        tabindex="0"
+        :aria-label="t('serialConsole')"
+        @keydown="onSerialKey"
+        @paste="onSerialPaste"
+      >{{ serialText }}</pre>
     </section>
     <section>
       <div class="toolbar">

@@ -7,9 +7,9 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
@@ -265,10 +265,19 @@ pub fn fetch_image() -> Result<PathBuf> {
     Ok(destination)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConsoleLogin {
+    WaitLogin,
+    WaitPassword,
+    Ready,
+}
+
 pub struct GuestProcess {
     child: Child,
+    stdin: Option<ChildStdin>,
     pub serial: Arc<Mutex<String>>,
     pub ssh: String,
+    login: ConsoleLogin,
 }
 
 impl GuestProcess {
@@ -307,7 +316,7 @@ impl GuestProcess {
         let mut command = Command::new(&qemu);
         command
             .args(&argv[1..])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|error| {
@@ -317,9 +326,11 @@ impl GuestProcess {
         pipe_reader(child.stdout.take(), Arc::clone(&serial));
         pipe_reader(child.stderr.take(), Arc::clone(&serial));
         Ok(Self {
+            stdin: child.stdin.take(),
             child,
             serial,
             ssh: format!("ubuntu@127.0.0.1:{}", guest.ssh_port),
+            login: ConsoleLogin::WaitLogin,
         })
     }
 
@@ -328,10 +339,50 @@ impl GuestProcess {
     }
 
     pub fn serial_tail(&self) -> String {
-        self.serial.lock().expect("serial").clone()
+        sanitize_serial(&self.serial.lock().expect("serial"))
+    }
+
+    pub fn write_serial(&mut self, data: &str) -> Result<()> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| Error::Board("guest serial is closed".into()))?;
+        stdin
+            .write_all(data.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| Error::Board(format!("guest serial: {error}")))
+    }
+
+    /// After the kernel reaches the serial login prompt, sign in as ubuntu so
+    /// the page console is a shell for commands and the motion program.
+    pub fn poll_console(&mut self) {
+        let serial = self.serial_tail();
+        let last = serial
+            .trim_end()
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .trim_end();
+        match self.login {
+            ConsoleLogin::WaitLogin if last.ends_with("login:") => {
+                if self.write_serial("ubuntu\n").is_ok() {
+                    self.login = ConsoleLogin::WaitPassword;
+                }
+            }
+            ConsoleLogin::WaitPassword if last.to_ascii_lowercase().contains("password:") => {
+                if self.write_serial("ubuntu\n").is_ok() {
+                    self.login = ConsoleLogin::Ready;
+                }
+            }
+            ConsoleLogin::Ready if last.ends_with("login:") => {
+                self.login = ConsoleLogin::WaitLogin;
+            }
+            _ => {}
+        }
     }
 
     pub fn stop(&mut self) {
+        self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -345,27 +396,68 @@ impl Drop for GuestProcess {
 
 fn pipe_reader<R>(stream: Option<R>, buffer: Arc<Mutex<String>>)
 where
-    R: std::io::Read + Send + 'static,
+    R: Read + Send + 'static,
 {
-    let Some(stream) = stream else {
+    let Some(mut stream) = stream else {
         return;
     };
     thread::spawn(move || {
-        let reader = BufReader::new(stream);
-        for line in reader.lines().map_while(std::result::Result::ok) {
-            push_serial(&buffer, &line);
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    push_serial(&buffer, &String::from_utf8_lossy(&chunk[..count]));
+                }
+            }
         }
     });
 }
 
-fn push_serial(buffer: &Mutex<String>, line: &str) {
+fn push_serial(buffer: &Mutex<String>, chunk: &str) {
     let mut text = buffer.lock().expect("serial");
-    text.push_str(line);
-    text.push('\n');
+    text.push_str(chunk);
     if text.len() > 6000 {
-        let drain = text.len() - 4000;
+        let mut drain = text.len() - 4000;
+        while drain < text.len() && !text.is_char_boundary(drain) {
+            drain += 1;
+        }
         text.drain(..drain);
     }
+}
+
+fn sanitize_serial(raw: &str) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if next.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                    out.push('\n');
+                } else if let Some(pos) = out.rfind('\n') {
+                    out.truncate(pos + 1);
+                } else {
+                    out.clear();
+                }
+            }
+            '\u{8}' | '\u{7f}' => {
+                out.pop();
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 #[allow(clippy::question_mark)]
@@ -621,7 +713,12 @@ mod tests {
         let buffer = Mutex::new(String::new());
         push_serial(&buffer, "short");
         push_serial(&buffer, &"x".repeat(7000));
-        assert!(buffer.lock().unwrap().len() <= 4001);
+        assert!(buffer.lock().unwrap().len() <= 4000);
+        assert_eq!(
+            sanitize_serial("\u{1b}[0;32mOK\u{1b}[0m\r\nlogin:\u{8} "),
+            "OK\nlogin "
+        );
+        assert_eq!(sanitize_serial("aaa\rbbb\r\nccc"), "bbb\nccc");
     }
 
     #[test]
@@ -763,7 +860,7 @@ mod tests {
         executable(
             &bin,
             "qemu-system-aarch64",
-            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nsleep 2\n",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nif read -r line; then echo \"got:$line\"; fi\nsleep 2\n",
         );
         executable(
             &bin,
@@ -789,7 +886,13 @@ mod tests {
         thread::sleep(std::time::Duration::from_millis(100));
         let tail = process.serial_tail();
         assert!(tail.contains('x'), "serial length {}", tail.len());
+        process.write_serial("ping\n").unwrap();
+        thread::sleep(std::time::Duration::from_millis(150));
+        let echoed = process.serial_tail();
+        assert!(echoed.contains("got:ping"), "serial {echoed}");
+        process.poll_console();
         process.stop();
+        assert!(process.write_serial("x").is_err());
         assert!(!process.running());
         drop(process);
 
