@@ -12,6 +12,7 @@ const notice = ref("");
 const circuitCanvas = ref<HTMLCanvasElement | null>(null);
 const circuitSvg = ref<SVGSVGElement | null>(null);
 const motionCanvas = ref<HTMLCanvasElement | null>(null);
+const serialPane = ref<HTMLPreElement | null>(null);
 const view = ref<{ x: number; y: number; w: number; h: number } | null>(null);
 let drag: { x: number; y: number; vx: number; vy: number } | null = null;
 
@@ -268,6 +269,17 @@ function chooseLocale(event: Event) {
 
 const guestOn = computed(() => (snap.value?.guest ?? "off") !== "off");
 
+const serialText = computed(
+  () => notice.value || snap.value?.serial_tail || t("serialEmpty"),
+);
+
+function pinSerial() {
+  const pane = serialPane.value;
+  if (pane) pane.scrollTop = pane.scrollHeight;
+}
+
+watch(serialText, pinSerial, { flush: "post" });
+
 async function board(action: "up" | "down") {
   const response = await fetch("/api/board", {
     method: "POST",
@@ -455,7 +467,7 @@ onUnmounted(() => {
           </span>
         </div>
       </div>
-      <pre class="serial">{{ notice || snap?.serial_tail || t("serialEmpty") }}</pre>
+      <pre ref="serialPane" class="serial">{{ serialText }}</pre>
     </section>
     <section>
       <div class="toolbar">
