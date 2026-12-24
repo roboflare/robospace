@@ -28,7 +28,7 @@ fn main() {
                 .expect("shutdown once");
             let url = serve(config, web, shutdown)?;
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url))
-                .title("robospace")
+                .title("RoboSpace")
                 .inner_size(1280.0, 800.0)
                 .build()?;
             Ok(())

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { applyLocale, guestKey, locale, localeNames, t, type Locale, type StatusKey } from "./i18n";
+import { applyLocale, locale, localeNames, t, type Locale } from "./i18n";
 import type { Scene, SceneWire, SlotView, Snapshot } from "./types";
 import { mountCircuit, mountMotion } from "./view3d";
 
@@ -8,7 +8,6 @@ const scene = ref<Scene | null>(null);
 const snap = ref<Snapshot | null>(null);
 const circuitMode = ref<"2d" | "3d">("2d");
 const motionMode = ref<"2d" | "3d">("3d");
-const status = ref<StatusKey>("connecting");
 const notice = ref("");
 const circuitCanvas = ref<HTMLCanvasElement | null>(null);
 const circuitSvg = ref<SVGSVGElement | null>(null);
@@ -21,8 +20,6 @@ let reconnect = 0;
 let circuitView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let motionView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let frame = 0;
-
-const guest = computed(() => t(guestKey(snap.value?.guest ?? "off")));
 
 async function loadScene() {
   const response = await fetch("/api/scene");
@@ -39,16 +36,12 @@ function connect() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const next = new WebSocket(`${protocol}://${location.host}/api/stream`);
   socket = next;
-  next.onopen = () => {
-    if (socket === next) status.value = "connected";
-  };
   next.onmessage = (event) => {
     if (socket !== next) return;
     snap.value = JSON.parse(event.data as string) as Snapshot;
   };
   next.onclose = () => {
     if (socket !== next) return;
-    status.value = "reconnecting";
     reconnect = window.setTimeout(connect, 1000);
   };
 }
@@ -335,14 +328,11 @@ onUnmounted(() => {
 
 <template>
   <header>
-    <h1>robospace</h1>
-    <span class="meta">{{ scene?.robot ?? "ROBOTO ORIGIN" }} · {{ snap?.plant ?? "…" }}</span>
-    <span class="meta">{{ t("circuit") }} {{ snap?.circuit_backend ?? "…" }}</span>
-    <span class="meta">CAN {{ snap?.can_path ?? scene?.can_path }}</span>
-    <span class="meta">{{ t("guestBoard") }} {{ guest }}</span>
-    <span class="meta">{{ t(status) }} · t={{ snap?.t.toFixed(2) ?? "0.00" }} s</span>
+    <div class="brand">
+      <img src="/roboflare-mark.svg" alt="" width="28" height="28" />
+      <h1>RoboSpace</h1>
+    </div>
     <label class="lang">
-      <span class="meta">{{ t("language") }}</span>
       <select :value="locale" :aria-label="t('language')" @change="chooseLocale">
         <option v-for="item in localeNames" :key="item.id" :value="item.id">{{ item.label }}</option>
       </select>

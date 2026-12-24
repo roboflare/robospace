@@ -25,12 +25,12 @@ test("default board shows the live plant, both views, and a refused power-on", a
   const scene = await (await page.request.get(`${DEFAULT_URL}/api/scene`)).json();
 
   const header = page.locator("header");
-  await expect(header.getByRole("heading", { name: "robospace" })).toBeVisible();
-  await expect(header).toContainText("ROBOTO ORIGIN");
-  await expect(header).toContainText(body.plant);
-  await expect(header).toContainText(body.circuit_backend);
-  await expect(header).toContainText("CAN tri_one");
-  await expect(header).toContainText("Off");
+  await expect(header.getByRole("heading", { name: "RoboSpace" })).toBeVisible();
+  await expect(header.locator("img")).toHaveAttribute("src", "/roboflare-mark.svg");
+  await expect(header).not.toContainText("ROBOTO ORIGIN");
+  await expect(header).not.toContainText("CAN tri_one");
+  await expect(header).not.toContainText("t=");
+  await expect(header.getByText("Language")).toHaveCount(0);
   expect(body.guest).toBe("off");
   expect(scene.can_path).toBe("tri_one");
   expect(scene.modules.map((item: { id: string }) => item.id)).toEqual([
@@ -39,10 +39,13 @@ test("default board shows the live plant, both views, and a refused power-on", a
     "rdk_x5",
   ]);
 
-  const clock = header.locator(".meta", { hasText: "t=" });
-  await expect(clock).toContainText("Connected");
-  const started = await clock.innerText();
-  await expect(clock).not.toHaveText(started);
+  const started = (await (await page.request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as { t: number };
+  await expect
+    .poll(async () => {
+      const snap = (await (await page.request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as { t: number };
+      return snap.t;
+    })
+    .toBeGreaterThan(started.t);
 
   const circuit = panel(page, "Circuit");
   await expect(circuit.locator("svg")).toContainText("D-Robotics RDK X5 main controller");
@@ -119,18 +122,17 @@ test("default board shows the live plant, both views, and a refused power-on", a
 
   await header.getByRole("button", { name: "Start guest board" }).click({ force: true });
   await expect(page.locator("pre.serial")).toContainText("simulation board is missing");
-  await expect(header).toContainText("Off");
   await header.getByRole("button", { name: "Stop" }).click({ force: true });
   await expect(page.locator("pre.serial")).toContainText("No serial output yet");
-  await expect(header).toContainText("Off");
   expect(errors).toEqual([]);
 });
 
 test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
   await page.goto(EXAMPLE_URL);
   const header = page.locator("header");
-  await expect(header).toContainText("Connected");
-  await expect(header).toContainText("CAN tri_one");
+  await expect(header.getByRole("heading", { name: "RoboSpace" })).toBeVisible();
+  const scene = await (await page.request.get(`${EXAMPLE_URL}/api/scene`)).json();
+  expect(scene.can_path).toBe("tri_one");
 
   const circuit = panel(page, "Circuit");
   const diagram = circuit.locator("svg");
@@ -153,24 +155,26 @@ test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
 test("the header switches between English and Chinese", async ({ page }) => {
   await page.goto(DEFAULT_URL);
   const header = page.locator("header");
-  await expect(header).toContainText("Circuit");
+  await expect(panel(page, "Circuit").locator(".toolbar strong")).toHaveText("Circuit");
   await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
+  await expect(header.getByText("Language")).toHaveCount(0);
   await expect(panel(page, "Motion").locator(".toolbar strong")).toHaveText("Motion");
 
   await page.getByLabel("Language").selectOption("zh");
-  await expect(header).toContainText("电路");
+  await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
   await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
+  await expect(header.getByText("语言")).toHaveCount(0);
   await expect(page.locator("section").nth(1).locator(".toolbar strong")).toHaveText("运动");
   await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
   await expect(page.locator(".circuit-status")).toContainText("轨与连线");
   await expect(page.locator(".motors thead")).toContainText("位置");
 
   await page.reload();
-  await expect(page.locator("header")).toContainText("电路");
+  await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
 
   await page.getByLabel("语言").selectOption("en");
-  await expect(page.locator("header")).toContainText("Circuit");
+  await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("Circuit");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 
