@@ -11,6 +11,7 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 - 电气 / 电路：D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
 - 运动：ROBOTO ORIGIN，固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
 - 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
+- `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
 
 ## 扩展电路
 
@@ -19,7 +20,7 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 - 48 V 电池接到 `tri_one.xt60_in`
 - `tri_one.usbc_5v` 接到 `rdk_x5.usbc_power`（理想 5 V 馈电去掉）
 - 三合一板背面开关用一条闭合连线接通，5 V 和 XT30 才有输出
-- `tri_one.usbc_can` 接到 `rdk_x5.usb3_1`，于是 `can0`–`can3` 从这块板引出
+- `tri_one.usbc_can` 接到 `rdk_x5.usb3_1`，于是 `can0`–`can3` 从这块板引出。三合一板的 `can` 与 RDK X5 的 `guest.can` 都关联全部电机，两份映射必须一致。
 
 同一个电源输入不能既被理想源喂、又被连线驱动。电源连线必须是 `power_out` 到 `power_in`，电压要相容。
 

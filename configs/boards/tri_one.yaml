@@ -181,7 +181,7 @@ visual:
     - { port_id: xt30_48v, x_mm: -36.0, y_mm: -34.0, side: top, size_mm: [10.0, 8.0], label: "XT30 48V" }
     - { port_id: xt30_can3, x_mm: -16.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN3 right arm" }
     - { port_id: xt30_can2, x_mm: -2.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN2 left arm" }
-    - { port_id: xt30_can1, x_mm: 14.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN1 right leg" }
+    - { port_id: xt30_can1, x_mm: 14.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN1 right leg waist" }
     - { port_id: xt30_can0, x_mm: 30.0, y_mm: -34.0, side: top, size_mm: [12.0, 8.0], label: "XT30 CAN0 left leg" }
     - { port_id: switch, x_mm: -28.0, y_mm: 26.0, side: bottom, size_mm: [8.0, 6.0], label: "Rear switch" }
     - { port_id: estop, x_mm: -8.0, y_mm: -6.0, side: bottom, size_mm: [8.0, 8.0], label: "E-stop" }
@@ -191,8 +191,42 @@ visual:
     - "100 x 75 mm is the published V1.0 outline. Coordinates are view placement, not a fabrication drawing."
     - "The cached STEP is one bare PCB solid. Connector centers follow the V1.0 front and back renders."
 
+can:
+  - name: can0
+    joints:
+      - left_thigh_yaw_joint
+      - left_thigh_roll_joint
+      - left_thigh_pitch_joint
+      - left_knee_joint
+      - left_ankle_pitch_joint
+      - left_ankle_roll_joint
+  - name: can1
+    joints:
+      - right_thigh_yaw_joint
+      - right_thigh_roll_joint
+      - right_thigh_pitch_joint
+      - right_knee_joint
+      - right_ankle_pitch_joint
+      - right_ankle_roll_joint
+      - torso_joint
+  - name: can2
+    joints:
+      - left_arm_pitch_joint
+      - left_arm_roll_joint
+      - left_arm_yaw_joint
+      - left_elbow_pitch_joint
+      - left_elbow_yaw_joint
+  - name: can3
+    joints:
+      - right_arm_pitch_joint
+      - right_arm_roll_joint
+      - right_arm_yaw_joint
+      - right_elbow_pitch_joint
+      - right_elbow_yaw_joint
+
 sources:
   - "RoboParty Tri-in-One Circuit V1.0 hardware description"
+  - "RoboParty deploy notes: can0 left leg, can1 right leg and waist, can2 left arm, can3 right arm"
 
 notes:
   - "XT30 outputs stay open in the RDK interconnect example. Motor windings are a separate module."

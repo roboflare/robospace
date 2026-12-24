@@ -143,7 +143,13 @@ pub fn decode_mit(bytes: &[u8; 8], limits: DmLimits) -> MitCommand {
     }
 }
 
-pub fn encode_feedback(position: f32, velocity: f32, torque: f32, limits: DmLimits) -> [u8; 8] {
+pub fn encode_feedback(
+    position: f32,
+    velocity: f32,
+    torque: f32,
+    limits: DmLimits,
+    can_id: u16,
+) -> [u8; 8] {
     let position = range_map(
         position.clamp(-limits.position, limits.position),
         -limits.position,
@@ -166,7 +172,7 @@ pub fn encode_feedback(position: f32, velocity: f32, torque: f32, limits: DmLimi
         SMALL_BITS_MAX,
     ) as u16;
     [
-        0x10, // enabled, no fault
+        0x10 | ((can_id as u8) & 0x0F), // enabled, no fault; low nibble is the motor id
         (position >> 8) as u8,
         position as u8,
         (velocity >> 4) as u8,
@@ -220,7 +226,9 @@ mod tests {
             },
             zero,
         );
-        let _ = encode_feedback(0.0, 0.0, 0.0, zero);
+        let _ = encode_feedback(0.0, 0.0, 0.0, zero, 1);
+        assert_eq!(encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4)[0], 0x14);
+        assert_eq!(encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 23)[0], 0x17);
         let _ = encode_mit(
             &MitCommand {
                 position: 100.0,

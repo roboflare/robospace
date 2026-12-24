@@ -52,6 +52,10 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("Micro USB");
   await expect(circuit.locator("svg")).toContainText("HDMI");
   await expect(circuit.locator("svg")).toContainText("XT30 CAN0 left leg");
+  await expect(circuit.locator("svg")).toContainText("XT30 CAN1 right leg waist");
+  expect(scene.motors).toHaveLength(23);
+  expect(scene.motors[0]).toMatchObject({ name: "left_thigh_yaw_joint", can: "can0", can_id: 1, master_id: 17 });
+  expect(scene.motors[9]).toMatchObject({ name: "right_knee_joint", can: "can1", can_id: 10, master_id: 26 });
   await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(circuit.locator("svg")).toContainText("typec_5v");
   await expect(circuit.locator("svg")).toContainText("usb_can");
@@ -75,6 +79,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
 
   const motion = panel(page, "Motion");
   await expect(motion.locator("canvas")).toBeVisible();
+  await expect(motion.locator("table")).toContainText("left_thigh_yaw_joint");
+  await expect(motion.locator("table")).toContainText("right_knee_joint");
+  await expect(motion.locator("table")).toContainText("can1");
   await motion.getByRole("button", { name: "2D" }).click({ force: true });
   await expect(motion.locator("svg line")).toHaveCount(await linkCount(page, DEFAULT_URL));
   if (scene.mesh_status === "loaded") {

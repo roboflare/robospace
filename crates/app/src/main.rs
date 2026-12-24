@@ -284,6 +284,7 @@ fn guest_key() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use robospace_core::joints::JOINT_NAMES;
     use std::io::Write;
 
     struct Reset;
@@ -521,33 +522,60 @@ mod tests {
         assert!(error.to_string().contains("ssh"));
 
         let bare = temp("bare");
+        let groups = [
+            (0, 6, "can0"),
+            (6, 13, "can1"),
+            (13, 18, "can2"),
+            (18, 23, "can3"),
+        ];
+        let mut can = String::from("can:\n");
+        for (start, end, name) in groups {
+            can.push_str(&format!("  - name: {name}\n    joints:\n"));
+            for joint in &JOINT_NAMES[start..end] {
+                can.push_str(&format!("      - {joint}\n"));
+            }
+        }
+        let mut motors = String::from("motors:\n  source: test\n  joints:\n");
+        for (index, joint) in JOINT_NAMES.iter().enumerate() {
+            let can_id = index + 1;
+            motors.push_str(&format!(
+                "    {joint}: {{ can_id: {can_id}, master_id: {} }}\n",
+                can_id + 16
+            ));
+        }
         std::fs::write(
             bare.join("board.yaml"),
-            r#"
+            format!(
+                r#"
 id: tiny
 name: tiny
 kind: compute
 dimensions_mm: [1.0, 1.0, 1.0]
 rails:
-  - { id: rail, voltage_v: 5.0, max_current_a: 1.0, source: test }
+  - {{ id: rail, voltage_v: 5.0, max_current_a: 1.0, source: test }}
 ports:
-  - { id: port, kind: power_in, direction: in, rail: rail, max_current_a: 1.0, connector: test, source: test }
-limits: { power_idle_w: 1.0, power_peak_w: 2.0 }
+  - {{ id: port, kind: power_in, direction: in, rail: rail, max_current_a: 1.0, connector: test, source: test }}
+limits: {{ power_idle_w: 1.0, power_peak_w: 2.0 }}
 sources: [test]
-"#,
+{can}
+"#
+            ),
         )
         .unwrap();
         std::fs::write(
             bare.join("motion.yaml"),
-            r#"
+            format!(
+                r#"
 name: robot
-model: { repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }
+model: {{ repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }}
 physics_hz: 10
 rate_hz: 10
 source: builtin
-hold: { kp: 1.0, kd: 1.0 }
-bridge: { can_port: 0, imu_port: 0 }
-"#,
+hold: {{ kp: 1.0, kd: 1.0 }}
+bridge: {{ can_port: 0, imu_port: 0 }}
+{motors}
+"#
+            ),
         )
         .unwrap();
         std::fs::write(

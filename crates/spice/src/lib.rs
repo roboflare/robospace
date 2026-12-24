@@ -154,6 +154,7 @@ struct Api {
 }
 
 struct Loaded {
+    path: PathBuf,
     deck: String,
     api: Api,
 }
@@ -253,7 +254,7 @@ fn open_shared(path: &Path) -> Result<Library> {
         .map_err(|error| SpiceError::Missing(format!("{}: {error}", path.display())))
 }
 
-fn load_api() -> Result<Api> {
+fn load_api() -> Result<(PathBuf, Api)> {
     let path = library_path().ok_or_else(|| {
         SpiceError::Missing(
             "install libngspice0 (the shared library ngspice exports as libngspice.so.0)".into(),
@@ -303,11 +304,14 @@ fn load_api() -> Result<Api> {
                 "ngSpice_Init_Sync returned {status}"
             )));
         }
-        Ok(Api {
-            command: *command,
-            circ: *circ,
-            vec_info: *vec_info,
-        })
+        Ok((
+            path,
+            Api {
+                command: *command,
+                circ: *circ,
+                vec_info: *vec_info,
+            },
+        ))
     }
 }
 
@@ -382,10 +386,23 @@ pub fn operating_point(
     }
 
     let mut guard = state().lock().expect("spice session");
-    if guard.is_none() {
+    let wanted = library_path();
+    let reload = match (guard.as_ref(), wanted.as_ref()) {
+        (Some(loaded), Some(path)) => loaded.path != *path,
+        (None, Some(_)) => true,
+        (_, None) => {
+            return Err(SpiceError::Missing(
+                "install libngspice0 (the shared library ngspice exports as libngspice.so.0)"
+                    .into(),
+            ));
+        }
+    };
+    if reload {
+        let (path, api) = load_api()?;
         *guard = Some(Loaded {
+            path,
             deck: String::new(),
-            api: load_api()?,
+            api,
         });
     }
     let loaded = guard.as_mut().expect("spice just loaded");
@@ -591,7 +608,7 @@ mod tests {
         assert!(error.to_string().contains("returned"));
 
         set_mode("ok");
-        let api = load_api().unwrap();
+        let (_, api) = load_api().unwrap();
         assert!(command(&api, "a\0b").is_err());
         assert!(load_deck(&api, &["fine".into(), "a\0b".into()]).is_err());
         assert!(read_probe(&api, "a\0b").is_none());

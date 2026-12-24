@@ -119,6 +119,14 @@ pub struct MeshView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneMotor {
+    pub name: String,
+    pub can: String,
+    pub can_id: u16,
+    pub master_id: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub schema: u32,
     pub robot: String,
@@ -129,6 +137,7 @@ pub struct Scene {
     pub modules: Vec<ModuleView>,
     pub wires: Vec<SceneWire>,
     pub joints: Vec<String>,
+    pub motors: Vec<SceneMotor>,
     pub meshes: Vec<MeshView>,
 }
 

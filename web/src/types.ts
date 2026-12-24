@@ -35,6 +35,13 @@ export interface MeshView {
   url: string;
 }
 
+export interface SceneMotor {
+  name: string;
+  can: string;
+  can_id: number;
+  master_id: number;
+}
+
 export interface Scene {
   robot: string;
   plant: string;
@@ -44,6 +51,7 @@ export interface Scene {
   modules: ModuleView[];
   wires: SceneWire[];
   joints: string[];
+  motors: SceneMotor[];
   meshes: MeshView[];
 }
 

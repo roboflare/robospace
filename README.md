@@ -11,6 +11,7 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 - Electrical / circuit: D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
 - Motion: ROBOTO ORIGIN, fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
 - Until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
+- `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID is CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus with the Master ID.
 
 ## Extend the circuit
 
@@ -19,7 +20,7 @@ Boards are YAML modules. A system file lists modules, ideal feeds, and links. Th
 - 48 V pack to `tri_one.xt60_in`
 - `tri_one.usbc_5v` to `rdk_x5.usbc_power` (the ideal 5 V feed is removed)
 - a closed rear-switch link on the tri-in-one board, so the 5 V rail and the XT30 plugs are live
-- `tri_one.usbc_can` to `rdk_x5.usb3_1`, so `can0`–`can3` leave through that board
+- `tri_one.usbc_can` to `rdk_x5.usb3_1`, so `can0`–`can3` leave through that board. The tri-in-one `can` map and the RDK X5 `guest.can` map both assign every motor; they must match.
 
 A power input cannot be ideal-fed and linked at the same time. Power links must be `power_out` to `power_in` at compatible voltages.
 

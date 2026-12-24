@@ -2,7 +2,9 @@
 
 use crate::error::{Error, Result};
 use crate::joints::JOINT_NAMES;
-use crate::model::{Board, BoardKind, BoardSide, Feed, Link, LinkKind, PortKind, Winding};
+use crate::model::{
+    can_path, Board, BoardKind, BoardSide, Feed, Link, LinkKind, PortKind, Winding,
+};
 use crate::protocol::{ModuleView, Scene, SceneWire, SlotView, SCHEMA_VERSION};
 
 #[derive(Debug, Clone)]
@@ -418,16 +420,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         cursor += outline_w + 40.0;
     }
 
-    let guest = boards
-        .iter()
-        .find(|board| board.guest.is_some())
-        .map(|board| board.id.clone())
-        .unwrap_or_else(|| "rdk_x5".into());
-    let can_path = links
-        .iter()
-        .find(|link| link.kind == LinkKind::Data)
-        .map(|link| link.from.module.clone())
-        .unwrap_or(guest);
+    let can_path = can_path(boards, links);
 
     let wires = links
         .iter()
@@ -467,6 +460,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         modules,
         wires,
         joints: JOINT_NAMES.iter().map(|name| (*name).to_string()).collect(),
+        motors: Vec::new(),
         meshes: Vec::new(),
     }
 }
@@ -608,6 +602,7 @@ mod tests {
             },
             visual: None,
             guest: None,
+            can: Vec::new(),
             sources: vec!["test".into()],
             notes: Vec::new(),
         }

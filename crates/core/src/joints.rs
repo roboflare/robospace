@@ -32,12 +32,7 @@ pub fn joint_index(name: &str) -> Option<usize> {
     JOINT_NAMES.iter().position(|joint| *joint == name)
 }
 
-/// CAN id used by the DM driver: 1..23 in [`JOINT_NAMES`] order.
+/// Default CAN id for tests that use the stock ROBOTO ORIGIN table: 1..23.
 pub fn motor_id(index: usize) -> u16 {
     u16::try_from(index + 1).unwrap_or(0)
-}
-
-pub fn index_of_motor(id: u16) -> Option<usize> {
-    let index = usize::from(id.saturating_sub(1));
-    (index < JOINT_COUNT).then_some(index)
 }

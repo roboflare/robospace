@@ -119,6 +119,33 @@ pre.serial {
   font-size: 12px;
 }
 
+.motors {
+  margin-top: 0.5rem;
+  max-height: 9.5rem;
+  overflow: auto;
+  min-width: 0;
+}
+
+.motors strong {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.85rem;
+}
+
+.motors table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.motors th, .motors td {
+  text-align: left;
+  padding: 0.15rem 0.35rem;
+  border-bottom: 1px solid #2a3344;
+}
+
+.motors th { color: #9eb0c8; font-weight: 600; }
+
 @media (max-width: 960px) {
   main {
     grid-template-columns: 1fr;

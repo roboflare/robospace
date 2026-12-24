@@ -37,3 +37,29 @@ hold:
 bridge:
   can_port: 8772
   imu_port: 8773
+motors:
+  source: "RoboParty wiring: left leg 0x01-0x06, right leg 0x07-0x0C, waist 0x0D, left arm 0x0E-0x12, right arm 0x13-0x17. Damiao Master ID = Slave ID + 0x10. https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-wiring-instructions https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-daomiao-electric-motor-step-by-step-debugging-process-document"
+  joints:
+    left_thigh_yaw_joint: { can_id: 1, master_id: 17 }
+    left_thigh_roll_joint: { can_id: 2, master_id: 18 }
+    left_thigh_pitch_joint: { can_id: 3, master_id: 19 }
+    left_knee_joint: { can_id: 4, master_id: 20 }
+    left_ankle_pitch_joint: { can_id: 5, master_id: 21 }
+    left_ankle_roll_joint: { can_id: 6, master_id: 22 }
+    right_thigh_yaw_joint: { can_id: 7, master_id: 23 }
+    right_thigh_roll_joint: { can_id: 8, master_id: 24 }
+    right_thigh_pitch_joint: { can_id: 9, master_id: 25 }
+    right_knee_joint: { can_id: 10, master_id: 26 }
+    right_ankle_pitch_joint: { can_id: 11, master_id: 27 }
+    right_ankle_roll_joint: { can_id: 12, master_id: 28 }
+    torso_joint: { can_id: 13, master_id: 29 }
+    left_arm_pitch_joint: { can_id: 14, master_id: 30 }
+    left_arm_roll_joint: { can_id: 15, master_id: 31 }
+    left_arm_yaw_joint: { can_id: 16, master_id: 32 }
+    left_elbow_pitch_joint: { can_id: 17, master_id: 33 }
+    left_elbow_yaw_joint: { can_id: 18, master_id: 34 }
+    right_arm_pitch_joint: { can_id: 19, master_id: 35 }
+    right_arm_roll_joint: { can_id: 20, master_id: 36 }
+    right_arm_yaw_joint: { can_id: 21, master_id: 37 }
+    right_elbow_pitch_joint: { can_id: 22, master_id: 38 }
+    right_elbow_yaw_joint: { can_id: 23, master_id: 39 }

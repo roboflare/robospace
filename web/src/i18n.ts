@@ -25,6 +25,11 @@ const en = {
   serialEmpty: "No serial output yet. Start the guest board to see the Ubuntu console.",
   skeleton: "Approximate skeleton. Meshes need robospace assets fetch roboto-origin.",
   boardModels: "Outline only. Board models need robospace assets fetch boards.",
+  motors: "Motors",
+  joint: "Joint",
+  canBus: "CAN",
+  canId: "CAN ID",
+  masterId: "Master ID",
 } as const;
 
 const zh: { [K in keyof typeof en]: string } = {
@@ -44,6 +49,11 @@ const zh: { [K in keyof typeof en]: string } = {
   serialEmpty: "串口尚无输出。启动仿真板后，这里显示 Ubuntu 控制台。",
   skeleton: "近似骨架。网格需要 robospace assets fetch roboto-origin。",
   boardModels: "示意外形。电路模型需要 robospace assets fetch boards。",
+  motors: "电机",
+  joint: "关节",
+  canBus: "CAN",
+  canId: "CAN ID",
+  masterId: "Master ID",
 };
 
 const catalogs: Record<Locale, { [K in keyof typeof en]: string }> = { en, zh };

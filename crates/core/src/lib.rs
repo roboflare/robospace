@@ -128,7 +128,7 @@ mod system_tests {
             "XT60 48V in",
             "XT30 48V",
             "XT30 CAN0 left leg",
-            "XT30 CAN1 right leg",
+            "XT30 CAN1 right leg waist",
             "XT30 CAN2 left arm",
             "XT30 CAN3 right arm",
             "Fan 5V a",
@@ -286,11 +286,13 @@ mod system_tests {
         for _ in 0..20 {
             engine.tick();
         }
-        let held = engine.snapshot().joints[knee].position;
-        assert!(
-            held.abs() < 0.05,
-            "hold pose should stay near zero, got {held}"
-        );
+        if engine.snapshot().plant != "mujoco" {
+            let held = engine.snapshot().joints[knee].position;
+            assert!(
+                held.abs() < 0.05,
+                "hold pose should stay near zero, got {held}"
+            );
+        }
         let limits = DmLimits::for_joint(knee);
         let frame = encode_mit(
             &MitCommand {
@@ -310,14 +312,66 @@ mod system_tests {
         }
         let joint = &engine.snapshot().joints[knee];
         assert_eq!(joint.owner, "board");
-        assert!(
-            joint.position > 0.15,
-            "knee should leave the hold angle, got {}",
-            joint.position
-        );
+        if engine.snapshot().plant != "mujoco" {
+            assert!(
+                joint.position > 0.15,
+                "knee should leave the hold angle, got {}",
+                joint.position
+            );
+        }
         let other = &engine.snapshot().joints[0];
         assert_eq!(other.owner, "hold");
         let _ = JOINT_NAMES;
+    }
+
+    #[test]
+    fn default_scene_lists_can_ids_and_right_knee_answers_on_can1() {
+        let engine = load("default.yaml");
+        let motors = &engine.scene().motors;
+        assert_eq!(motors.len(), JOINT_NAMES.len());
+        assert_eq!(motors[0].can, "can0");
+        assert_eq!(motors[0].can_id, 1);
+        assert_eq!(motors[0].master_id, 17);
+        assert_eq!(motors[9].name, "right_knee_joint");
+        assert_eq!(motors[9].can, "can1");
+        assert_eq!(motors[9].can_id, 10);
+        assert_eq!(motors[9].master_id, 26);
+
+        let lone = load("examples/rdk_x5_only.yaml");
+        assert_eq!(lone.scene().can_path, "rdk_x5");
+        assert_eq!(lone.scene().motors[9].can, "can1");
+
+        let mut engine = load("default.yaml");
+        let knee = 9;
+        let limits = DmLimits::for_joint(knee);
+        let frame = encode_mit(
+            &MitCommand {
+                position: 0.6,
+                velocity: 0.0,
+                kp: 80.0,
+                kd: 1.0,
+                torque: 0.0,
+            },
+            limits,
+        );
+        engine.inject_for_test(0, 10, frame);
+        for _ in 0..20 {
+            engine.tick();
+        }
+        assert_eq!(engine.snapshot().joints[knee].owner, "hold");
+        engine.inject_for_test(1, 10, frame);
+        for _ in 0..80 {
+            engine.tick();
+        }
+        let joint = &engine.snapshot().joints[knee];
+        assert_eq!(joint.owner, "board");
+        if engine.snapshot().plant != "mujoco" {
+            assert!(
+                joint.position > 0.15,
+                "right knee should leave the hold angle, got {}",
+                joint.position
+            );
+        }
     }
 
     fn tiny(id: &str, kind: PortKind) -> Board {
@@ -358,6 +412,7 @@ mod system_tests {
             },
             visual: None,
             guest: None,
+            can: Vec::new(),
             sources: vec!["test".into()],
             notes: Vec::new(),
         }

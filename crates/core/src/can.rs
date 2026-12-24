@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::dm::{self, DmLimits, MitCommand};
-use crate::joints::{index_of_motor, motor_id, JOINT_COUNT};
+use crate::model::{default_motor_bindings, MotorBinding};
 
 pub const FRAME_LEN: usize = 12;
 
@@ -31,6 +31,8 @@ pub struct JointCommand {
 }
 
 pub struct CanBridge {
+    bindings: Vec<MotorBinding>,
+    lookup: HashMap<(u8, u16), usize>,
     commands: Mutex<HashMap<usize, JointCommand>>,
     feedback: Mutex<Vec<u8>>,
     generation: AtomicU64,
@@ -41,7 +43,17 @@ pub struct CanBridge {
 
 impl CanBridge {
     pub fn new() -> Arc<Self> {
+        Self::from_bindings(default_motor_bindings())
+    }
+
+    pub fn from_bindings(bindings: Vec<MotorBinding>) -> Arc<Self> {
+        let lookup = bindings
+            .iter()
+            .map(|binding| ((binding.channel, binding.can_id), binding.index))
+            .collect();
         Arc::new(Self {
+            bindings,
+            lookup,
             commands: Mutex::new(HashMap::new()),
             feedback: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
@@ -69,7 +81,7 @@ impl CanBridge {
         if dm::is_service_frame(&frame.data) {
             return;
         }
-        let Some(index) = index_of_motor(frame.id) else {
+        let Some(&index) = self.lookup.get(&(frame.channel, frame.id)) else {
             return;
         };
         let command = dm::decode_mit(&frame.data, DmLimits::for_joint(index));
@@ -96,19 +108,25 @@ impl CanBridge {
             .unwrap_or(false)
     }
 
+    pub fn feedback_bytes(&self) -> Vec<u8> {
+        self.feedback.lock().expect("can feedback").clone()
+    }
+
     pub fn publish_feedback(&self, positions: &[f32], velocities: &[f32], torques: &[f32]) {
-        let mut bytes = Vec::with_capacity(JOINT_COUNT * FRAME_LEN);
-        for (index, position) in positions.iter().enumerate().take(JOINT_COUNT) {
+        let mut bytes = Vec::with_capacity(self.bindings.len() * FRAME_LEN);
+        for binding in &self.bindings {
+            let index = binding.index;
             let limits = DmLimits::for_joint(index);
             let data = dm::encode_feedback(
-                *position,
+                positions.get(index).copied().unwrap_or(0.0),
                 velocities.get(index).copied().unwrap_or(0.0),
                 torques.get(index).copied().unwrap_or(0.0),
                 limits,
+                binding.can_id,
             );
+            bytes.push(binding.channel);
             bytes.push(0);
-            bytes.push(0);
-            bytes.extend_from_slice(&motor_id(index).to_le_bytes());
+            bytes.extend_from_slice(&binding.master_id.to_le_bytes());
             bytes.extend_from_slice(&data);
         }
         *self.feedback.lock().expect("can feedback") = bytes;
@@ -192,6 +210,11 @@ mod tests {
         assert!(bridge.command(0).is_none());
         bridge.inject(0, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(bridge.taken(3));
+        bridge.inject(1, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(bridge.taken(3));
+        assert!(!bridge.taken(9));
+        bridge.inject(1, motor_id(9), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(bridge.taken(9));
         bridge.stage_for_test(
             1,
             MitCommand {
@@ -219,6 +242,16 @@ mod tests {
             &[0.2; JOINT_COUNT],
             &[0.0; JOINT_COUNT],
             &[0.0; JOINT_COUNT],
+        );
+        let frames = bridge.feedback_bytes();
+        assert_eq!(frames.len(), JOINT_COUNT * FRAME_LEN);
+        assert_eq!(frames[0], 0);
+        assert_eq!(u16::from_le_bytes([frames[2], frames[3]]), 17);
+        let right_knee = 9 * FRAME_LEN;
+        assert_eq!(frames[right_knee], 1);
+        assert_eq!(
+            u16::from_le_bytes([frames[right_knee + 2], frames[right_knee + 3]]),
+            26
         );
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket

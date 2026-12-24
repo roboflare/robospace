@@ -74,7 +74,7 @@ impl Engine {
         };
         let bodies = bodies_from(&xml, mjcf.is_file());
 
-        let bridge = CanBridge::new();
+        let bridge = CanBridge::from_bindings(system.motors.clone());
         let can_thread = if listen {
             bridge.listen(system.motion.bridge.can_port)
         } else {
@@ -138,6 +138,17 @@ impl Engine {
             scene.mesh_status = "approximate".into();
         }
         apply_board_models(&mut scene);
+        scene.motors = self
+            .system
+            .motors
+            .iter()
+            .map(|motor| crate::protocol::SceneMotor {
+                name: motor.joint.clone(),
+                can: motor.can.clone(),
+                can_id: motor.can_id,
+                master_id: motor.master_id,
+            })
+            .collect();
         scene
     }
 

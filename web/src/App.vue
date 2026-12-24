@@ -390,6 +390,27 @@ onUnmounted(() => {
           {{ t("skeleton") }}
         </div>
       </div>
+      <div class="motors">
+        <strong>{{ t("motors") }}</strong>
+        <table>
+          <thead>
+            <tr>
+              <th>{{ t("joint") }}</th>
+              <th>{{ t("canBus") }}</th>
+              <th>{{ t("canId") }}</th>
+              <th>{{ t("masterId") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="motor in scene?.motors ?? []" :key="motor.name">
+              <td>{{ motor.name }}</td>
+              <td>{{ motor.can }}</td>
+              <td>{{ motor.can_id }}</td>
+              <td>{{ motor.master_id }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
   </main>
 </template>
