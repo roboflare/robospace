@@ -178,6 +178,7 @@ mod system_tests {
         assert_wires_do_not_overlap(&routed);
         assert_wires_clear_of_labels(&routed);
         assert_slot_labels_are_separated(&routed);
+        assert_named_labels_track_connectors(&routed);
         let deck = engine.deck();
         assert!(deck.contains("vreg_tri_one_rail5v tri_one_rail5v 0 DC 5.000000"));
         assert!(deck.contains("rwire_rear_switch"));
@@ -623,6 +624,40 @@ mod system_tests {
         }
     }
 
+    fn assert_named_labels_track_connectors(scene: &crate::protocol::Scene) {
+        let wanted = [
+            ("tri_one", "xt30_can0"),
+            ("tri_one", "xt30_can1"),
+            ("tri_one", "xt30_can2"),
+            ("tri_one", "xt30_can3"),
+            ("rdk_x5", "tf"),
+            ("rdk_x5", "usb3_1"),
+        ];
+        for (module_id, port_id) in wanted {
+            let slot = scene
+                .modules
+                .iter()
+                .find(|module| module.id == module_id)
+                .and_then(|module| module.slots.iter().find(|slot| slot.port_id == port_id))
+                .unwrap_or_else(|| panic!("{module_id}.{port_id}"));
+            let label = slot_label_box(slot);
+            let connector = (
+                slot.x_mm - slot.size_mm[0] / 2.0,
+                slot.x_mm + slot.size_mm[0] / 2.0,
+                slot.y_mm - slot.size_mm[1] / 2.0,
+                slot.y_mm + slot.size_mm[1] / 2.0,
+            );
+            let overlap_x = label.1.min(connector.1) - label.0.max(connector.0);
+            let overlap_y = label.3.min(connector.3) - label.2.max(connector.2);
+            assert!(
+                overlap_x > 0.4 || overlap_y > 0.4,
+                "{module_id}.{port_id} label {:?} is not aligned with connector {:?}",
+                label,
+                connector
+            );
+        }
+    }
+
     fn box_gap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
         let dx = (a.0 - b.1).max(b.0 - a.1).max(0.0);
         let dy = (a.2 - b.3).max(b.2 - a.3).max(0.0);
@@ -653,22 +688,6 @@ mod system_tests {
                 let (left, right, bottom, top) = slot_label_box(slot);
                 labels.push((slot.label.clone(), left, right, bottom, top));
             }
-        }
-        for wire in &scene.wires {
-            let text = format!("{} 0.00 A", wire.label);
-            let width = text.len() as f32 * 1.3;
-            let (left, right) = match wire.label_anchor.as_str() {
-                "end" => (wire.label_x_mm - width, wire.label_x_mm),
-                "middle" => (wire.label_x_mm - width / 2.0, wire.label_x_mm + width / 2.0),
-                _ => (wire.label_x_mm, wire.label_x_mm + width),
-            };
-            labels.push((
-                wire.label.clone(),
-                left,
-                right,
-                wire.label_y_mm - 0.8,
-                wire.label_y_mm + 2.8,
-            ));
         }
         for wire in &scene.wires {
             if wire.from_mm == wire.to_mm {

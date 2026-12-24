@@ -67,7 +67,6 @@ const fitted = computed(() => {
         ];
       }),
     ),
-    ...(scene.value?.wires ?? []).map((wire) => [wire.label_x_mm, wire.label_y_mm]),
   ];
   const left =
     Math.min(
@@ -199,11 +198,6 @@ function slotLines(module: string, slot: SlotView): string[] {
 
 function slotLineDy(slot: SlotView): number {
   return -(slot.label_step_mm ?? -2.6);
-}
-
-function current(id: string): string {
-  const wire = snap.value?.wires.find((item) => item.id === id);
-  return formatCurrent(wire?.current_a);
 }
 
 const circuitBoards = computed(() => {
@@ -434,20 +428,12 @@ onUnmounted(() => {
           </g>
           <g v-for="wire in scene?.wires ?? []" :key="`wire-${wire.id}`">
             <polyline
+              :data-wire="wire.id"
               :points="wirePath(wire)"
               fill="none"
               :stroke="wireStroke(wire.id, wire.kind)"
               stroke-width="1.2"
             />
-            <text
-              :x="wire.label_x_mm"
-              :y="svgY(wire.label_y_mm)"
-              :text-anchor="wire.label_anchor"
-              fill="#e7ecf3"
-              font-size="2.4"
-            >
-              {{ wire.label }} {{ current(wire.id) }}
-            </text>
           </g>
         </svg>
         <canvas v-else ref="circuitCanvas" />

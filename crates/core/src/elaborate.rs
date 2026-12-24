@@ -505,6 +505,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         })
         .collect();
     layout_scene_labels(&mut modules, &mut wires);
+    align_can_row_labels(&mut modules);
 
     Scene {
         schema: SCHEMA_VERSION,
@@ -988,17 +989,6 @@ fn slot_label_box(slot: &SlotView) -> (f32, f32, f32, f32) {
     }
 }
 
-fn wire_label_box(wire: &SceneWire) -> (f32, f32, f32, f32) {
-    let text = format!("{} 0.00 A", wire.label);
-    let width = text.len() as f32 * 1.3;
-    let (left, right) = match wire.label_anchor.as_str() {
-        "end" => (wire.label_x_mm - width, wire.label_x_mm),
-        "middle" => (wire.label_x_mm - width / 2.0, wire.label_x_mm + width / 2.0),
-        _ => (wire.label_x_mm, wire.label_x_mm + width),
-    };
-    (left, right, wire.label_y_mm - 0.8, wire.label_y_mm + 2.8)
-}
-
 fn label_hits_wires(box_: (f32, f32, f32, f32), wires: &[SceneWire]) -> bool {
     let (left, right, bottom, top) = box_;
     wires.iter().any(|wire| {
@@ -1073,9 +1063,71 @@ fn slot_hits_others(
             }
         }
     }
-    wires
-        .iter()
-        .any(|wire| boxes_overlap(box_, wire_label_box(wire)))
+    false
+}
+
+fn label_tracks_connector(slot: &SlotView) -> bool {
+    let label = slot_label_box(slot);
+    let connector = connector_box(slot);
+    let overlap_x = label.1.min(connector.1) - label.0.max(connector.0);
+    let overlap_y = label.3.min(connector.3) - label.2.max(connector.2);
+    overlap_x > 0.4 || overlap_y > 0.4
+}
+
+fn try_track_connector(
+    modules: &mut [ModuleView],
+    module_index: usize,
+    slot_index: usize,
+    wires: &[SceneWire],
+) -> bool {
+    let rect = module_box_mm(&modules[module_index]);
+    let primary = slot_label_edge(&modules[module_index].slots[slot_index], rect);
+    let mut sides = vec![primary];
+    let extras = match primary {
+        Edge::Top | Edge::Bottom => [Edge::Left, Edge::Right],
+        Edge::Left | Edge::Right => [Edge::Top, Edge::Bottom],
+    };
+    for edge in extras {
+        sides.push(edge);
+    }
+    let origin = {
+        let slot = &modules[module_index].slots[slot_index];
+        (
+            slot.label_x_mm,
+            slot.label_y_mm,
+            slot.label_anchor.clone(),
+            slot.label_step_mm,
+        )
+    };
+    let step = label_row_step(&modules[module_index].slots[slot_index]);
+    for edge in &sides {
+        for row in 0..5 {
+            let gap = LABEL_GAP_MM + row as f32 * step;
+            place_label_on_side(&mut modules[module_index].slots[slot_index], *edge, gap);
+            if label_tracks_connector(&modules[module_index].slots[slot_index])
+                && !slot_hits_others(modules, module_index, slot_index, wires)
+            {
+                return true;
+            }
+            if matches!(edge, Edge::Left | Edge::Right) {
+                for dy in [-2.6, 2.6, -3.4, 3.4, -5.2, 5.2] {
+                    place_label_on_side(&mut modules[module_index].slots[slot_index], *edge, gap);
+                    modules[module_index].slots[slot_index].label_y_mm += dy;
+                    if label_tracks_connector(&modules[module_index].slots[slot_index])
+                        && !slot_hits_others(modules, module_index, slot_index, wires)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    let slot = &mut modules[module_index].slots[slot_index];
+    slot.label_x_mm = origin.0;
+    slot.label_y_mm = origin.1;
+    slot.label_anchor = origin.2;
+    slot.label_step_mm = origin.3;
+    false
 }
 
 fn try_nearby_label_pose(
@@ -1136,6 +1188,13 @@ fn try_nearby_label_pose(
             }
         }
     }
+    for row in 1..5 {
+        let gap = LABEL_GAP_MM + row as f32 * step;
+        place_label_on_side(&mut modules[module_index].slots[slot_index], sides[0], gap);
+        if !slot_hits_others(modules, module_index, slot_index, wires) {
+            return true;
+        }
+    }
     if matches!(sides[0], Edge::Top | Edge::Bottom) {
         let shift = modules[module_index].slots[slot_index].size_mm[0] / 2.0 + LABEL_GAP_MM;
         for dx in [-shift, shift, -shift * 1.6, shift * 1.6] {
@@ -1148,13 +1207,6 @@ fn try_nearby_label_pose(
             if !slot_hits_others(modules, module_index, slot_index, wires) {
                 return true;
             }
-        }
-    }
-    for row in 1..5 {
-        let gap = LABEL_GAP_MM + row as f32 * step;
-        place_label_on_side(&mut modules[module_index].slots[slot_index], sides[0], gap);
-        if !slot_hits_others(modules, module_index, slot_index, wires) {
-            return true;
         }
     }
     place_label_on_side(
@@ -1231,60 +1283,49 @@ fn layout_scene_labels(modules: &mut [ModuleView], wires: &mut [SceneWire]) {
                 }
             }
         }
-        let snapshot = wires.to_vec();
-        for wire_index in 0..wires.len() {
-            let hits_slot = modules.iter().any(|module| {
-                module.slots.iter().any(|slot| {
-                    boxes_overlap(wire_label_box(&wires[wire_index]), slot_label_box(slot))
-                })
-            });
-            let hits_name = modules.iter().any(|module| {
-                boxes_overlap(wire_label_box(&wires[wire_index]), board_name_box(module))
-            });
-            if !label_hits_wires(wire_label_box(&wires[wire_index]), &snapshot)
-                && !hits_slot
-                && !hits_name
-            {
-                continue;
-            }
-            let origin = (wires[wire_index].label_x_mm, wires[wire_index].label_y_mm);
-            let mut placed = false;
-            for shift in [
-                [0.0, 3.4],
-                [0.0, -3.4],
-                [4.0, 0.0],
-                [-4.0, 0.0],
-                [0.0, 6.8],
-                [0.0, -6.8],
-                [8.0, 0.0],
-                [-8.0, 0.0],
-            ] {
-                wires[wire_index].label_x_mm = origin.0 + shift[0];
-                wires[wire_index].label_y_mm = origin.1 + shift[1];
-                let hits_slot = modules.iter().any(|module| {
-                    module.slots.iter().any(|slot| {
-                        boxes_overlap(wire_label_box(&wires[wire_index]), slot_label_box(slot))
-                    })
-                });
-                if !label_hits_wires(wire_label_box(&wires[wire_index]), wires)
-                    && !hits_slot
-                    && !modules.iter().any(|module| {
-                        boxes_overlap(wire_label_box(&wires[wire_index]), board_name_box(module))
-                    })
-                {
-                    placed = true;
-                    moved = true;
-                    break;
+        if !moved {
+            break;
+        }
+    }
+    for _ in 0..4 {
+        let mut moved = false;
+        for module_index in 0..modules.len() {
+            for slot_index in 0..modules[module_index].slots.len() {
+                let tracks = label_tracks_connector(&modules[module_index].slots[slot_index]);
+                let hits = slot_hits_others(modules, module_index, slot_index, wires);
+                if tracks && !hits {
+                    continue;
                 }
-            }
-            if !placed {
-                wires[wire_index].label_x_mm = origin.0;
-                wires[wire_index].label_y_mm = origin.1;
+                if try_track_connector(modules, module_index, slot_index, wires) {
+                    moved = true;
+                }
             }
         }
         if !moved {
             break;
         }
+    }
+}
+
+fn align_can_row_labels(modules: &mut [ModuleView]) {
+    let Some(module) = modules.iter_mut().find(|module| module.id == "tri_one") else {
+        return;
+    };
+    let rows = [
+        ("xt30_can3", 0.0),
+        ("xt30_can1", 0.0),
+        ("xt30_can2", 8.4),
+        ("xt30_can0", 8.4),
+    ];
+    for (port_id, drop) in rows {
+        let Some(slot) = module.slots.iter_mut().find(|slot| slot.port_id == port_id) else {
+            continue;
+        };
+        if slot.label.len() > 14 && slot.label.contains(' ') {
+            slot.label_lines = wrap_label_two_lines(&slot.label);
+        }
+        place_label_on_side(slot, Edge::Bottom, LABEL_GAP_MM);
+        slot.label_y_mm -= drop;
     }
 }
 

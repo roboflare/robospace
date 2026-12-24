@@ -60,13 +60,20 @@ test("default board shows the live plant, both views, and a refused power-on", a
   expect(scene.motors[0]).toMatchObject({ name: "left_thigh_yaw_joint", can: "can0", can_id: 1, master_id: 17 });
   expect(scene.motors[9]).toMatchObject({ name: "right_knee_joint", can: "can1", can_id: 10, master_id: 26 });
   await expect(circuit.locator("svg")).toContainText("Rear switch");
-  await expect(circuit.locator("svg")).toContainText("typec_5v");
-  await expect(circuit.locator("svg")).toContainText("usb_can");
+  await expect(circuit.locator("svg")).toContainText("USB3 1");
+  await expect(circuit.locator("svg")).toContainText("TF card");
+  await expect(circuit.locator("svg")).not.toContainText("typec_5v");
+  await expect(circuit.locator("svg")).not.toContainText("usb_can");
+  await expect(circuit.locator("svg")).not.toContainText("battery_xt60");
+  await expect(circuit.locator("svg")).not.toContainText("rear_switch");
   const circuitStatus = circuit.locator(".circuit-status");
   await expect(circuitStatus).toContainText("vin5v");
   await expect(circuitStatus).toContainText("rail5v");
   await expect(circuitStatus).toContainText("bat48");
   await expect(circuitStatus).toContainText("typec_5v");
+  await expect(circuitStatus).toContainText("usb_can");
+  await expect(circuitStatus).toContainText("battery_xt60");
+  await expect(circuitStatus).toContainText("rear_switch");
   if (body.circuit_backend === "ngspice") {
     await expect(circuitStatus).toContainText("V");
     await expect(circuitStatus).toContainText("A");
@@ -178,7 +185,7 @@ test("the header switches between English and Chinese", async ({ page }) => {
 });
 
 function wire(diagram: Locator, id: string): Locator {
-  return diagram.locator("g", { hasText: id }).locator("polyline");
+  return diagram.locator(`polyline[data-wire="${id}"]`);
 }
 
 async function linkCount(page: Page, url: string): Promise<number> {
