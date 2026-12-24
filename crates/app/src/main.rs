@@ -428,6 +428,32 @@ mod tests {
         let error = execute(Cli::parse_from(["robospace", "assets", "fetch", "nope"])).unwrap_err();
         assert!(error.to_string().contains("unknown asset"));
 
+        robospace_core::assets::set_board_cache_root_for_test(Some(temp("boards-miss")));
+        robospace_core::assets::set_board_pins_for_test(Some(vec![(
+            "rdk_x5.stp".into(),
+            "http://127.0.0.1:9/rdk_x5.stp".into(),
+            "00".into(),
+        )]));
+        assert!(execute(Cli::parse_from(["robospace", "assets", "fetch", "boards"])).is_err());
+        let boards = temp("boards-ok");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 512];
+            let _ = std::io::Read::read(&mut stream, &mut buffer);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nstep")
+                .unwrap();
+        });
+        robospace_core::assets::set_board_cache_root_for_test(Some(boards));
+        robospace_core::assets::set_board_pins_for_test(Some(vec![(
+            "rdk_x5.stp".into(),
+            format!("http://{address}/rdk_x5.stp"),
+            "3e64cc41cf8e07b43936d7bc4eaf8bdb8e2abcec1f44c7b915ac0a0c27ebc41a".into(),
+        )]));
+        execute(Cli::parse_from(["robospace", "assets", "fetch", "boards"])).unwrap();
+
         robospace_core::assets::set_cache_root_for_test(Some(temp("assets")));
         robospace_core::assets::set_asset_base_for_test(Some("http://127.0.0.1:9".into()));
         robospace_core::assets::set_pins_for_test(Some(vec![(
@@ -612,6 +638,7 @@ motion: motion.yaml
     #[test]
     fn serve_reports_a_taken_port_and_stops_when_asked() {
         let _reset = Reset;
+        robospace_server::reset_stops_for_test();
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port().to_string();
         let error = execute(Cli::parse_from(["robospace", "serve", "--port", &port])).unwrap_err();
@@ -619,9 +646,11 @@ motion: motion.yaml
         drop(held);
 
         thread::spawn(|| {
-            thread::sleep(Duration::from_millis(250));
+            thread::sleep(Duration::from_millis(800));
             robospace_server::request_serve_stop_for_test();
         });
+        let started = std::time::Instant::now();
         execute(Cli::parse_from(["robospace", "serve", "--port", "0"])).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(700));
     }
 }

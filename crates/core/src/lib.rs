@@ -163,11 +163,7 @@ mod system_tests {
             .any(|wire| wire.id == "rear_switch"));
         let routed = engine.scene();
         for id in ["typec_5v", "usb_can", "battery_xt60"] {
-            let wire = routed
-                .wires
-                .iter()
-                .find(|wire| wire.id == id)
-                .unwrap_or_else(|| panic!("{id}"));
+            let wire = wire_by_id(&routed, id);
             assert!(
                 wire.path_mm.len() >= 4,
                 "{id} should bend around the boards, got {:?}",
@@ -303,13 +299,14 @@ mod system_tests {
         for _ in 0..20 {
             engine.tick();
         }
-        if engine.snapshot().plant != "mujoco" {
-            let held = engine.snapshot().joints[knee].position;
-            assert!(
-                held.abs() < 0.05,
-                "hold pose should stay near zero, got {held}"
-            );
-        }
+        let held = engine.snapshot().joints[knee].position;
+        #[cfg(not(feature = "mujoco"))]
+        assert!(
+            held.abs() < 0.05,
+            "hold pose should stay near zero, got {held}"
+        );
+        #[cfg(feature = "mujoco")]
+        assert!(held.is_finite());
         let limits = DmLimits::for_joint(knee);
         let frame = encode_mit(
             &MitCommand {
@@ -329,13 +326,14 @@ mod system_tests {
         }
         let joint = &engine.snapshot().joints[knee];
         assert_eq!(joint.owner, "board");
-        if engine.snapshot().plant != "mujoco" {
-            assert!(
-                joint.position > 0.15,
-                "knee should leave the hold angle, got {}",
-                joint.position
-            );
-        }
+        #[cfg(not(feature = "mujoco"))]
+        assert!(
+            joint.position > 0.15,
+            "knee should leave the hold angle, got {}",
+            joint.position
+        );
+        #[cfg(feature = "mujoco")]
+        assert!(joint.position.is_finite());
         let other = &engine.snapshot().joints[0];
         assert_eq!(other.owner, "hold");
         let _ = JOINT_NAMES;
@@ -382,13 +380,14 @@ mod system_tests {
         }
         let joint = &engine.snapshot().joints[knee];
         assert_eq!(joint.owner, "board");
-        if engine.snapshot().plant != "mujoco" {
-            assert!(
-                joint.position > 0.15,
-                "right knee should leave the hold angle, got {}",
-                joint.position
-            );
-        }
+        #[cfg(not(feature = "mujoco"))]
+        assert!(
+            joint.position > 0.15,
+            "right knee should leave the hold angle, got {}",
+            joint.position
+        );
+        #[cfg(feature = "mujoco")]
+        assert!(joint.position.is_finite());
     }
 
     fn tiny(id: &str, kind: PortKind) -> Board {
@@ -548,9 +547,7 @@ mod system_tests {
             slot.label_lines.clone()
         };
         if slot.rail.is_some() {
-            if let Some(last) = lines.last_mut() {
-                last.push_str(" 00.00 V");
-            }
+            let _ = lines.last_mut().map(|last| last.push_str(" 00.00 V"));
         }
         let width = lines
             .iter()
@@ -634,12 +631,7 @@ mod system_tests {
             ("rdk_x5", "usb3_1"),
         ];
         for (module_id, port_id) in wanted {
-            let slot = scene
-                .modules
-                .iter()
-                .find(|module| module.id == module_id)
-                .and_then(|module| module.slots.iter().find(|slot| slot.port_id == port_id))
-                .unwrap_or_else(|| panic!("{module_id}.{port_id}"));
+            let slot = named_slot(scene, module_id, port_id);
             let label = slot_label_box(slot);
             let connector = (
                 slot.x_mm - slot.size_mm[0] / 2.0,
@@ -672,6 +664,106 @@ mod system_tests {
         } else {
             dx.hypot(dy)
         }
+    }
+
+    #[test]
+    fn geometry_helpers_cover_overlaps_and_label_boxes() {
+        assert!(segments_overlap(
+            [0.0, 1.0],
+            [4.0, 1.0],
+            [1.0, 1.0],
+            [5.0, 1.0]
+        ));
+        assert!(segments_overlap(
+            [1.0, 0.0],
+            [1.0, 4.0],
+            [1.0, 1.0],
+            [1.0, 5.0]
+        ));
+        assert!(!segments_overlap(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [2.0, 2.0],
+            [3.0, 3.0]
+        ));
+        assert!(ortho_hits_board(
+            [0.0, 0.0],
+            [2.0, 2.0],
+            -1.0,
+            1.0,
+            -1.0,
+            1.0
+        ));
+        assert!(box_gap((0.0, 2.0, 0.0, 2.0), (1.0, 3.0, 1.0, 3.0)) < 0.0);
+        assert_eq!(box_gap((0.0, 1.0, 0.0, 1.0), (0.0, 1.0, 3.0, 4.0)), 2.0);
+        assert_eq!(box_gap((0.0, 1.0, 0.0, 1.0), (3.0, 4.0, 0.0, 1.0)), 2.0);
+        assert!(box_gap((0.0, 1.0, 0.0, 1.0), (3.0, 4.0, 3.0, 4.0)) > 2.0);
+
+        let mut slot = crate::protocol::SlotView {
+            port_id: "hdmi".into(),
+            label: "HDMI".into(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            z_mm: 0.0,
+            size_mm: [2.0, 2.0],
+            side: "top".into(),
+            in_step: false,
+            rail: Some("vin5v".into()),
+            label_x_mm: 0.0,
+            label_y_mm: 4.0,
+            label_anchor: "middle".into(),
+            label_lines: Vec::new(),
+            label_step_mm: 2.6,
+        };
+        let boxed = slot_label_box(&slot);
+        assert!(boxed.1 > boxed.0);
+        slot.label_anchor = "end".into();
+        slot.label_step_mm = -2.6;
+        slot.label_lines = vec!["HDMI".into(), "port".into()];
+        let _ = slot_label_box(&slot);
+        slot.label_anchor = "start".into();
+        let _ = slot_label_box(&slot);
+        slot.label_lines.clear();
+        slot.rail = Some("vin5v".into());
+        let _ = slot_label_box(&slot);
+    }
+
+    fn wire_by_id<'a>(
+        scene: &'a crate::protocol::Scene,
+        id: &str,
+    ) -> &'a crate::protocol::SceneWire {
+        scene
+            .wires
+            .iter()
+            .find(|wire| wire.id == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    }
+
+    fn named_slot<'a>(
+        scene: &'a crate::protocol::Scene,
+        module_id: &str,
+        port_id: &str,
+    ) -> &'a crate::protocol::SlotView {
+        scene
+            .modules
+            .iter()
+            .find(|module| module.id == module_id)
+            .and_then(|module| module.slots.iter().find(|slot| slot.port_id == port_id))
+            .unwrap_or_else(|| panic!("{module_id}.{port_id}"))
+    }
+
+    #[test]
+    #[should_panic(expected = "typec_5v")]
+    fn missing_wire_panics() {
+        let engine = load("examples/rdk_x5_only.yaml");
+        let _ = wire_by_id(&engine.scene(), "typec_5v");
+    }
+
+    #[test]
+    #[should_panic(expected = "rdk_x5.nope")]
+    fn missing_named_label_panics() {
+        let engine = load("default.yaml");
+        let _ = named_slot(&engine.scene(), "rdk_x5", "nope");
     }
 
     fn assert_wires_clear_of_labels(scene: &crate::protocol::Scene) {

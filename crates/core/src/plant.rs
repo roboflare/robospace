@@ -179,8 +179,14 @@ fn source_was_rewritten(path: &std::path::Path, source: &str) -> bool {
 
 #[cfg(feature = "mujoco")]
 fn compile_sibling(path: &std::path::Path, source: &str) -> Result<mujoco_rs::prelude::MjModel> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let temporary = directory.join(format!(".robospace-{}-fixed.xml", std::process::id()));
+    let temporary = directory.join(format!(
+        ".robospace-{}-{}-fixed.xml",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     crate::error::adapt_io(std::fs::write(&temporary, source), &temporary)?;
     let model = mujoco_rs::prelude::MjModel::from_xml(&temporary);
     let _ = std::fs::remove_file(&temporary);
@@ -297,7 +303,6 @@ mod tests {
         let after_newline = remove_free_joint("\n<joint name=\"floating_base_joint\"/>").unwrap();
         assert!(!after_newline.contains("floating_base_joint"));
         let _ = compile_sibling(std::path::Path::new("/"), "not xml");
-        let _ = std::fs::remove_file(format!(".robospace-{}-fixed.xml", std::process::id()));
         let rewritten =
             remove_free_joint("  <joint name=\"floating_base_joint\" type=\"free\"/>\n").unwrap();
         assert!(!rewritten.contains("floating_base_joint"));

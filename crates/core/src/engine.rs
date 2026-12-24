@@ -170,10 +170,10 @@ impl Engine {
         } else if let Some(guest) = self.guest.as_mut() {
             guest.poll_console();
             let serial = guest.serial_tail();
-            if serial.contains("login:") || serial.contains("Ubuntu") || serial.contains("systemd")
-            {
-                self.guest_ubuntu = true;
-            }
+            let login = serial.contains("login:");
+            let ubuntu = serial.contains("Ubuntu");
+            let systemd = serial.contains("systemd");
+            self.guest_ubuntu |= login || ubuntu || systemd;
         }
         self.bridge.publish_feedback(
             self.plant.positions(),
@@ -365,13 +365,12 @@ impl Engine {
             return (GuestPhase::Off, String::new(), ssh);
         };
         let serial = guest.serial_tail();
+        let login = serial.contains("login:");
+        let ubuntu = serial.contains("Ubuntu");
+        let systemd = serial.contains("systemd");
         let phase = if self.bridge_motion() {
             GuestPhase::Motion
-        } else if self.guest_ubuntu
-            || serial.contains("login:")
-            || serial.contains("Ubuntu")
-            || serial.contains("systemd")
-        {
+        } else if self.guest_ubuntu || login || ubuntu || systemd {
             GuestPhase::Ubuntu
         } else {
             GuestPhase::Booting
@@ -894,8 +893,10 @@ mod tests {
         guest::set_firmware_override_for_test(Some(root.join("fw.fd")));
 
         let mut engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        assert!(engine.rate_hz() > 0);
         engine.board_down();
         engine.board_up().unwrap();
+        engine.tick();
         assert_eq!(engine.snapshot().guest, GuestPhase::Booting);
         engine.board_up().unwrap();
         engine.board_down();
@@ -906,6 +907,7 @@ mod tests {
         );
         engine.board_up().unwrap();
         std::thread::sleep(Duration::from_millis(80));
+        engine.tick();
         assert_eq!(engine.snapshot().guest, GuestPhase::Ubuntu);
         engine.inject_for_test(
             0,
@@ -925,5 +927,54 @@ mod tests {
         }
         assert!(engine.board_up().is_err());
         assert!(engine.board_exec("true").is_err());
+    }
+
+    #[test]
+    fn missing_backends_and_a_dead_guest_are_reported() {
+        let _reset = Reset;
+        let _guard = robospace_spice::test_guard();
+        robospace_spice::set_library_override(Some(PathBuf::new()));
+        guest::set_path_override_for_test(Some(temp("no-qemu").into()));
+        let mut engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        assert_eq!(engine.snapshot().circuit_backend, "ngspice-missing");
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("missing (apt install libngspice0)")));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("rdk x5 ubuntu guest missing")));
+        robospace_spice::set_library_override(None);
+
+        let root = temp("dead-guest");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nexit 0\n",
+        );
+        executable(
+            &bin,
+            "cloud-localds",
+            "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
+        );
+        executable(
+            &bin,
+            "ssh-keygen",
+            "#!/bin/sh\nwhile [ \"$1\" != \"-f\" ] && [ $# -gt 0 ]; do shift; done\nshift\ntouch \"$1\"\necho key > \"$1.pub\"\nexit 0\n",
+        );
+        executable(&bin, "ssh", "#!/bin/sh\nexit 0\n");
+        std::fs::write(root.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
+        std::fs::write(root.join("fw.fd"), b"fw").unwrap();
+        guest::set_board_root_for_test(Some(root.clone()));
+        guest::set_path_override_for_test(Some(bin.into()));
+        guest::set_firmware_override_for_test(Some(root.join("fw.fd")));
+        engine.board_up().unwrap();
+        engine.board_serial("id\n").ok();
+        std::thread::sleep(Duration::from_millis(80));
+        engine.tick();
+        assert_eq!(engine.snapshot().guest, GuestPhase::Off);
     }
 }

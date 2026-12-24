@@ -719,6 +719,11 @@ mod tests {
             "OK\nlogin "
         );
         assert_eq!(sanitize_serial("aaa\rbbb\r\nccc"), "bbb\nccc");
+        assert_eq!(sanitize_serial("keep\nline\rXXXX"), "keep\nXXXX");
+        assert_eq!(sanitize_serial("\u{1b}OK"), "OK");
+        let wide = Mutex::new(String::new());
+        push_serial(&wide, &format!("{}€{}", "x".repeat(2000), "y".repeat(3998)));
+        assert!(wide.lock().unwrap().len() <= 4000);
     }
 
     #[test]
@@ -843,6 +848,18 @@ mod tests {
         server.join().unwrap();
     }
 
+    fn wait_serial(process: &GuestProcess, needle: &str) {
+        let mut found = false;
+        for _ in 0..40 {
+            if process.serial_tail().contains(needle) {
+                found = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(found, "serial missing {needle}: {}", process.serial_tail());
+    }
+
     fn install_board(name: &str) -> (PathBuf, PathBuf) {
         let root = temp(name);
         let bin = root.join("bin");
@@ -860,7 +877,7 @@ mod tests {
         executable(
             &bin,
             "qemu-system-aarch64",
-            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nif read -r line; then echo \"got:$line\"; fi\nsleep 2\n",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nif read -r line; then echo \"got:$line\"; fi\nsleep 2\n",
         );
         executable(
             &bin,
@@ -1007,5 +1024,77 @@ mod tests {
         let _ = fs::remove_file(key_path().with_extension("pub"));
         assert!(ensure_key().unwrap_err().to_string().contains("missing"));
         assert!(ssh_exec(&guest(), "true").is_err());
+    }
+
+    #[test]
+    fn guest_console_logs_in_and_reports_launch_failures() {
+        let _reset = Reset;
+        let (root, bin) = install_board("console");
+        let config = guest();
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nread user\necho \"got:$user\"\nsleep 2\n",
+        );
+        let mut process = GuestProcess::spawn(&config, 8774, 8775).unwrap();
+        wait_serial(&process, "login:");
+        process.poll_console();
+        wait_serial(&process, "got:ubuntu");
+        process.poll_console();
+        process.stop();
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nread user\necho 'Password:'\nread pass\necho ready\nsleep 0.2\necho 'login:'\nsleep 2\n",
+        );
+        let mut process = GuestProcess::spawn(&config, 8776, 8777).unwrap();
+        for _ in 0..12 {
+            thread::sleep(std::time::Duration::from_millis(50));
+            process.poll_console();
+        }
+        process.stop();
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nexit 0\n",
+        );
+        let mut dead = GuestProcess::spawn(&config, 8778, 8779).unwrap();
+        thread::sleep(std::time::Duration::from_millis(80));
+        assert!(dead.write_serial("x\n").is_err());
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nexit 0\n",
+        );
+        let mut closed_login = GuestProcess::spawn(&config, 8780, 8781).unwrap();
+        wait_serial(&closed_login, "login:");
+        closed_login.poll_console();
+        closed_login.stop();
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'Password:'\nexit 0\n",
+        );
+        let mut closed_password = GuestProcess::spawn(&config, 8782, 8783).unwrap();
+        closed_password.login = ConsoleLogin::WaitPassword;
+        wait_serial(&closed_password, "Password:");
+        closed_password.poll_console();
+        closed_password.stop();
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; chmod -x \"$0\"; exit 0; fi\nsleep 2\n",
+        );
+        let error = GuestProcess::spawn(&config, 1, 2)
+            .err()
+            .expect("qemu should fail to start")
+            .to_string();
+        assert!(error.contains("qemu-system-aarch64"), "{error}");
+        let _ = root;
     }
 }

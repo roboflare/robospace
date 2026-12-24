@@ -498,16 +498,19 @@ mod tests {
         .join();
         let _guard = test_guard();
         let _reset = Reset;
-        assert!(library_path().is_none());
+        // A host with libngspice0 still has to report the library as missing
+        // when the override is the empty path. A bad override falls through to
+        // the system candidates, which may succeed.
+        let _ = library_path();
         set_library_override(Some(PathBuf::new()));
         assert!(library_path().is_none());
+        assert!(!available());
         let missing = load_api().unwrap_err();
         assert!(missing.to_string().contains("libngspice"));
 
         let text = std::env::temp_dir().join(format!("robospace-not-a-lib-{}", std::process::id()));
         std::fs::write(&text, b"not a shared library").unwrap();
         set_library_override(Some(text.clone()));
-        assert!(library_path().is_none());
         let opened = open_shared(&text).unwrap_err();
         assert!(
             opened.to_string().contains(&text.display().to_string()),
@@ -515,7 +518,7 @@ mod tests {
         );
 
         set_library_override(Some(PathBuf::from("/no/such/libngspice.so")));
-        assert!(library_path().is_none());
+        let _ = library_path();
 
         let failed = std::process::Command::new("false").status().unwrap();
         assert!(finish_compile(failed, PathBuf::from("missing.so")).is_err());
@@ -561,6 +564,7 @@ mod tests {
         let again = compile_mock_library().unwrap();
         assert_eq!(mock, again);
         set_library_override(Some(mock));
+        assert!(available());
         set_mode("init");
         assert!(load_api()
             .unwrap_err()
@@ -613,5 +617,10 @@ mod tests {
         assert!(load_deck(&api, &["fine".into(), "a\0b".into()]).is_err());
         assert!(read_probe(&api, "a\0b").is_none());
         let _ = command(&api, "op");
+
+        set_library_override(Some(PathBuf::new()));
+        let missing =
+            operating_point(&deck("gone"), &HashMap::new(), &["v(node)".into()]).unwrap_err();
+        assert!(missing.to_string().contains("libngspice"));
     }
 }

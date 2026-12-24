@@ -2,11 +2,27 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const DEFAULT_URL = "http://127.0.0.1:8780";
 const EXAMPLE_URL = "http://127.0.0.1:8781";
+const OPEN_URL = "http://127.0.0.1:8782";
+const LONE_URL = "http://127.0.0.1:8783";
 
 function panel(page: Page, title: "Circuit" | "Motion"): Locator {
   return page.locator("section").filter({
     has: page.locator("strong", { hasText: title }),
   });
+}
+
+async function apiJson<T>(page: Page, url: string): Promise<T> {
+  return page.evaluate(async (target) => {
+    const response = await fetch(target);
+    return (await response.json()) as T;
+  }, url);
+}
+
+async function apiText(page: Page, url: string): Promise<string> {
+  return page.evaluate(async (target) => {
+    const response = await fetch(target);
+    return response.text();
+  }, url);
 }
 
 test("default board shows the live plant, both views, and a refused power-on", async ({ page }) => {
@@ -15,14 +31,20 @@ test("default board shows the live plant, both views, and a refused power-on", a
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(DEFAULT_URL);
 
-  const health = await page.request.get(`${DEFAULT_URL}/api/health`);
-  expect(health.ok()).toBeTruthy();
-  const body = (await health.json()) as {
+  const body = await apiJson<{
+    ok: boolean;
     plant: string;
     circuit_backend: string;
     guest: string;
-  };
-  const scene = await (await page.request.get(`${DEFAULT_URL}/api/scene`)).json();
+  }>(page, `${DEFAULT_URL}/api/health`);
+  expect(body.ok).toBeTruthy();
+  const scene = await apiJson<{
+    can_path: string;
+    modules: { id: string }[];
+    motors: { name: string; can: string; can_id: number; master_id: number }[];
+    board_models?: string;
+    mesh_status: string;
+  }>(page, `${DEFAULT_URL}/api/scene`);
 
   const header = page.locator("header");
   await expect(header.getByRole("heading", { name: "RoboSpace" })).toBeVisible();
@@ -39,12 +61,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
     "rdk_x5",
   ]);
 
-  const started = (await (await page.request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as { t: number };
+  const started = await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`);
   await expect
-    .poll(async () => {
-      const snap = (await (await page.request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as { t: number };
-      return snap.t;
-    })
+    .poll(async () => (await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t)
     .toBeGreaterThan(started.t);
 
   const circuit = panel(page, "Circuit");
@@ -62,6 +81,10 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(circuit.locator("svg")).toContainText("USB3 1");
   await expect(circuit.locator("svg")).toContainText("TF card");
+  await expect(wire(circuit.locator("svg"), "battery_xt60")).toHaveAttribute("stroke", "#f0c14a");
+  await expect(wire(circuit.locator("svg"), "typec_5v")).toHaveAttribute("stroke", "#f0c14a");
+  await expect(wire(circuit.locator("svg"), "usb_can")).toHaveAttribute("stroke", "#7eb6ff");
+  await expect(wire(circuit.locator("svg"), "rear_switch")).toHaveAttribute("stroke", "#f0c14a");
   await expect(circuit.locator("svg")).not.toContainText("typec_5v");
   await expect(circuit.locator("svg")).not.toContainText("usb_can");
   await expect(circuit.locator("svg")).not.toContainText("battery_xt60");
@@ -105,6 +128,10 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(motion.locator("table")).toContainText("can1");
   await expect(motion.locator("table")).toContainText("hold");
   await expect(motion.locator("table thead")).toContainText("Position");
+  await expect(motion.locator("table thead")).toContainText("CAN ID");
+  await expect(motion.locator("table thead")).toContainText("Master ID");
+  await expect(motion.locator("table thead")).toContainText("Velocity");
+  await expect(motion.locator("table thead")).toContainText("Torque");
   expect(await motion.locator("table tbody tr").count()).toBe(23);
   await motion.getByRole("button", { name: "2D" }).click({ force: true });
   await expect(motion.locator("svg line")).toHaveCount(await linkCount(page, DEFAULT_URL));
@@ -137,7 +164,7 @@ test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
   await page.goto(EXAMPLE_URL);
   const header = page.locator("header");
   await expect(header.getByRole("heading", { name: "RoboSpace" })).toBeVisible();
-  const scene = await (await page.request.get(`${EXAMPLE_URL}/api/scene`)).json();
+  const scene = await apiJson<{ can_path: string }>(page, `${EXAMPLE_URL}/api/scene`);
   expect(scene.can_path).toBe("tri_one");
 
   const circuit = panel(page, "Circuit");
@@ -151,11 +178,12 @@ test("tri-one example draws the power and USB-CAN links", async ({ page }) => {
   await expect(wire(diagram, "rear_switch")).toHaveAttribute("stroke", "#f0c14a");
   await expect(diagram).toContainText("USB3 1");
 
-  await circuit.getByRole("button", { name: "3D" }).click({ force: true });
-  await expect(circuit.locator("canvas")).toBeVisible();
   const motion = panel(page, "Motion");
-  await motion.getByRole("button", { name: "2D" }).click({ force: true });
+  await motion.getByRole("button", { name: "2D" }).evaluate((button: HTMLButtonElement) => button.click());
+  await expect(motion.locator("svg line")).not.toHaveCount(0);
   expect(await motion.locator("svg line").count()).toBeGreaterThan(10);
+  await circuit.getByRole("button", { name: "3D" }).evaluate((button: HTMLButtonElement) => button.click());
+  await expect(circuit.locator("canvas")).toBeVisible();
 });
 
 test("the header switches between English and Chinese", async ({ page }) => {
@@ -184,11 +212,256 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 
+test("open rear switch drops the 5 V and XT30 rails", async ({ page }) => {
+  await page.goto(OPEN_URL);
+  const deck = await apiText(page, `${OPEN_URL}/api/deck`);
+  expect(deck).toContain("vreg_tri_one_rail5v tri_one_rail5v 0 DC 0.000000");
+  expect(deck).toContain("voff_tri_one_switched48");
+  const health = await apiJson<{ ok: boolean; circuit_backend: string }>(
+    page,
+    `${OPEN_URL}/api/health`,
+  );
+  expect(health.ok).toBeTruthy();
+  const circuit = panel(page, "Circuit");
+  await expect(circuit.locator(".circuit-status")).toContainText("rail5v");
+  await expect(circuit.locator(".circuit-status")).toContainText("bat48");
+  await expect(circuit.locator("svg")).toContainText("RoboParty tri-in-one power and CAN board");
+  if (health.circuit_backend === "ngspice") {
+    await expect
+      .poll(async () =>
+        apiJson<{ nodes: { rail: string; voltage_v: number | null }[] }>(
+          page,
+          `${OPEN_URL}/api/snapshot`,
+        ),
+      )
+      .toMatchObject({
+        nodes: expect.arrayContaining([
+          expect.objectContaining({ rail: "rail5v", voltage_v: 0 }),
+        ]),
+      });
+  }
+});
+
+test("lone RDK keeps one module and the ideal 5 V feed", async ({ page }) => {
+  await page.goto(LONE_URL);
+  const scene = await apiJson<{ can_path: string; modules: { id: string }[] }>(
+    page,
+    `${LONE_URL}/api/scene`,
+  );
+  expect(scene.can_path).toBe("rdk_x5");
+  expect(scene.modules.map((item) => item.id)).toEqual(["rdk_x5"]);
+  const deck = await apiText(page, `${LONE_URL}/api/deck`);
+  expect(deck).toContain("vfeed_rdk_x5_usbc_power");
+  const circuit = panel(page, "Circuit");
+  await expect(circuit.locator("svg")).toContainText("D-Robotics RDK X5 main controller");
+  await expect(circuit.locator("svg")).not.toContainText("RoboParty tri-in-one power and CAN board");
+  await expect(circuit.locator(".circuit-status")).toContainText("vin5v");
+  const health = await apiJson<{ guest: string }>(page, `${LONE_URL}/api/health`);
+  expect(health.guest).toBe("off");
+});
+
+test("circuit pan, zoom, and the live snapshot stream", async ({ page }) => {
+  await page.goto(DEFAULT_URL);
+  const circuit = panel(page, "Circuit");
+  const diagram = circuit.locator("svg.board");
+  await expect(diagram).toBeVisible();
+  const before = await diagram.getAttribute("viewBox");
+  expect(before).toBeTruthy();
+  const box = await diagram.boundingBox();
+  expect(box).toBeTruthy();
+  await diagram.hover();
+  await page.mouse.wheel(0, -240);
+  await expect.poll(async () => diagram.getAttribute("viewBox")).not.toBe(before);
+  const zoomed = await diagram.getAttribute("viewBox");
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.width / 2 + 40, box!.y + box!.height / 2 + 20);
+  await page.mouse.up();
+  await expect.poll(async () => diagram.getAttribute("viewBox")).not.toBe(zoomed);
+  await diagram.dblclick();
+  await expect.poll(async () => diagram.getAttribute("viewBox")).toBe(before);
+
+  const streamed = await page.evaluate(async () => {
+    const socket = new WebSocket(`ws://${location.host}/api/stream`);
+    const text = await new Promise<string>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("stream timeout")), 5000);
+      socket.onmessage = (event) => {
+        window.clearTimeout(timer);
+        resolve(String(event.data));
+      };
+      socket.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("stream error"));
+      };
+    });
+    socket.close();
+    return JSON.parse(text) as { t: number; joints: unknown[] };
+  });
+  expect(streamed.t).toBeGreaterThanOrEqual(0);
+  expect(streamed.joints).toHaveLength(23);
+
+  const serial = page.locator("pre.serial");
+  await serial.click();
+  await page.keyboard.press("a");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+c");
+  await expect(serial).toContainText("No serial output yet");
+  await serial.evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData("text", "help\n");
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+  });
+  await expect(serial).toContainText("No serial output yet");
+
+  await diagram.hover();
+  await page.mouse.wheel(0, 240);
+  await circuit.getByRole("button", { name: "2D" }).click({ force: true });
+  await expect(circuit.locator("svg.board")).toBeVisible();
+  const motion = panel(page, "Motion");
+  await motion.getByRole("button", { name: "3D" }).click({ force: true });
+  await expect(motion.locator("canvas")).toBeVisible();
+});
+
+test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", async ({ request }) => {
+  const health = await request.get(`${DEFAULT_URL}/api/health`);
+  expect(health.ok()).toBeTruthy();
+  const body = (await health.json()) as {
+    ok: boolean;
+    plant: string;
+    circuit_backend: string;
+    guest: string;
+    ngspice: boolean;
+  };
+  expect(body.ok).toBeTruthy();
+  expect(body.plant.length).toBeGreaterThan(0);
+  expect(body.guest).toBe("off");
+  expect(typeof body.ngspice).toBe("boolean");
+
+  const snapshot = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+    t: number;
+    joints: { name: string; owner: string }[];
+    serial_tail: string;
+    nodes: { rail: string }[];
+    wires: { id: string }[];
+    links: { name: string }[];
+  };
+  expect(snapshot.joints).toHaveLength(23);
+  expect(snapshot.joints.every((joint) => joint.owner === "hold")).toBeTruthy();
+  expect(snapshot.joints[0].name).toBe("left_thigh_yaw_joint");
+  expect(snapshot.joints[9].name).toBe("right_knee_joint");
+  expect(snapshot.nodes.map((node) => node.rail)).toEqual(
+    expect.arrayContaining(["vin5v", "rail5v", "bat48"]),
+  );
+  expect(snapshot.wires.map((wire) => wire.id)).toEqual(
+    expect.arrayContaining(["typec_5v", "usb_can", "battery_xt60", "rear_switch"]),
+  );
+  expect(snapshot.links.length).toBeGreaterThan(10);
+
+  const scene = (await (await request.get(`${DEFAULT_URL}/api/scene`)).json()) as {
+    can_path: string;
+    modules: { id: string }[];
+    motors: { name: string; can: string; can_id: number; master_id: number }[];
+    wires: { id: string }[];
+  };
+  expect(scene.can_path).toBe("tri_one");
+  expect(scene.modules.map((item) => item.id)).toEqual(["battery", "tri_one", "rdk_x5"]);
+  expect(scene.motors).toHaveLength(23);
+  expect(scene.motors[0]).toMatchObject({
+    name: "left_thigh_yaw_joint",
+    can: "can0",
+    can_id: 1,
+    master_id: 17,
+  });
+  expect(scene.wires.map((wire) => wire.id)).toEqual(
+    expect.arrayContaining(["typec_5v", "usb_can", "battery_xt60", "rear_switch"]),
+  );
+
+  const deck = await request.get(`${DEFAULT_URL}/api/deck`);
+  expect(deck.ok()).toBeTruthy();
+  const deckText = await deck.text();
+  expect(deckText).toContain("tri_one");
+  expect(deckText).toContain("typec_5v");
+  expect(deckText).not.toContain("vfeed_rdk_x5");
+
+  const unknown = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "nope" },
+  });
+  expect(unknown.status()).toBe(400);
+  expect(await unknown.text()).toContain("unknown");
+
+  const serial = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "serial", command: "id\n" },
+  });
+  expect(serial.status()).toBe(400);
+
+  const exec = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "exec", command: "true" },
+  });
+  expect(exec.status()).toBe(400);
+
+  const up = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "up" },
+  });
+  expect(up.status()).toBe(400);
+  expect(await up.text()).toContain("simulation board is missing");
+
+  const down = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "down" },
+  });
+  expect(down.ok()).toBeTruthy();
+
+  const missing = await request.get(`${DEFAULT_URL}/api/assets/nope.txt`);
+  expect(missing.status()).toBe(404);
+});
+
+test("example, open-switch, and lone RDK decks stay on their own ports", async ({ request }) => {
+  const exampleDeck = await (await request.get(`${EXAMPLE_URL}/api/deck`)).text();
+  expect(exampleDeck).toContain("typec_5v");
+  expect(exampleDeck).not.toContain("vfeed_rdk_x5");
+  const exampleScene = await (await request.get(`${EXAMPLE_URL}/api/scene`)).json();
+  expect(exampleScene.can_path).toBe("tri_one");
+  expect(exampleScene.motors).toHaveLength(23);
+
+  const openHealth = await (await request.get(`${OPEN_URL}/api/health`)).json();
+  expect(openHealth.ok).toBeTruthy();
+  const openScene = await (await request.get(`${OPEN_URL}/api/scene`)).json();
+  expect(openScene.modules.map((item: { id: string }) => item.id)).toEqual([
+    "battery",
+    "tri_one",
+    "rdk_x5",
+  ]);
+
+  const loneDeck = await (await request.get(`${LONE_URL}/api/deck`)).text();
+  expect(loneDeck).toContain("vfeed_rdk_x5_usbc_power");
+  expect(loneDeck).not.toContain("tri_one");
+  const loneSnap = await (await request.get(`${LONE_URL}/api/snapshot`)).json();
+  expect(loneSnap.joints).toHaveLength(23);
+});
+
+test("open switch and lone RDK pages keep the motion table", async ({ page }) => {
+  await page.goto(OPEN_URL);
+  const circuit = panel(page, "Circuit");
+  await expect(circuit.locator("svg")).toContainText("Rear switch");
+  await expect(panel(page, "Motion").locator("table tbody tr")).toHaveCount(23);
+
+  await page.goto(LONE_URL);
+  await expect(panel(page, "Circuit").locator("svg")).toContainText("Power Type-C");
+  const motion = panel(page, "Motion");
+  await expect(motion.locator("table")).toContainText("left_thigh_yaw_joint");
+  await expect(motion.locator("table tbody tr")).toHaveCount(23);
+  await motion.getByRole("button", { name: "2D" }).click({ force: true });
+  expect(await motion.locator("svg line").count()).toBeGreaterThan(10);
+});
+
 function wire(diagram: Locator, id: string): Locator {
   return diagram.locator(`polyline[data-wire="${id}"]`);
 }
 
 async function linkCount(page: Page, url: string): Promise<number> {
-  const snap = await (await page.request.get(`${url}/api/snapshot`)).json();
-  return (snap.links as unknown[]).length;
+  const snap = await page.evaluate(async (target) => {
+    const response = await fetch(`${target}/api/snapshot`);
+    return (await response.json()) as { links: unknown[] };
+  }, url);
+  return snap.links.length;
 }

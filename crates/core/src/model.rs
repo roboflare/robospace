@@ -233,15 +233,10 @@ pub struct Board {
 impl Board {
     /// Joints this board places on `can0`–`can3`, if it declares a map.
     pub fn motor_can(&self) -> Option<&[CanChannel]> {
-        if let Some(guest) = &self.guest {
-            if !guest.can.is_empty() {
-                return Some(&guest.can);
-            }
-        }
-        if self.can.is_empty() {
-            None
-        } else {
-            Some(&self.can)
+        match &self.guest {
+            Some(guest) if !guest.can.is_empty() => Some(&guest.can),
+            _ if self.can.is_empty() => None,
+            _ => Some(&self.can),
         }
     }
 }
@@ -352,13 +347,15 @@ impl Board {
         if !self.can.is_empty() {
             validate_can_map(&self.id, &self.can)?;
         }
-        if let (Some(guest), false) = (&self.guest, self.can.is_empty()) {
-            if guest.can != self.can {
-                return Err(Error::Config(format!(
-                    "board `{}` guest.can and can list different joints",
-                    self.id
-                )));
-            }
+        if self
+            .guest
+            .as_ref()
+            .is_some_and(|guest| !self.can.is_empty() && guest.can != self.can)
+        {
+            return Err(Error::Config(format!(
+                "board `{}` guest.can and can list different joints",
+                self.id
+            )));
         }
         Ok(())
     }
@@ -673,7 +670,6 @@ pub fn resolve_can_map<'a>(boards: &'a [Board], path: &str) -> Result<&'a [CanCh
 }
 
 pub fn bind_motors(channels: &[CanChannel], motors: &MotorTable) -> Result<Vec<MotorBinding>> {
-    motors.validate()?;
     let mut bindings = Vec::with_capacity(JOINT_COUNT);
     let mut can_ids: BTreeMap<(u8, u16), String> = BTreeMap::new();
     let mut master_ids: BTreeMap<(u8, u16), String> = BTreeMap::new();
@@ -714,6 +710,7 @@ pub fn bind_motors(channels: &[CanChannel], motors: &MotorTable) -> Result<Vec<M
             "CAN map does not cover every ROBOTO ORIGIN motor".into(),
         ));
     }
+    motors.validate()?;
     Ok(bindings)
 }
 
@@ -1276,5 +1273,136 @@ motion: motion.yaml
         .unwrap_err()
         .to_string();
         assert!(error.contains("CAN id"), "{error}");
+    }
+
+    #[test]
+    fn remaining_board_and_motor_errors_are_reported() {
+        let default = load_system(&configs_dir().join("default.yaml")).unwrap();
+        let rdk = default
+            .boards
+            .iter()
+            .find(|board| board.id == "rdk_x5")
+            .unwrap();
+        assert!(rdk.motor_can().is_some());
+        assert!(!rdk.guest.as_ref().unwrap().can.is_empty());
+
+        let mut board = parse(board_yaml());
+        board.visual = Some(Visual {
+            outline_mm: [10.0, 10.0],
+            thickness_mm: 1.0,
+            mount_holes: Vec::new(),
+            slots: vec![VisualSlot {
+                port_id: "port".into(),
+                x_mm: 0.0,
+                y_mm: 0.0,
+                side: BoardSide::Top,
+                size_mm: [1.0, 1.0],
+                label: "port".into(),
+                in_step: true,
+                source: String::new(),
+            }],
+            source: "test".into(),
+            notes: Vec::new(),
+        });
+        let error = board.validate().unwrap_err().to_string();
+        assert!(error.contains("STEP"), "{error}");
+
+        board = parse(board_yaml());
+        board.guest = Some(GuestConfig {
+            ssh_port: 2222,
+            cpu: default_cpu(),
+            memory_mb: 2048,
+            can_bitrate: 1,
+            can: default_can_map(),
+            imu: ImuPort {
+                baud: 921_600,
+                device: "/dev/ttyUSB0".into(),
+            },
+        });
+        board.can = default_can_map();
+        board.can[0].joints.swap(0, 1);
+        let error = board.validate().unwrap_err().to_string();
+        assert!(error.contains("different joints"), "{error}");
+
+        let mut channels = default_can_map();
+        channels[0].name = "can9".into();
+        let error = validate_can_map("tiny", &channels).unwrap_err().to_string();
+        assert!(error.contains("must be"), "{error}");
+
+        let mut motors = default.motion.motors.clone();
+        motors.source.clear();
+        assert!(motors
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("source"));
+        motors = default.motion.motors.clone();
+        motors.joints.get_mut("left_knee_joint").unwrap().can_id = 0;
+        assert!(motors
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("can_id"));
+        motors = default.motion.motors.clone();
+        let ids = motors.joints.remove("torso_joint").unwrap();
+        motors.joints.insert("not_a_joint".into(), ids);
+        assert!(motors
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("missing"));
+
+        let mut other = rdk.clone();
+        other.id = "other".into();
+        other.guest.as_mut().unwrap().can[0].joints.swap(0, 1);
+        let error = resolve_can_map(&[rdk.clone(), other], "rdk_x5")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("do not match"), "{error}");
+        let battery = default
+            .boards
+            .iter()
+            .find(|board| board.id == "battery")
+            .unwrap()
+            .clone();
+        assert!(resolve_can_map(&[battery], "battery")
+            .unwrap_err()
+            .to_string()
+            .contains("no can0-can3"));
+
+        let map = rdk.motor_can().unwrap();
+        let mut unknown = map.to_vec();
+        unknown[0].joints[0] = "not_a_joint".into();
+        assert!(bind_motors(&unknown, &default.motion.motors)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown joint"));
+        let mut missing = default.motion.motors.clone();
+        missing.joints.remove("left_thigh_yaw_joint");
+        assert!(bind_motors(map, &missing)
+            .unwrap_err()
+            .to_string()
+            .contains("missing"));
+        let mut masters = default.motion.motors.clone();
+        masters
+            .joints
+            .get_mut("left_thigh_roll_joint")
+            .unwrap()
+            .master_id = masters.joints["left_thigh_yaw_joint"].master_id;
+        assert!(bind_motors(map, &masters)
+            .unwrap_err()
+            .to_string()
+            .contains("Master id"));
+        let short = vec![CanChannel {
+            name: "can0".into(),
+            joints: vec!["left_thigh_yaw_joint".into()],
+        }];
+        assert!(bind_motors(&short, &default.motion.motors)
+            .unwrap_err()
+            .to_string()
+            .contains("every ROBOTO ORIGIN motor"));
+        assert_eq!(can_path(std::slice::from_ref(rdk), &[]), "rdk_x5");
+        let lone_board = parse(board_yaml());
+        assert_eq!(can_path(&[lone_board], &[]), "rdk_x5");
     }
 }

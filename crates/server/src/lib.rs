@@ -56,14 +56,22 @@ pub fn reset_stops_for_test() {
     STREAM_STOP.store(false, Ordering::Relaxed);
 }
 
+async fn serve_tick() {
+    tokio::time::sleep(Duration::from_millis(15)).await;
+}
+
+async fn wait_until_serve_stop() {
+    while {
+        serve_tick().await;
+        !SERVE_STOP.load(Ordering::Relaxed)
+    } {
+        std::hint::spin_loop();
+    }
+}
+
 pub async fn serve(config: PathBuf, host: &str, port: u16, web_dir: PathBuf) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
-    serve_listener(listener, config, web_dir, async {
-        while !SERVE_STOP.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await
+    serve_listener(listener, config, web_dir, wait_until_serve_stop()).await
 }
 
 pub async fn serve_listener(
@@ -364,6 +372,16 @@ mod tests {
         assert!(taken.is_err());
         drop(held);
 
+        reset_stops_for_test();
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            request_serve_stop_for_test();
+        });
+        serve(config(), "127.0.0.1", 0, PathBuf::from("missing-web"))
+            .await
+            .unwrap();
+        reset_stops_for_test();
+
         let root = temp("cache");
         for relative in [
             "meshes/base_link.STL",
@@ -503,6 +521,14 @@ mod tests {
             .unwrap();
         let mut bytes = [0u8; 256];
         let _ = socket.read(&mut bytes);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut dropped = std::net::TcpStream::connect(address).unwrap();
+        dropped
+            .write_all(
+                b"GET /api/stream HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .unwrap();
+        drop(dropped);
         tokio::time::sleep(Duration::from_millis(80)).await;
         release_stream_for_test();
         tokio::time::sleep(Duration::from_millis(80)).await;

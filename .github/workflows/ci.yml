@@ -1,0 +1,236 @@
+name: CI
+
+# Format, lint, unit, coverage, web, e2e and desktop gates for the robospace
+# workspace.
+#
+# `test` runs the Linux suite: spice mock libraries are `.so` files and several
+# helpers are Unix-only, so that job is the one that executes `cargo test`.
+# `coverage` re-runs the suite under `cargo-llvm-cov` and fails unless every
+# source line is executed. `web` builds the Vue UI. `e2e` drives the Playwright
+# suite against `robospace serve`. `desktop` compiles the Tauri shell on Linux,
+# Windows and macOS.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: cargo test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config \
+            libngspice0
+
+      - name: Build web UI
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo clippy (mujoco feature)
+        run: cargo clippy -p robospace-core --all-targets --features mujoco -- -D warnings
+
+      # `robospace` enables MuJoCo by default, so workspace tests compile that
+      # backend. `--all-features` is the same plant with every optional crate
+      # feature turned on. Serial threads keep the MuJoCo plant from exhausting
+      # the runner.
+      - name: cargo test
+        run: cargo test --workspace -- --test-threads=1
+
+      - name: cargo test (all features)
+        run: cargo test --workspace --all-features -- --test-threads=1
+
+  coverage:
+    name: coverage gate (no uncovered lines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config \
+            libngspice0
+
+      - name: Build web UI
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      # The report is written before the gate runs, because `--fail-under-lines`
+      # next to `--lcov` exits without printing any percentage, and a failed
+      # gate should still leave the artifact behind.
+      - name: measure
+        run: |
+          cargo llvm-cov --workspace --all-features \
+            --lcov --output-path lcov.info -- --test-threads=1
+
+      - name: upload lcov
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov
+          path: lcov.info
+          if-no-files-found: ignore
+
+      - name: gate
+        run: cargo llvm-cov report --workspace --fail-under-lines 100
+
+  web:
+    name: web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: npm ci && build
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+  e2e:
+    name: Playwright UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libngspice0
+
+      - name: Install Playwright Chromium
+        run: |
+          npm --prefix web ci
+          npx --prefix web playwright install --with-deps chromium
+
+      # Same command as local `npm --prefix web run test:e2e`: build the Vue
+      # bundle, build `robospace`, then drive Chromium against four `serve`
+      # processes (default, tri-one, open switch, lone RDK).
+      - name: UI e2e
+        run: npm --prefix web run test:e2e
+
+      - name: upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: web/test-results
+          if-no-files-found: ignore
+
+  desktop:
+    name: desktop compile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config
+
+      - name: Build web UI
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: cargo clippy (desktop)
+        run: cargo clippy -p robospace-desktop --all-targets -- -D warnings
+
+      - name: cargo test (desktop)
+        run: cargo test -p robospace-desktop

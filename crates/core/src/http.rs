@@ -77,7 +77,12 @@ fn bypassed_with(host: &str, no_proxy: &str) -> bool {
 }
 
 fn host_of(url: &str) -> Option<&str> {
-    let authority = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    let authority = url
+        .split_once("://")?
+        .1
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
     let authority = authority
         .rsplit_once('@')
         .map(|(_, host)| host)
@@ -87,6 +92,9 @@ fn host_of(url: &str) -> Option<&str> {
     }
     authority.split(':').next().filter(|host| !host.is_empty())
 }
+
+#[cfg(test)]
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -116,15 +124,62 @@ mod tests {
             Some("example.com")
         );
         assert_eq!(host_of("not a url"), None);
+        assert_eq!(host_of("http://[::1]:9/file"), Some("::1"));
+        assert_eq!(host_of("http:///no-host"), None);
+        assert!(proxy_for("not a url").is_none());
         assert!(proxy_for("http://127.0.0.1:9/file").is_none());
-        if std::env::var_os("HTTPS_PROXY").is_some() || std::env::var_os("https_proxy").is_some() {
-            assert!(proxy_for("https://raw.githubusercontent.com/LICENSE").is_some());
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        std::env::remove_var("https_proxy");
+        let saved = ["HTTPS_PROXY", "https_proxy"].map(|name| (name, std::env::var_os(name)));
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+        assert!(proxy_for("https://raw.githubusercontent.com/LICENSE").is_some());
+        let _ = get("https://raw.githubusercontent.com/LICENSE");
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+
+    #[test]
+    fn proxy_env_covers_empty_invalid_and_direct_paths() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let saved = [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]
+        .map(|name| (name, std::env::var_os(name)));
+        for (name, _) in &saved {
+            std::env::remove_var(name);
+        }
+        assert!(proxy_for("https://example.com/file").is_none());
+        std::env::set_var("ALL_PROXY", "");
+        std::env::set_var("HTTPS_PROXY", "://bad");
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
+        assert!(proxy_for("https://example.com/file").is_some());
+        let _ = get("https://example.com/file");
+        std::env::remove_var("NO_PROXY");
+        std::env::set_var("no_proxy", "example.com");
+        assert!(bypassed("example.com"));
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
         }
     }
 
     #[test]
     fn ipv4_is_tried_before_ipv6() {
-        let addresses = resolve_ipv4_first("localhost:9").unwrap();
+        let mut addresses = resolve_ipv4_first("localhost:9").unwrap();
+        addresses.extend(resolve_ipv4_first("[::1]:9").unwrap());
         let mut seen_v6 = false;
         for address in addresses {
             if address.is_ipv6() {
@@ -133,5 +188,20 @@ mod tests {
                 assert!(!seen_v6);
             }
         }
+        assert!(seen_v6);
+        assert!(resolve_ipv4_first("").is_err());
+    }
+
+    #[test]
+    fn poisoned_env_lock_still_runs_the_proxy_checks() {
+        let poisoned = std::panic::catch_unwind(|| {
+            let _guard = ENV_LOCK.lock().expect("env lock");
+            panic!("poison env lock");
+        });
+        assert!(poisoned.is_err());
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        drop(_lock);
+        proxy_env_covers_empty_invalid_and_direct_paths();
+        host_is_taken_from_the_url();
     }
 }

@@ -737,9 +737,6 @@ fn connect_ring(
     let from_bottom = nearly(from[1], bottom);
     let to_top = nearly(to[1], top);
     let to_bottom = nearly(to[1], bottom);
-    if (from_top && to_top) || (from_bottom && to_bottom) {
-        return vec![from, to];
-    }
     if (from_top && to_bottom) || (from_bottom && to_top) {
         let channel = nearest_channel((from[0] + to[0]) / 2.0, verticals, left, right);
         return vec![from, [channel, from[1]], [channel, to[1]], to];
@@ -949,9 +946,7 @@ fn slot_display_lines(slot: &SlotView) -> Vec<String> {
         slot.label_lines.clone()
     };
     if slot.rail.is_some() {
-        if let Some(last) = lines.last_mut() {
-            last.push_str(" 00.00 V");
-        }
+        let _ = lines.last_mut().map(|last| last.push_str(" 00.00 V"));
     }
     lines
 }
@@ -1278,9 +1273,7 @@ fn layout_scene_labels(modules: &mut [ModuleView], wires: &mut [SceneWire]) {
                 if !slot_hits_others(modules, module_index, slot_index, wires) {
                     continue;
                 }
-                if try_nearby_label_pose(modules, module_index, slot_index, wires) {
-                    moved = true;
-                }
+                moved |= try_nearby_label_pose(modules, module_index, slot_index, wires);
             }
         }
         if !moved {
@@ -1296,9 +1289,7 @@ fn layout_scene_labels(modules: &mut [ModuleView], wires: &mut [SceneWire]) {
                 if tracks && !hits {
                     continue;
                 }
-                if try_track_connector(modules, module_index, slot_index, wires) {
-                    moved = true;
-                }
+                moved |= try_track_connector(modules, module_index, slot_index, wires);
             }
         }
         if !moved {
@@ -1321,9 +1312,11 @@ fn align_can_row_labels(modules: &mut [ModuleView]) {
         let Some(slot) = module.slots.iter_mut().find(|slot| slot.port_id == port_id) else {
             continue;
         };
-        if slot.label.len() > 14 && slot.label.contains(' ') {
-            slot.label_lines = wrap_label_two_lines(&slot.label);
-        }
+        slot.label_lines = if slot.label.len() > 14 && slot.label.contains(' ') {
+            wrap_label_two_lines(&slot.label)
+        } else {
+            slot.label_lines.clone()
+        };
         place_label_on_side(slot, Edge::Bottom, LABEL_GAP_MM);
         slot.label_y_mm -= drop;
     }
@@ -1695,5 +1688,388 @@ mod tests {
         pack.ports[0].kind = PortKind::PowerIn;
         let packed = elaborate(&[pack], &[feed("out", 48.0)], &[], &[]).unwrap();
         assert!(!packed.deck.contains("rload_"));
+    }
+
+    fn slot(id: &str, label: &str, x: f32, y: f32) -> SlotView {
+        SlotView {
+            port_id: id.into(),
+            label: label.into(),
+            x_mm: x,
+            y_mm: y,
+            z_mm: 0.0,
+            size_mm: [4.0, 3.0],
+            side: "top".into(),
+            in_step: false,
+            rail: None,
+            label_x_mm: x,
+            label_y_mm: y + 8.0,
+            label_anchor: "middle".into(),
+            label_lines: vec![label.into()],
+            label_step_mm: 2.6,
+        }
+    }
+
+    fn module(id: &str, origin: [f32; 2], slots: Vec<SlotView>) -> ModuleView {
+        ModuleView {
+            id: id.into(),
+            name: id.into(),
+            kind: "compute".into(),
+            origin_mm: origin,
+            origin_m: [origin[0] / 1000.0, origin[1] / 1000.0, 0.0],
+            size_mm: [40.0, 30.0, 2.0],
+            slots,
+            model_url: None,
+        }
+    }
+
+    fn blocked_wires() -> Vec<SceneWire> {
+        wires_except((1000.0, 1001.0, 1000.0, 1001.0))
+    }
+
+    fn wires_except(hole: (f32, f32, f32, f32)) -> Vec<SceneWire> {
+        let mut wires = Vec::new();
+        for step in -80..=80 {
+            let offset = step as f32 * 1.5;
+            let horizontal = wire(vec![[-160.0, offset], [160.0, offset]]);
+            let vertical = wire(vec![[offset, -160.0], [offset, 160.0]]);
+            if !label_hits_wires(hole, std::slice::from_ref(&horizontal)) {
+                wires.push(horizontal);
+            }
+            if !label_hits_wires(hole, std::slice::from_ref(&vertical)) {
+                wires.push(vertical);
+            }
+        }
+        wires
+    }
+
+    fn wire(path: Vec<[f32; 2]>) -> SceneWire {
+        SceneWire {
+            id: "w".into(),
+            kind: "power".into(),
+            label: "w".into(),
+            from_mm: path[0],
+            to_mm: *path.last().unwrap(),
+            from_m: [0.0; 3],
+            to_m: [0.0; 3],
+            path_mm: path,
+            path_m: Vec::new(),
+            label_x_mm: 0.0,
+            label_y_mm: 0.0,
+            label_anchor: "start".into(),
+        }
+    }
+
+    #[test]
+    fn routing_and_labels_cover_the_fallback_poses() {
+        assert_eq!(
+            route_wire(
+                [0.0, 0.0],
+                [0.0, 0.0],
+                None,
+                None,
+                &[],
+                Lane {
+                    clearance: 2.0,
+                    index: 0,
+                    step: 1.0
+                }
+            ),
+            vec![[0.0, 0.0], [0.0, 0.0]]
+        );
+        let rect = BoardRect {
+            left: 0.0,
+            right: 20.0,
+            bottom: 0.0,
+            top: 10.0,
+        };
+        let routed = route_wire(
+            [4.0, 12.0],
+            [30.0, 4.0],
+            None,
+            None,
+            &[rect],
+            Lane {
+                clearance: 2.0,
+                index: 1,
+                step: 1.5,
+            },
+        );
+        assert!(routed.len() >= 2);
+        assert_eq!(
+            route_wire(
+                [0.0, 0.0],
+                [8.0, 4.0],
+                None,
+                None,
+                &[],
+                Lane {
+                    clearance: 2.0,
+                    index: 0,
+                    step: 1.0
+                }
+            ),
+            vec![[0.0, 0.0], [8.0, 4.0]]
+        );
+
+        assert_eq!(
+            connect_ring(
+                [1.0, 1.0],
+                [1.0, 1.0],
+                10.0,
+                0.0,
+                -10.0,
+                30.0,
+                &[-10.0, 30.0]
+            ),
+            vec![[1.0, 1.0]]
+        );
+        let leftish = connect_ring(
+            [0.0, 10.0],
+            [-12.0, 4.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert_eq!(leftish[1][0], -10.0);
+        let rightish = connect_ring(
+            [20.0, 10.0],
+            [32.0, 4.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert_eq!(rightish[1][0], 30.0);
+        let down = connect_ring(
+            [-12.0, 4.0],
+            [0.0, 10.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert!(down.len() >= 4);
+        let down_right = connect_ring(
+            [28.0, 4.0],
+            [0.0, 10.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert_eq!(down_right[2][0], 30.0);
+        let up = connect_ring(
+            [-12.0, 4.0],
+            [0.0, 0.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert!(up.len() >= 4);
+        let high = connect_ring(
+            [-12.0, 8.0],
+            [32.0, 7.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert_eq!(high[1][1], 10.0);
+        let low = connect_ring(
+            [-12.0, 1.0],
+            [32.0, 2.0],
+            10.0,
+            0.0,
+            -10.0,
+            30.0,
+            &[-10.0, 30.0],
+        );
+        assert_eq!(low[1][1], 0.0);
+
+        assert_eq!(wrap_label_two_lines("HDMI"), vec!["HDMI".to_string()]);
+        let mut corner = slot("hdmi", "HDMI", 0.0, 0.0);
+        place_label_corner(&mut corner, Edge::Top, Edge::Left, 2.0);
+        place_label_corner(&mut corner, Edge::Bottom, Edge::Right, 2.0);
+
+        let mut bare = slot("p", "Power Type-C", 0.0, 0.0);
+        bare.label_lines.clear();
+        bare.rail = Some("vin5v".into());
+        bare.label_step_mm = -2.6;
+        let lines = slot_display_lines(&bare);
+        assert!(lines[0].contains("00.00 V"));
+        let _ = slot_label_box(&bare);
+        assert!(ortho_hits_label(
+            [0.0, 0.0],
+            [4.0, 3.0],
+            -1.0,
+            1.0,
+            -1.0,
+            1.0
+        ));
+
+        let mut crowded = module(
+            "rdk_x5",
+            [0.0, 0.0],
+            vec![
+                slot("a", "USB3 1 extra", -8.0, 12.0),
+                slot("b", "USB3 2 extra", 8.0, 12.0),
+            ],
+        );
+        crowded.slots[0].label_x_mm = 0.0;
+        crowded.slots[1].label_x_mm = 0.0;
+        let mut wires = vec![wire(vec![[-30.0, 20.0], [30.0, 20.0], [30.0, -20.0]])];
+        layout_scene_labels(std::slice::from_mut(&mut crowded), &mut wires);
+        let boxed = [wire(vec![
+            [-40.0, -40.0],
+            [40.0, -40.0],
+            [40.0, 40.0],
+            [-40.0, 40.0],
+            [-40.0, -40.0],
+        ])];
+        crowded.slots[0].label = "X".repeat(80);
+        crowded.slots[0].label_lines = vec![crowded.slots[0].label.clone()];
+        crowded.size_mm = [8.0, 8.0, 2.0];
+        let origin = (
+            crowded.slots[0].label_x_mm,
+            crowded.slots[0].label_y_mm,
+            crowded.slots[0].label_anchor.clone(),
+        );
+        let blocked = blocked_wires();
+        assert!(!try_track_connector(
+            std::slice::from_mut(&mut crowded),
+            0,
+            0,
+            &blocked
+        ));
+        assert_eq!(crowded.slots[0].label_x_mm, origin.0);
+        assert_eq!(crowded.slots[0].label_y_mm, origin.1);
+        assert_eq!(crowded.slots[0].label_anchor, origin.2);
+        assert!(!try_nearby_label_pose(
+            std::slice::from_mut(&mut crowded),
+            0,
+            0,
+            &blocked
+        ));
+        assert_eq!(crowded.slots[0].label_x_mm, origin.0);
+        assert_eq!(crowded.slots[0].label_y_mm, origin.1);
+        let mut top = module(
+            "rdk_x5",
+            [0.0, 0.0],
+            vec![slot("hdmi", "HDMI Type-A port", 0.0, 14.0)],
+        );
+        top.slots[0].label = "X".repeat(80);
+        top.slots[0].label_lines = vec![top.slots[0].label.clone()];
+        assert!(!try_nearby_label_pose(
+            std::slice::from_mut(&mut top),
+            0,
+            0,
+            &blocked
+        ));
+        let mut shift_free = module("rdk_x5", [0.0, 0.0], vec![slot("hdmi", "HDMI", 0.0, 14.0)]);
+        shift_free.slots[0].label_x_mm = 0.0;
+        shift_free.slots[0].label_y_mm = 40.0;
+        assert!(try_nearby_label_pose(
+            std::slice::from_mut(&mut shift_free),
+            0,
+            0,
+            &wires_except((-6.7, -1.7, 17.7, 21.3))
+        ));
+        let mut inward_free = module("rdk_x5", [0.0, 0.0], vec![slot("hdmi", "HDMI", 0.0, 14.0)]);
+        inward_free.slots[0].label_x_mm = 0.0;
+        inward_free.slots[0].label_y_mm = 40.0;
+        let mut inward_wires = wires_except((-2.5, 2.5, 6.7, 10.3));
+        inward_wires
+            .retain(|wire| !label_hits_wires((-2.5, 2.5, 39.2, 42.8), std::slice::from_ref(wire)));
+        assert!(try_nearby_label_pose(
+            std::slice::from_mut(&mut inward_free),
+            0,
+            0,
+            &inward_wires
+        ));
+        let mut later_side = module("rdk_x5", [0.0, 0.0], vec![slot("hdmi", "HDMI", 0.0, 14.0)]);
+        later_side.slots[0].label_x_mm = 0.0;
+        later_side.slots[0].label_y_mm = 40.0;
+        assert!(try_nearby_label_pose(
+            std::slice::from_mut(&mut later_side),
+            0,
+            0,
+            &wires_except((18.6, 23.6, 12.2, 15.8))
+        ));
+        let mut later_corner = module("rdk_x5", [0.0, 0.0], vec![slot("hdmi", "HDMI", 0.0, 14.0)]);
+        later_corner.slots[0].label_x_mm = 0.0;
+        later_corner.slots[0].label_y_mm = 40.0;
+        assert!(try_nearby_label_pose(
+            std::slice::from_mut(&mut later_corner),
+            0,
+            0,
+            &wires_except((-23.6, -18.6, 32.1, 35.7))
+        ));
+        let _ = boxed;
+        let mut movable = module(
+            "rdk_x5",
+            [0.0, 0.0],
+            vec![slot("a", "HDMI", -6.0, 10.0), slot("b", "Audio", 6.0, 10.0)],
+        );
+        movable.slots[0].label_x_mm = 0.0;
+        movable.slots[0].label_y_mm = 16.0;
+        movable.slots[1].label_x_mm = 0.0;
+        movable.slots[1].label_y_mm = 16.0;
+        let mut open_wires = Vec::new();
+        layout_scene_labels(std::slice::from_mut(&mut movable), &mut open_wires);
+        let moved = [
+            movable.slots[0].label_x_mm,
+            movable.slots[1].label_x_mm,
+            movable.slots[0].label_y_mm,
+            movable.slots[1].label_y_mm,
+        ];
+        assert_ne!(moved, [0.0, 0.0, 16.0, 16.0]);
+
+        let mut tri = module(
+            "tri_one",
+            [80.0, 0.0],
+            vec![slot("xt30_can0", "XT30 CAN0 left leg", 0.0, -12.0)],
+        );
+        align_can_row_labels(std::slice::from_mut(&mut tri));
+        assert_eq!(tri.slots[0].label_lines.len(), 2);
+        let mut short_tri = module(
+            "tri_one",
+            [80.0, 0.0],
+            vec![slot("xt30_can1", "CAN1", 0.0, -12.0)],
+        );
+        align_can_row_labels(std::slice::from_mut(&mut short_tri));
+        assert_eq!(short_tri.slots[0].label_lines, vec!["CAN1".to_string()]);
+        let mut empty_tri = module("tri_one", [80.0, 0.0], Vec::new());
+        align_can_row_labels(std::slice::from_mut(&mut empty_tri));
+
+        assert_eq!(wire_label_pose(&[], &[]).1, "start");
+        let boards = [module("rdk_x5", [0.0, 0.0], Vec::new())];
+        let right = wire_label_pose(&[[40.0, -10.0], [40.0, 10.0]], &boards);
+        assert_eq!(right.1, "start");
+
+        let mut pack = board("pack", BoardKind::Battery, PortKind::PowerOut);
+        pack.rails.clear();
+        for index in 0..9 {
+            pack.rails.push(crate::model::Rail {
+                id: format!("r{index}"),
+                voltage_v: 5.0,
+                max_current_a: 1.0,
+                parent: if index == 0 {
+                    None
+                } else {
+                    Some(format!("r{}", index - 1))
+                },
+                converter: None,
+                source: "test".into(),
+            });
+        }
+        assert!(rail_powered(&pack, "r8", &[], &[]));
     }
 }

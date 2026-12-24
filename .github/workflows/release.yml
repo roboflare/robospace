@@ -1,0 +1,456 @@
+name: Release
+
+# A release publishes three deliverables:
+#
+# 1. The `robospace` CLI archive for linux x86_64, linux arm64, Windows and
+#    macOS (job `build`).
+# 2. Desktop installers from the Tauri shell (job `desktop`) on the three
+#    platforms users install: linux-x86_64 `.deb`, windows-x86_64 `.msi`,
+#    macos-latest `.dmg`. They are attached to the GitHub release.
+# 3. One container image for linux/amd64 + linux/arm64 (jobs `images` and
+#    `images-merge`), published to three registries under the same name
+#    compose already uses:
+#
+#      roboflare/robospace:<tag>            (DockerHub, default registry)
+#      ghcr.io/roboflare/robospace:<tag>
+#      quay.io/roboflare/robospace:<tag>
+#
+#    plus `:latest`. Each architecture builds natively (ubuntu-latest for
+#    amd64, ubuntu-24.04-arm for arm64) and pushes `<tag>-<arch>`;
+#    `images-merge` stitches the pair into one multi-arch manifest. The
+#    per-arch tags stay published so a single platform can be pinned.
+#
+#    The image is built with empty `APT_MIRROR`, `NPM_REGISTRY`,
+#    `CARGO_MIRROR` and `BUILD_PROXY` so runners use deb.debian.org,
+#    registry.npmjs.org and index.crates.io instead of the local defaults in
+#    the Dockerfile. Image failures are fatal and `images` needs `build`, so
+#    a failing test run never publishes anything. A post-merge `images-smoke`
+#    job pulls the published image and checks `/api/health`.
+#
+# `desktop` needs `build`, so a failing test run never publishes an installer.
+# Linux tests run only on the Linux CLI row: the spice mock is a `.so` and
+# several helpers are Unix-only. Other platforms still compile and package.
+#
+# The Ubuntu `.deb` is built on ubuntu-22.04 so it links the WebKitGTK 4.1 that
+# Tauri 2 requires and still starts on that Ubuntu release.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   - DOCKERHUB_USERNAME / DOCKERHUB_TOKEN
+#   - QUAY_USERNAME / QUAY_TOKEN
+#
+# GHCR authenticates with `GITHUB_TOKEN`; the image jobs grant `packages: write`.
+# Registry prerequisites: DockerHub auto-creates on push when the namespace
+# exists, Quay.io does not, and a GHCR package defaults to private — so the
+# three repositories have to exist and the GHCR package has to be made public
+# once.
+
+on:
+  release:
+    types:
+      - created
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN_NAME: robospace
+  IMAGE: roboflare/robospace
+
+jobs:
+  build:
+    name: Build & Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            asset_os: linux_x86_64
+            archive: tar.gz
+          - name: windows-x86_64
+            os: windows-latest
+            asset_os: windows_x86_64
+            archive: zip
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            asset_os: linux_arm64
+            archive: tar.gz
+          - name: macos
+            os: macos-latest
+            asset_os: macos
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config \
+            libngspice0
+
+      - name: Build web UI
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        if: runner.os == 'Linux'
+        run: cargo test --workspace -- --test-threads=1
+
+      - name: Test (all features)
+        if: runner.os == 'Linux'
+        run: cargo test --workspace --all-features -- --test-threads=1
+
+      - name: Build
+        if: runner.os != 'Linux'
+        run: cargo build --workspace
+
+      - name: Build release binary
+        run: cargo build --release -p robospace --locked
+
+      - name: Package release archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          ASSET_OS: ${{ matrix.asset_os }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG_NAME#v}"
+          ARCHIVE_NAME="robospace_${VERSION}_${ASSET_OS}.tar.gz"
+          tar -czf "$ARCHIVE_NAME" -C target/release "$BIN_NAME"
+          echo "ASSET_PATH=$ARCHIVE_NAME" >> "$GITHUB_ENV"
+
+      - name: Package release archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          ASSET_OS: ${{ matrix.asset_os }}
+        run: |
+          $version = $env:TAG_NAME.TrimStart('v')
+          $archiveName = "robospace_${version}_$($env:ASSET_OS).zip"
+          Compress-Archive -Path "target/release/$($env:BIN_NAME).exe" -DestinationPath $archiveName -Force
+          Add-Content -Path $env:GITHUB_ENV -Value "ASSET_PATH=$archiveName"
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: ${{ env.ASSET_PATH }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  desktop:
+    name: Desktop installer (${{ matrix.name }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            bundle: deb
+          - name: windows-x86_64
+            os: windows-latest
+            bundle: msi
+          - name: macos-latest
+            os: macos-latest
+            bundle: dmg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config
+
+      - name: Install frontend dependencies
+        run: npm --prefix web ci
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build desktop bundle
+        shell: bash
+        env:
+          # Unsigned Apple Silicon downloads are otherwise treated as damaged.
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        run: |
+          set -euo pipefail
+          # Prebuild the UI, then skip the `sh` hook so Windows does not depend
+          # on a POSIX shell for `beforeBuildCommand`.
+          npm --prefix web run build
+          cargo tauri build \
+            --config crates/desktop/tauri.conf.json \
+            --config '{"build":{"beforeBuildCommand":""}}' \
+            --bundles "${{ matrix.bundle }}"
+
+      - name: Collect installer
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          BUNDLE: ${{ matrix.bundle }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG_NAME#v}"
+          shopt -s nullglob
+          files=(target/release/bundle/"$BUNDLE"/*."$BUNDLE")
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No .$BUNDLE installer in target/release/bundle/$BUNDLE" >&2
+            ls -la target/release/bundle || true
+            exit 1
+          fi
+          echo "ASSET_PATH=${files[0]}" >> "$GITHUB_ENV"
+          echo "Packed ${files[0]} for $VERSION"
+
+      - name: Upload installer
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: ${{ env.ASSET_PATH }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Native runners instead of QEMU: the image compiles the workspace and the
+  # Vue UI inside Docker, which is far too slow under emulation.
+  images:
+    name: Image (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write # GHCR push
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Resolve build stamp
+        id: meta
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG_NAME" ]; then
+            echo "::error::Release carries no tag; refusing to publish an image that cannot be traced back to a release." >&2
+            exit 1
+          fi
+          if [ ! -f Dockerfile ]; then
+            echo "::error::Dockerfile is missing at the release tag." >&2
+            exit 1
+          fi
+          {
+            echo "tag=${TAG_NAME}"
+            echo "commit=$(git rev-parse --short=7 HEAD)"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to Quay.io
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_TOKEN }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (${{ matrix.arch }})
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          # Blank the local mirror defaults so GitHub runners use the public
+          # Debian, npm and crates.io endpoints.
+          build-args: |
+            APT_MIRROR=
+            NPM_REGISTRY=
+            CARGO_MIRROR=
+            BUILD_PROXY=
+          cache-from: type=gha,scope=robospace-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=robospace-${{ matrix.arch }}
+          # Per-arch tags only, always under the release tag so an image stays
+          # traceable; `images-merge` publishes `<tag>` and `latest`.
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+            quay.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+            ghcr.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.title=robospace
+            org.opencontainers.image.description=Circuit and motion simulator for RDK X5, the tri-in-one board, and ROBOTO ORIGIN
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.commit }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+
+  # Combines the two per-arch images into one manifest list, so a plain
+  # `docker pull <image>:<tag>` resolves to the caller's platform. This needs
+  # both architectures to have pushed; a single failure leaves only the per-arch
+  # tags behind and fails the release loudly.
+  images-merge:
+    name: Merge the multi-arch manifest
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # GHCR push
+    steps:
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to Quay.io
+        uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_TOKEN }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge per-arch manifests
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG_NAME" ]; then
+            echo "::error::Release carries no tag; refusing to publish untraceable manifests." >&2
+            exit 1
+          fi
+
+          # Empty registry = DockerHub (the default), so the same loop covers
+          # all three destinations.
+          for registry in "" "quay.io/" "ghcr.io/"; do
+            ref="${registry}${IMAGE}"
+            docker buildx imagetools create \
+              -t "${ref}:${TAG_NAME}" \
+              -t "${ref}:latest" \
+              "${ref}:${TAG_NAME}-amd64" \
+              "${ref}:${TAG_NAME}-arm64"
+            echo "Merged ${ref}:${TAG_NAME} and ${ref}:latest from ${TAG_NAME}-amd64 / ${TAG_NAME}-arm64"
+          done
+
+  # Pull the merged DockerHub image once and ask `/api/health`. A published
+  # image that cannot serve fails the release instead of shipping untested.
+  images-smoke:
+    name: Smoke robospace image
+    needs: images-merge
+    runs-on: ubuntu-latest
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Serve the published image
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG_NAME" ]; then
+            echo "::error::Release carries no tag; cannot locate the published image." >&2
+            exit 1
+          fi
+          image="${IMAGE}:${TAG_NAME}"
+          docker pull "$image"
+          docker run -d --name robospace-smoke -p 8770:8770 "$image"
+          healthy=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8770/api/health >/tmp/robospace-health.json; then
+              healthy=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$healthy" -ne 1 ]; then
+            echo "::error::published image did not become healthy" >&2
+            docker logs robospace-smoke >&2 || true
+            docker rm -f robospace-smoke >/dev/null || true
+            exit 1
+          fi
+          echo "health: $(cat /tmp/robospace-health.json)"
+          grep -q '"ok":true' /tmp/robospace-health.json
+          docker rm -f robospace-smoke

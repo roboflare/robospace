@@ -23,6 +23,9 @@ url = "2"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 [features]
 default = ["mujoco"]
 mujoco = ["robospace-core/mujoco"]

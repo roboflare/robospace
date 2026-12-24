@@ -29,7 +29,10 @@
 ```bash
 cargo test -p robospace-core
 cargo test -p robospace-core --features mujoco
+cargo test --workspace -- --test-threads=1
+cargo llvm-cov --workspace --all-features --fail-under-lines 100 -- --test-threads=1
 cargo clippy --workspace --all-targets -- -D warnings
 npm --prefix web run build
+npm --prefix web run test:e2e
 cargo run -p robospace-desktop
 ```

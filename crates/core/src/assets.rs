@@ -421,9 +421,11 @@ mod tests {
     impl Drop for Reset {
         fn drop(&mut self) {
             set_cache_root_for_test(None);
+            set_cache_root_global_for_test(None);
             set_asset_base_for_test(None);
             set_pins_for_test(None);
             set_board_cache_root_for_test(None);
+            set_board_cache_root_global_for_test(None);
             set_board_pins_for_test(None);
         }
     }
@@ -586,5 +588,93 @@ mod tests {
         )]));
         fetch_boards().unwrap();
         assert_eq!(fs::read(fresh.join("rdk_x5.stp")).unwrap(), b"step");
+        fetch_boards().unwrap();
+        assert!(resolve("boards/not-a-board.stp").is_none());
+
+        let kept = temp("boards-kept");
+        fs::write(kept.join("rdk_x5.stp"), b"step").unwrap();
+        download_verified(
+            "http://127.0.0.1:9/missing",
+            &kept.join("rdk_x5.stp"),
+            &hex_sha256(b"step"),
+        )
+        .unwrap();
+
+        let address = serve(b"step");
+        let full = PathBuf::from("/dev/full");
+        assert!(
+            full.exists(),
+            "/dev/full is required to fail a verified copy"
+        );
+        let error = download_verified(
+            &format!("http://{address}/rdk_x5.stp"),
+            &full,
+            &hex_sha256(b"step"),
+        )
+        .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[test]
+    fn global_cache_roots_and_a_forced_verify_failure_are_visible() {
+        let _reset = Reset;
+        let root = temp("global-cache");
+        set_cache_root_for_test(None);
+        set_cache_root_global_for_test(Some(root.clone()));
+        assert_eq!(cache_dir(), root);
+        let boards = temp("global-boards");
+        set_board_cache_root_for_test(None);
+        set_board_cache_root_global_for_test(Some(boards.clone()));
+        assert_eq!(board_cache_dir(), boards);
+        fail_verify_once_for_test();
+        let error = verify_present().unwrap_err();
+        assert!(error.to_string().contains("hash changed"));
+    }
+
+    #[test]
+    fn fetch_reports_unreadable_files_and_blocked_directories() {
+        let _reset = Reset;
+        let blocked = temp("blocked-root");
+        let file = blocked.join("not-a-dir");
+        fs::write(&file, b"x").unwrap();
+        set_board_cache_root_for_test(Some(file.clone()));
+        assert!(fetch_boards().is_err());
+
+        let root = temp("unreadable");
+        let kept = root.join("kept.txt");
+        fs::write(&kept, b"hi").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&kept).unwrap().permissions();
+            permissions.set_mode(0o000);
+            fs::set_permissions(&kept, permissions.clone()).unwrap();
+            let pins = vec![("kept.txt".into(), hex_sha256(b"hi"))];
+            assert!(fetch_into(&root, &pins, "http://127.0.0.1:9").is_err());
+            assert!(download_verified("http://127.0.0.1:9", &kept, &hex_sha256(b"nope")).is_err());
+            permissions.set_mode(0o644);
+            fs::set_permissions(&kept, permissions).unwrap();
+        }
+
+        let parent_file = root.join("parent-file");
+        fs::write(&parent_file, b"x").unwrap();
+        assert!(download_verified(
+            "http://127.0.0.1:9",
+            &parent_file.join("child.txt"),
+            &hex_sha256(b"hi")
+        )
+        .is_err());
+
+        let address = serve(b"step");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let dest = nested.join("rdk_x5.stp");
+        download_verified(
+            &format!("http://{address}/rdk_x5.stp"),
+            &dest,
+            &hex_sha256(b"step"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"step");
     }
 }
