@@ -604,44 +604,38 @@ mod system_tests {
                 );
             }
         }
-        for (name, _, slot, module) in &labels {
-            let left = module.origin_mm[0] - module.size_mm[0] / 2.0;
-            let right = module.origin_mm[0] + module.size_mm[0] / 2.0;
-            let bottom = module.origin_mm[1] - module.size_mm[1] / 2.0;
-            let top = module.origin_mm[1] + module.size_mm[1] / 2.0;
-            let dist = [
-                (slot.x_mm - left).abs(),
-                (right - slot.x_mm).abs(),
-                (slot.y_mm - bottom).abs(),
-                (top - slot.y_mm).abs(),
-            ];
-            let edge = dist
-                .iter()
-                .enumerate()
-                .min_by(|a, b| a.1.total_cmp(b.1))
-                .map(|item| item.0)
-                .unwrap_or(3);
-            if slot.side == "bottom" {
-                assert!(
-                    (slot.label_x_mm - slot.x_mm).abs() < 0.2,
-                    "{name} should stay aligned with its port"
-                );
-                assert!(
-                    (slot.label_y_mm - slot.y_mm).abs() <= 12.0,
-                    "{name} should stay near its port"
-                );
-            } else if edge == 2 || edge == 3 {
-                assert_eq!(slot.label_anchor, "middle", "{name} anchor");
-                assert!(
-                    (slot.label_x_mm - slot.x_mm).abs() < 0.2,
-                    "{name} should stay aligned with its port"
-                );
-            } else {
-                assert!(
-                    (slot.label_y_mm - slot.y_mm).abs() <= 6.0,
-                    "{name} should stay aligned with its port"
-                );
-            }
+        for (name, label_box, slot, _) in &labels {
+            let connector = (
+                slot.x_mm - slot.size_mm[0] / 2.0,
+                slot.x_mm + slot.size_mm[0] / 2.0,
+                slot.y_mm - slot.size_mm[1] / 2.0,
+                slot.y_mm + slot.size_mm[1] / 2.0,
+            );
+            assert!(
+                !boxes_overlap(*label_box, connector),
+                "{name} sits on its connector"
+            );
+            let gap = box_gap(*label_box, connector);
+            assert!(
+                (1.6..=12.0).contains(&gap),
+                "{name} gap to its connector is {gap:.2} mm"
+            );
+        }
+    }
+
+    fn box_gap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+        let dx = (a.0 - b.1).max(b.0 - a.1).max(0.0);
+        let dy = (a.2 - b.3).max(b.2 - a.3).max(0.0);
+        if dx == 0.0 && dy == 0.0 {
+            let overlap_x = a.1.min(b.1) - a.0.max(b.0);
+            let overlap_y = a.3.min(b.3) - a.2.max(b.2);
+            -overlap_x.min(overlap_y)
+        } else if dx == 0.0 {
+            dy
+        } else if dy == 0.0 {
+            dx
+        } else {
+            dx.hypot(dy)
         }
     }
 

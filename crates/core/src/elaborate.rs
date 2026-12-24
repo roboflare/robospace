@@ -802,50 +802,142 @@ fn wrap_label_two_lines(label: &str) -> Vec<String> {
     ]
 }
 
+const LABEL_GAP_MM: f32 = 2.2;
+const LABEL_ROW_MM: f32 = 3.6;
+const TEXT_ASCENT_MM: f32 = 2.8;
+const TEXT_DESCENT_MM: f32 = 0.8;
+
+fn connector_box(slot: &SlotView) -> (f32, f32, f32, f32) {
+    (
+        slot.x_mm - slot.size_mm[0] / 2.0,
+        slot.x_mm + slot.size_mm[0] / 2.0,
+        slot.y_mm - slot.size_mm[1] / 2.0,
+        slot.y_mm + slot.size_mm[1] / 2.0,
+    )
+}
+
+fn slot_label_edge(slot: &SlotView, rect: BoardRect) -> Edge {
+    if slot.side == "bottom" {
+        Edge::Bottom
+    } else {
+        slot_edge(slot, rect)
+    }
+}
+
+fn opposite_edge(edge: Edge) -> Edge {
+    match edge {
+        Edge::Left => Edge::Right,
+        Edge::Right => Edge::Left,
+        Edge::Bottom => Edge::Top,
+        Edge::Top => Edge::Bottom,
+    }
+}
+
+fn label_side_order(slot: &SlotView, module: &ModuleView, primary: Edge) -> [Edge; 4] {
+    let inward_x = if slot.x_mm <= module.origin_mm[0] {
+        Edge::Right
+    } else {
+        Edge::Left
+    };
+    let inward_y = if slot.y_mm <= module.origin_mm[1] {
+        Edge::Top
+    } else {
+        Edge::Bottom
+    };
+    match primary {
+        Edge::Top | Edge::Bottom => [
+            primary,
+            inward_x,
+            opposite_edge(inward_x),
+            opposite_edge(primary),
+        ],
+        Edge::Left | Edge::Right => [
+            primary,
+            inward_y,
+            opposite_edge(inward_y),
+            opposite_edge(primary),
+        ],
+    }
+}
+
+fn place_label_on_side(slot: &mut SlotView, edge: Edge, gap: f32) {
+    let (left, right, bottom, top) = connector_box(slot);
+    match edge {
+        Edge::Top => {
+            slot.label_x_mm = slot.x_mm;
+            slot.label_y_mm = top + gap + TEXT_DESCENT_MM;
+            slot.label_anchor = "middle".into();
+            slot.label_step_mm = 2.6;
+        }
+        Edge::Bottom => {
+            slot.label_x_mm = slot.x_mm;
+            slot.label_y_mm = bottom - gap - TEXT_ASCENT_MM;
+            slot.label_anchor = "middle".into();
+            slot.label_step_mm = -2.6;
+        }
+        Edge::Left => {
+            slot.label_x_mm = left - gap;
+            slot.label_y_mm = slot.y_mm - 1.0;
+            slot.label_anchor = "end".into();
+            slot.label_step_mm = -2.6;
+        }
+        Edge::Right => {
+            slot.label_x_mm = right + gap;
+            slot.label_y_mm = slot.y_mm - 1.0;
+            slot.label_anchor = "start".into();
+            slot.label_step_mm = -2.6;
+        }
+    }
+}
+
+fn place_label_corner(slot: &mut SlotView, horizontal: Edge, vertical: Edge, gap: f32) {
+    let (left, right, bottom, top) = connector_box(slot);
+    match horizontal {
+        Edge::Left => {
+            slot.label_x_mm = left - gap;
+            slot.label_anchor = "end".into();
+        }
+        Edge::Right => {
+            slot.label_x_mm = right + gap;
+            slot.label_anchor = "start".into();
+        }
+        Edge::Top | Edge::Bottom => {}
+    }
+    match vertical {
+        Edge::Top => {
+            slot.label_y_mm = top + gap + TEXT_DESCENT_MM;
+            slot.label_step_mm = 2.6;
+        }
+        Edge::Bottom => {
+            slot.label_y_mm = bottom - gap - TEXT_ASCENT_MM;
+            slot.label_step_mm = -2.6;
+        }
+        Edge::Left | Edge::Right => {}
+    }
+}
+
 fn place_slot_labels(module: &mut ModuleView) {
     let rect = module_box_mm(module);
     let edges: Vec<Edge> = module
         .slots
         .iter()
-        .map(|slot| slot_edge(slot, rect))
+        .map(|slot| slot_label_edge(slot, rect))
         .collect();
     for (index, slot) in module.slots.iter_mut().enumerate() {
-        let edge = edges[index];
-        if slot.side == "bottom" {
-            slot.label_x_mm = slot.x_mm;
-            slot.label_y_mm = slot.y_mm - slot.size_mm[1] / 2.0 - 2.8;
-            slot.label_anchor = "middle".into();
-            slot.label_step_mm = -2.6;
+        place_label_on_side(slot, edges[index], LABEL_GAP_MM);
+        if slot.label.len() > 14 && slot.label.contains(' ') {
+            slot.label_lines = wrap_label_two_lines(&slot.label);
+        } else {
             slot.label_lines = vec![slot.label.clone()];
-            continue;
         }
-        match edge {
-            Edge::Top => {
-                slot.label_x_mm = slot.x_mm;
-                slot.label_y_mm = rect.top + 3.6;
-                slot.label_anchor = "middle".into();
-                slot.label_step_mm = 2.6;
-            }
-            Edge::Bottom => {
-                slot.label_x_mm = slot.x_mm;
-                slot.label_y_mm = rect.bottom - 3.6;
-                slot.label_anchor = "middle".into();
-                slot.label_step_mm = -2.6;
-            }
-            Edge::Left => {
-                slot.label_x_mm = rect.left - 1.8;
-                slot.label_y_mm = slot.y_mm;
-                slot.label_anchor = "end".into();
-                slot.label_step_mm = -2.6;
-            }
-            Edge::Right => {
-                slot.label_x_mm = rect.right + 1.8;
-                slot.label_y_mm = slot.y_mm;
-                slot.label_anchor = "start".into();
-                slot.label_step_mm = -2.6;
-            }
-        }
-        slot.label_lines = vec![slot.label.clone()];
+    }
+}
+
+fn label_row_step(slot: &SlotView) -> f32 {
+    if slot.label_lines.len() > 1 {
+        6.8
+    } else {
+        LABEL_ROW_MM
     }
 }
 
@@ -975,19 +1067,132 @@ fn slot_hits_others(
                 return true;
             }
         }
+        for other in &module.slots {
+            if boxes_overlap(box_, connector_box(other)) {
+                return true;
+            }
+        }
     }
     wires
         .iter()
         .any(|wire| boxes_overlap(box_, wire_label_box(wire)))
 }
 
-fn nudge_slot_outward(slot: &mut SlotView, edge: Edge, step: f32) {
-    match edge {
-        Edge::Top => slot.label_y_mm += step,
-        Edge::Bottom => slot.label_y_mm -= step,
-        Edge::Left => slot.label_x_mm -= step,
-        Edge::Right => slot.label_x_mm += step,
+fn try_nearby_label_pose(
+    modules: &mut [ModuleView],
+    module_index: usize,
+    slot_index: usize,
+    wires: &[SceneWire],
+) -> bool {
+    let rect = module_box_mm(&modules[module_index]);
+    let primary = slot_label_edge(&modules[module_index].slots[slot_index], rect);
+    let sides = label_side_order(
+        &modules[module_index].slots[slot_index],
+        &modules[module_index],
+        primary,
+    );
+    let origin = {
+        let slot = &modules[module_index].slots[slot_index];
+        (
+            slot.label_x_mm,
+            slot.label_y_mm,
+            slot.label_anchor.clone(),
+            slot.label_step_mm,
+        )
+    };
+    let step = label_row_step(&modules[module_index].slots[slot_index]);
+    let inward = opposite_edge(sides[0]);
+    let wire_block = label_hits_wires(
+        slot_label_box(&modules[module_index].slots[slot_index]),
+        wires,
+    );
+    for edge in sides
+        .iter()
+        .skip(1)
+        .filter(|edge| wire_block || **edge != inward)
+    {
+        place_label_on_side(
+            &mut modules[module_index].slots[slot_index],
+            *edge,
+            LABEL_GAP_MM,
+        );
+        if !slot_hits_others(modules, module_index, slot_index, wires) {
+            return true;
+        }
     }
+    for horizontal in [Edge::Left, Edge::Right] {
+        for vertical in [Edge::Top, Edge::Bottom] {
+            if !wire_block && (vertical == inward || horizontal == inward) {
+                continue;
+            }
+            place_label_corner(
+                &mut modules[module_index].slots[slot_index],
+                horizontal,
+                vertical,
+                LABEL_GAP_MM,
+            );
+            if !slot_hits_others(modules, module_index, slot_index, wires) {
+                return true;
+            }
+        }
+    }
+    if matches!(sides[0], Edge::Top | Edge::Bottom) {
+        let shift = modules[module_index].slots[slot_index].size_mm[0] / 2.0 + LABEL_GAP_MM;
+        for dx in [-shift, shift, -shift * 1.6, shift * 1.6] {
+            place_label_on_side(
+                &mut modules[module_index].slots[slot_index],
+                sides[0],
+                LABEL_GAP_MM,
+            );
+            modules[module_index].slots[slot_index].label_x_mm += dx;
+            if !slot_hits_others(modules, module_index, slot_index, wires) {
+                return true;
+            }
+        }
+    }
+    for row in 1..5 {
+        let gap = LABEL_GAP_MM + row as f32 * step;
+        place_label_on_side(&mut modules[module_index].slots[slot_index], sides[0], gap);
+        if !slot_hits_others(modules, module_index, slot_index, wires) {
+            return true;
+        }
+    }
+    place_label_on_side(
+        &mut modules[module_index].slots[slot_index],
+        inward,
+        LABEL_GAP_MM,
+    );
+    if !slot_hits_others(modules, module_index, slot_index, wires) {
+        return true;
+    }
+    for row in 1..5 {
+        let gap = LABEL_GAP_MM + row as f32 * step;
+        for edge in sides.iter().skip(1) {
+            place_label_on_side(&mut modules[module_index].slots[slot_index], *edge, gap);
+            if !slot_hits_others(modules, module_index, slot_index, wires) {
+                return true;
+            }
+        }
+        for horizontal in [Edge::Left, Edge::Right] {
+            for vertical in [Edge::Top, Edge::Bottom] {
+                place_label_corner(
+                    &mut modules[module_index].slots[slot_index],
+                    horizontal,
+                    vertical,
+                    gap,
+                );
+                if !slot_hits_others(modules, module_index, slot_index, wires) {
+                    return true;
+                }
+            }
+        }
+    }
+    let slot = &mut modules[module_index].slots[slot_index];
+    slot.label_x_mm = origin.0;
+    slot.label_y_mm = origin.1;
+    slot.label_anchor = origin.2;
+    slot.label_step_mm = origin.3;
+    false
 }
 
 fn wrap_overlapping_labels(modules: &mut [ModuleView]) {
@@ -1021,51 +1226,8 @@ fn layout_scene_labels(modules: &mut [ModuleView], wires: &mut [SceneWire]) {
                 if !slot_hits_others(modules, module_index, slot_index, wires) {
                     continue;
                 }
-                let rect = module_box_mm(&modules[module_index]);
-                let edge = slot_edge(&modules[module_index].slots[slot_index], rect);
-                let step = match edge {
-                    Edge::Top | Edge::Bottom => 3.4,
-                    Edge::Left | Edge::Right => 4.2,
-                };
-                let origin = (
-                    modules[module_index].slots[slot_index].label_x_mm,
-                    modules[module_index].slots[slot_index].label_y_mm,
-                );
-                let mut placed = false;
-                if matches!(edge, Edge::Left | Edge::Right) {
-                    for dy in [3.4_f32, -3.4, 5.0, -5.0] {
-                        modules[module_index].slots[slot_index].label_y_mm = origin.1 + dy;
-                        let aligned = (modules[module_index].slots[slot_index].label_y_mm
-                            - modules[module_index].slots[slot_index].y_mm)
-                            .abs()
-                            <= 6.0;
-                        if aligned && !slot_hits_others(modules, module_index, slot_index, wires) {
-                            placed = true;
-                            moved = true;
-                            break;
-                        }
-                    }
-                    if !placed {
-                        modules[module_index].slots[slot_index].label_y_mm = origin.1;
-                    }
-                }
-                if !placed {
-                    for _ in 0..8 {
-                        nudge_slot_outward(
-                            &mut modules[module_index].slots[slot_index],
-                            edge,
-                            step,
-                        );
-                        if !slot_hits_others(modules, module_index, slot_index, wires) {
-                            placed = true;
-                            moved = true;
-                            break;
-                        }
-                    }
-                }
-                if !placed {
-                    modules[module_index].slots[slot_index].label_x_mm = origin.0;
-                    modules[module_index].slots[slot_index].label_y_mm = origin.1;
+                if try_nearby_label_pose(modules, module_index, slot_index, wires) {
+                    moved = true;
                 }
             }
         }
