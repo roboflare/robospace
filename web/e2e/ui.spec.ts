@@ -118,12 +118,11 @@ test("default board shows the live plant, both views, and a refused power-on", a
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
-  await expect(header.getByRole("button", { name: "Stop" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Stop" })).toHaveCount(0);
 
   await header.getByRole("button", { name: "Start guest board" }).click({ force: true });
   await expect(page.locator("pre.serial")).toContainText("simulation board is missing");
-  await header.getByRole("button", { name: "Stop" }).click({ force: true });
-  await expect(page.locator("pre.serial")).toContainText("No serial output yet");
+  await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

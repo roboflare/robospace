@@ -272,6 +272,8 @@ function chooseLocale(event: Event) {
   if (value === "en" || value === "zh") applyLocale(value as Locale);
 }
 
+const guestOn = computed(() => (snap.value?.guest ?? "off") !== "off");
+
 async function board(action: "up" | "down") {
   const response = await fetch("/api/board", {
     method: "POST",
@@ -280,6 +282,10 @@ async function board(action: "up" | "down") {
   });
   const text = await response.text();
   notice.value = response.ok ? "" : text;
+}
+
+async function toggleBoard() {
+  await board(guestOn.value ? "down" : "up");
 }
 
 function loop() {
@@ -337,8 +343,9 @@ onUnmounted(() => {
         <option v-for="item in localeNames" :key="item.id" :value="item.id">{{ item.label }}</option>
       </select>
     </label>
-    <button @click="board('up')">{{ t("startBoard") }}</button>
-    <button @click="board('down')">{{ t("stopBoard") }}</button>
+    <button :class="{ active: guestOn }" @click="toggleBoard">
+      {{ guestOn ? t("stopBoard") : t("startBoard") }}
+    </button>
   </header>
   <main>
     <section>
