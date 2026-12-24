@@ -1,0 +1,13 @@
+# Keep the Docker build context lean. The image copies Cargo manifests, crates,
+# configs and web sources; everything else is noise or a secret.
+
+**/target
+**/node_modules
+web/dist
+.git
+.github
+*.md
+.env
+**/*.rs.bk
+web/test-results
+web/playwright-report

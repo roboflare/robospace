@@ -1,0 +1,77 @@
+# RoboSpace — docker-compose deployment.
+#
+# One service: `robospace serve` plus the Vue UI. The process runs the ngspice
+# deck, the MuJoCo plant, and (when asked) the QEMU aarch64 Ubuntu guest.
+# Meshes, PCB STEP files and the cloud image stay in a named volume under
+# ~/.cache/robospace; they are not in the image.
+#
+# Build & run — two equivalent flows (the service keeps `image:
+# roboflare/robospace`, so both share the same image name):
+#
+#   A) Build manually, then `up` (reuses the pre-built image):
+#        docker build --network=host \
+#          --build-arg BUILD_PROXY=http://127.0.0.1:7897 \
+#          -f Dockerfile -t roboflare/robospace .
+#        docker compose up
+#
+#   B) Let compose build + run in one shot:
+#        export BUILD_PROXY=http://127.0.0.1:7897   # optional; empty = direct
+#        docker compose up --build
+#
+# `BUILD_PROXY` / `CARGO_MIRROR` / `APT_MIRROR` / `NPM_REGISTRY` are passed as
+# build args (see the `build:` block) and may come from the shell environment
+# or a local `.env` file. `BUILD_PROXY` is empty by default => the build uses a
+# direct internet connection. `network: host` (Linux only) lets the build
+# container reach a host-side proxy on 127.0.0.1. `CARGO_MIRROR` is empty by
+# default => cargo talks to index.crates.io.
+#
+# Then open http://127.0.0.1:8770  (ROBOSPACE_PORT).
+#
+# After the container is healthy:
+#   docker compose exec robospace robospace assets fetch roboto-origin
+#   docker compose exec robospace robospace assets fetch boards
+#   docker compose exec robospace robospace board fetch
+# The page can start the guest; `board exec` SSHes to 127.0.0.1:2222 *inside*
+# the container. Host SSH to the guest uses the published 2222 port.
+
+services:
+  robospace:
+    image: roboflare/robospace
+    build:
+      context: .
+      dockerfile: Dockerfile
+      network: host
+      args:
+        BUILD_PROXY: ${BUILD_PROXY:-}
+        CARGO_MIRROR: ${CARGO_MIRROR:-}
+        APT_MIRROR: ${APT_MIRROR:-mirrors.aliyun.com}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      # Do not inherit the host shell's HTTP_PROXY: a loopback URL such as
+      # http://127.0.0.1:7897 is the container itself. Set a container-reachable
+      # proxy here when asset downloads need one.
+      HTTP_PROXY: ${ROBOSPACE_HTTP_PROXY:-}
+      HTTPS_PROXY: ${ROBOSPACE_HTTPS_PROXY:-}
+    volumes:
+      # Description meshes, PCB STEP files, Ubuntu image and SSH key.
+      # uid 10001 inside the image owns this directory.
+      - robospace-cache:/home/robospace/.cache/robospace
+    # Direct access to the UI and API. Bound to loopback by default: copying
+    # this template must not expose the control surface to the LAN. Set
+    # ROBOSPACE_BIND_HOST=0.0.0.0 only when another host really needs it.
+    ports:
+      - "${ROBOSPACE_BIND_HOST:-127.0.0.1}:${ROBOSPACE_PORT:-8770}:8770"
+      # Guest SSH (`board exec` from the host). Same loopback default.
+      - "${ROBOSPACE_BIND_HOST:-127.0.0.1}:${ROBOSPACE_SSH_PORT:-2222}:2222"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8770/api/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+volumes:
+  robospace-cache:
