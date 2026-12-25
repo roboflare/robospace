@@ -58,12 +58,12 @@
 - 🧠 **板端 CAN 到达前由 PD 保持** — 电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。
 - 🚌 **四路 CAN** — `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
 - 📊 **实时面板** — 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。
-- 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可换成中文，选择记在浏览器里。
+- 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可在 English 和中文之间切换，选择记在浏览器里。
 - 🐋 **仿真 RDK X5** — QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作机器人。
 - 🎮 **手柄** — 页面读取 Gamepad API，把帧发到 `/api/joy`。本机 Linux 若有 `/dev/input/js*` 且页面未在上报，主机直接读。客人机中继创建 `Microsoft X-Box 360 pad`，Humble 的 `joy_node` 走标准映射。USB 手柄不透传进 QEMU。
 - 📦 **下载的资产** — 网格、PCB STEP 和 Ubuntu 镜像不进 git。`assets fetch` 和 `board fetch` 把它们拉进缓存。设置了 `HTTPS_PROXY` 或 `HTTP_PROXY` 时，这些下载会走代理。回环地址不经过代理。
 - 🐳 **Compose 镜像** — `roboflare/robospace` 托管同一套界面，跑 ngspice 与 MuJoCo，并可启动 QEMU 客人机。网格、STEP 和 Ubuntu 镜像留在缓存卷。
-- ✅ **CI** — GitHub Actions 跑格式检查、lint、串行单测、行覆盖率 100% 门槛、Vue 构建、Playwright e2e，以及 Linux、Windows 和 macOS 上的桌面编译。
+- ✅ **CI** — GitHub Actions 跑格式检查、lint、串行单测、行覆盖率 100% 门槛、Vue 构建、Playwright e2e，以及 Linux 上的桌面编译。
 
 > **主机边界：** 主机进程不链接 ROS，也不跑 ONNX。它们留在客人机里。
 
@@ -85,7 +85,7 @@
 
 ![robospace 数据流](./dataflow_cn.png)
 
-YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、`can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。`can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。Master ID = CAN ID + 16。
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、`can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。`can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。Master ID = CAN ID + 16。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -205,7 +205,7 @@ sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils 
 
 ### 2. 网页
 
-网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可换成中文，选择记在浏览器里。构建一次后由 `serve` 托管：
+网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可在 English 和中文之间切换，选择记在浏览器里。构建一次后由 `serve` 托管：
 
 ```bash
 npm --prefix web install
@@ -221,14 +221,14 @@ npm --prefix web run build
 cargo run -p robospace-desktop
 ```
 
-安装包是 Ubuntu `.deb`、Windows `.msi` 和 macOS `.dmg`。在对应系统上打包：
+安装包是 Ubuntu `.deb`。在 Ubuntu 上打包：
 
 ```bash
 cargo install tauri-cli --version "^2" --locked
 cargo tauri build --config crates/desktop/tauri.conf.json
 ```
 
-Ubuntu 需要 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev` 和 `patchelf`。Windows 用 WebView2，macOS 用 WKWebView。`.msi` 和 `.dmg` 要在各自的系统上生成；配置里三个目标都列着。
+Ubuntu 需要 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev` 和 `patchelf`。
 
 ### 4. 容器
 
@@ -309,14 +309,14 @@ docker compose up
 | `coverage` | 先测 `cargo llvm-cov --workspace --all-features -- --test-threads=1` 并上传 `lcov.info`，再要求每一行源码都被执行（`--fail-under-lines 100`）。门槛失败时仍上传 lcov 报告。 |
 | `web` | `npm --prefix web ci` 和 `npm --prefix web run build`。 |
 | `e2e` | Playwright Chromium 针对四套 `robospace serve`：默认网表、三合一示例、背面开关断开、单独 RDK X5。作业跑的命令与本地 `npm --prefix web run test:e2e` 相同。 |
-| `desktop` | 在 Ubuntu、Windows 和 macOS 上对 `robospace-desktop` 做 clippy 和测试。 |
+| `desktop` | 在 Ubuntu 上对 `robospace-desktop` 做 clippy 和测试。 |
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) 在创建 GitHub release 时运行。Linux 构建先做格式检查、lint 和测试。Linux 测试失败时，归档、安装包和镜像都不会发布。Windows 和 macOS 仍会编译并打包 CLI。
+[`.github/workflows/release.yml`](.github/workflows/release.yml) 在创建 GitHub release 时运行。Linux 构建先做格式检查、lint 和测试。Linux 测试失败时，归档、安装包和镜像都不会发布。
 
 | 交付物 | 发布内容 |
 |---|---|
-| CLI 归档 | `robospace_<version>_linux_x86_64.tar.gz`、`linux_arm64`、`windows_x86_64.zip`、`macos`。 |
-| 桌面安装包 | Ubuntu `.deb`（在 ubuntu-22.04 上构建）、Windows `.msi`、macOS `.dmg`。 |
+| CLI 归档 | `robospace_<version>_linux_x86_64.tar.gz`、`linux_arm64`。 |
+| 桌面安装包 | Ubuntu `.deb`（在 ubuntu-22.04 上构建）。 |
 | 容器镜像 | linux/amd64 与 linux/arm64，在 DockerHub、GHCR 和 Quay 上合成一份清单。冒烟作业拉取已发布镜像并检查 `/api/health`。 |
 
 发布镜像构建会清空 `APT_MIRROR`、`NPM_REGISTRY`、`CARGO_MIRROR` 和 `BUILD_PROXY`，让 runner 走公共的 Debian、npm 和 crates.io 端点。DockerHub 与 Quay 需要 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 和 `QUAY_USERNAME` / `QUAY_TOKEN`。GHCR 使用 `GITHUB_TOKEN`。
@@ -376,8 +376,8 @@ axum 托管界面和这些路由：
 - 不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
 - 电路是集总平均模型：电阻、电容可选、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
-- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。每台电机带状态指示灯：失能红灯、使能绿灯、欠压红灯闪烁。
-- `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路二维是板面俯视，三维是工作室光。有缓存时三维画出这些模型。RDK 的 STEP 里已有的插座不再叠盒子；HDMI、四个 USB 3 和三合一板上的接插件在该 STEP 里没有实体，仍画简易体。没有缓存时板体仍是盒子，接插件位置不变，并说明需要这条命令。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。RDK X5 与三合一板之间的连线从接插件引出后，沿折线绕过板框。各条连线各走各的通道。图上不标注导线名称和电流，电流留在状态区。接插件名称紧邻各自接插件，并与该接插件对齐，间距均匀；两段文字会重叠时上下错开，长名称可以折成两行。
+- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并说明需要 `robospace assets fetch roboto-origin`。每台电机带状态指示灯：失能红灯、使能绿灯、欠压红灯闪烁。
+- `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路二维是板面俯视，三维是工作室光。有缓存时三维画出这些模型。RDK 的 STEP 里已有的插座不再叠盒子；HDMI、四个 USB 3 和三合一板上的接插件在该 STEP 里没有实体，仍画简易体。没有缓存时板体仍是盒子，接插件位置不变，并说明需要 `robospace assets fetch boards`。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。RDK X5 与三合一板之间的连线从接插件引出后，沿折线绕过板框。各条连线各走各的通道。图上不标注导线名称和电流，电流留在状态区。接插件名称紧邻各自接插件，并与该接插件对齐，间距均匀；两段文字会重叠时上下错开，长名称可以折成两行。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -385,8 +385,8 @@ axum 托管界面和这些路由：
 
 | 文档 | 用途 |
 |---|---|
-| [`README.md`](./README.md) | 本页的英文版。 |
-| [`README_cn.md`](./README_cn.md) | 简体中文对照。 |
+| [`README.md`](./README.md) | 英文页。 |
+| [`README_cn.md`](./README_cn.md) | 简体中文页。 |
 | [`AGENTS.md`](./AGENTS.md) | 工程入口、布局与约定。 |
 | [`requirements.md`](./requirements.md) | 功能需求与验收。 |
 | [`task.md`](./task.md) | 实施清单。 |

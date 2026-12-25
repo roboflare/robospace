@@ -58,12 +58,12 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 - 🧠 **PD hold until board CAN** — motors power up disabled. Until a joint is enabled and the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. Disable returns that joint to hold.
 - 🚌 **Four CAN buses** — `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID is CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus with the Master ID.
 - 📊 **Live panels** — while the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. It also shows whether a gamepad is connected, where the frames come from, and the official button map. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault.
-- 🖥️ **Web and desktop** — Vue 3 + Three.js in `web/`, served by axum. The desktop app is a Tauri window around that same UI on `127.0.0.1`. The page opens in English; a language menu switches to 中文 and the browser keeps that choice.
+- 🖥️ **Web and desktop** — Vue 3 + Three.js in `web/`, served by axum. The desktop app is a Tauri window around that same UI on `127.0.0.1`. The page opens in English; a language menu switches between English and 中文 and the browser keeps that choice.
 - 🐋 **Simulated RDK X5** — QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, `/dev/ttyUSB0`, and a virtual Xbox pad. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. After `./tools/start_robot.sh`, an XInput pad on the operator computer drives the robot with the official button map.
 - 🎮 **Gamepad** — the page reads the Gamepad API and posts frames to `/api/joy`. On Linux the host can also read `/dev/input/js*` when the page is not already sending. The guest relay creates `Microsoft X-Box 360 pad` so Humble `joy_node` keeps the standard mapping. USB pads are not passed through to QEMU.
 - 📦 **Downloaded assets** — meshes, PCB STEP files and the Ubuntu image stay out of git. `assets fetch` and `board fetch` pull them into the cache. Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is not sent through the proxy.
 - 🐳 **Compose image** — `roboflare/robospace` serves the same UI, runs ngspice and MuJoCo, and can boot the QEMU guest. Meshes, STEP files and the Ubuntu image stay on a cache volume.
-- ✅ **CI** — GitHub Actions runs format, lint, serial unit tests, a 100% line-coverage gate, the Vue build, Playwright e2e, and desktop compiles on Linux, Windows and macOS.
+- ✅ **CI** — GitHub Actions runs format, lint, serial unit tests, a 100% line-coverage gate, the Vue build, Playwright e2e, and a Linux desktop compile.
 
 > **Host boundary:** the host process does not link ROS or ONNX. Those stay in the guest.
 
@@ -205,7 +205,7 @@ sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils 
 
 ### 2. Web UI
 
-The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace, and a language menu switches between English and 中文. The browser keeps that choice. Build it once so `serve` can host it:
+The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace on the left, and a language menu switches between English and 中文. The browser keeps that choice. Build it once so `serve` can host it:
 
 ```bash
 npm --prefix web install
@@ -221,14 +221,14 @@ The desktop app is a Tauri window around that same UI. It binds the server on `1
 cargo run -p robospace-desktop
 ```
 
-Installers are Ubuntu `.deb`, Windows `.msi`, and macOS `.dmg`. Build the one for the machine you are on:
+The installer is an Ubuntu `.deb`. Build it on Ubuntu:
 
 ```bash
 cargo install tauri-cli --version "^2" --locked
 cargo tauri build --config crates/desktop/tauri.conf.json
 ```
 
-Ubuntu needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `patchelf`. Windows uses WebView2. macOS uses WKWebView. A `.msi` or `.dmg` is produced on that operating system; this repo's config lists all three targets.
+Ubuntu needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `patchelf`.
 
 ### 4. Container
 
@@ -309,14 +309,14 @@ docker compose up
 | `coverage` | Measures `cargo llvm-cov --workspace --all-features -- --test-threads=1`, uploads `lcov.info`, then fails unless every source line is executed (`--fail-under-lines 100`). The lcov report is uploaded even when the gate fails. |
 | `web` | `npm --prefix web ci` and `npm --prefix web run build`. |
 | `e2e` | Playwright Chromium against four `robospace serve` processes: default deck, tri-in-one example, open rear switch, and lone RDK X5. The job runs the same `npm --prefix web run test:e2e` command as a local checkout. |
-| `desktop` | Clippy and tests for `robospace-desktop` on Ubuntu, Windows and macOS. |
+| `desktop` | Clippy and tests for `robospace-desktop` on Ubuntu. |
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs when a GitHub release is created. Linux builds format, lint and test first. A failing Linux test run publishes neither archives, installers nor images. Windows and macOS still compile and package the CLI.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs when a GitHub release is created. Linux builds format, lint and test first. A failing Linux test run publishes neither archives, installers nor images.
 
 | Deliverable | What is published |
 |---|---|
-| CLI archives | `robospace_<version>_linux_x86_64.tar.gz`, `linux_arm64`, `windows_x86_64.zip`, `macos`. |
-| Desktop installers | Ubuntu `.deb` (built on ubuntu-22.04), Windows `.msi`, macOS `.dmg`. |
+| CLI archives | `robospace_<version>_linux_x86_64.tar.gz`, `linux_arm64`. |
+| Desktop installers | Ubuntu `.deb` (built on ubuntu-22.04). |
 | Container images | linux/amd64 and linux/arm64, merged into one manifest on DockerHub, GHCR and Quay. A smoke job pulls the published image and checks `/api/health`. |
 
 Release image builds clear `APT_MIRROR`, `NPM_REGISTRY`, `CARGO_MIRROR` and `BUILD_PROXY` so the runners use the public Debian, npm and crates.io endpoints. DockerHub and Quay need `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` and `QUAY_USERNAME` / `QUAY_TOKEN`. GHCR uses `GITHUB_TOKEN`.
@@ -376,8 +376,8 @@ axum serves the UI and these routes:
 - Not the vendor 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
 - Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
-- With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says so. Each motor carries a status LED: red disabled, green enabled, blinking red on undervoltage.
-- `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 2D view is a board top view; the 3D view uses studio lighting. With the cache, 3D draws those models. RDK sockets that are already in the STEP are not covered by a second box; HDMI, the four USB 3 ports, and the tri-in-one connectors still get stand-in bodies because that STEP does not contain them. Without the cache the board body stays a box, the connectors stay in place, and the page says so. The battery stays a box. Those coordinates are view placement, not a fabrication drawing. Wires between the RDK X5 and the tri-in-one board leave each connector and follow a polyline around the board outlines. Each wire keeps its own lane. The diagram does not caption the wires; link current stays in the status area. Connector names sit next to their connectors with an even gap, aligned with that connector. When two names would overlap, the view staggers them or wraps a long name onto two lines.
+- With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says that `robospace assets fetch roboto-origin` is needed. Each motor carries a status LED: red disabled, green enabled, blinking red on undervoltage.
+- `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 2D view is a board top view; the 3D view uses studio lighting. With the cache, 3D draws those models. RDK sockets that are already in the STEP are not covered by a second box; HDMI, the four USB 3 ports, and the tri-in-one connectors still get stand-in bodies because that STEP does not contain them. Without the cache the board body stays a box, the connectors stay in place, and the page says that `robospace assets fetch boards` is needed. The battery stays a box. Those coordinates are view placement, not a fabrication drawing. Wires between the RDK X5 and the tri-in-one board leave each connector and follow a polyline around the board outlines. Each wire keeps its own lane. The diagram does not caption wire names or currents; link current stays in the status area. Connector names sit next to their connectors with an even gap, aligned with that connector. When two names would overlap, the view staggers them vertically, and a long name can wrap onto two lines.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -385,8 +385,8 @@ axum serves the UI and these routes:
 
 | Document | Purpose |
 |---|---|
-| [`README.md`](./README.md) | This page, English. |
-| [`README_cn.md`](./README_cn.md) | Simplified Chinese mirror. |
+| [`README.md`](./README.md) | English page. |
+| [`README_cn.md`](./README_cn.md) | Simplified Chinese page. |
 | [`AGENTS.md`](./AGENTS.md) | Engineering entry, layout and conventions. |
 | [`requirements.md`](./requirements.md) | Functional requirements and acceptance. |
 | [`task.md`](./task.md) | Implementation checklist. |

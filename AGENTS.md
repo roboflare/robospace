@@ -20,7 +20,7 @@
 | `crates/desktop` | Tauri 桌面壳，`robospace-desktop`。窗口打开本机 axum |
 | `web/` | Vue 3 + Three.js。Playwright e2e 在 `web/e2e/` |
 | `Dockerfile` / `docker-compose.yml` | 多阶段镜像：Vue、`robospace serve`、libngspice、MuJoCo、QEMU 客人机。网格、STEP 和 Ubuntu 镜像留在缓存卷 |
-| `.github/workflows/ci.yml` | fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、三平台桌面编译 |
+| `.github/workflows/ci.yml` | fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、Linux 桌面编译 |
 | `.github/workflows/release.yml` | CLI 归档、桌面安装包、DockerHub / GHCR / Quay 多架构镜像 |
 
 缓存不进 git：描述包在 `~/.cache/robospace/assets/roboto-origin/<commit 前 12 位>`，板卡 STEP 在 `~/.cache/robospace/assets/boards`，客人机镜像和 SSH 钥匙在 `~/.cache/robospace/board`。

@@ -26,7 +26,7 @@
 
 **容器。** 镜像构建 Vue 界面和 `robospace`，运行时带 libngspice、QEMU 和客人机固件。网格、PCB STEP 和 Ubuntu 镜像留在缓存卷。compose 默认把界面和客人机 SSH 发布在回环地址。
 
-**质量。** workspace 单测串行执行。CI 要求每一行 Rust 源码都被执行，构建网页，对四套 `serve` 进程跑 Playwright，并在 Linux、Windows 和 macOS 上编译桌面壳。
+**质量。** workspace 单测串行执行。CI 要求每一行 Rust 源码都被执行，构建网页，对四套 `serve` 进程跑 Playwright，并在 Linux 上编译桌面壳。
 
 ## 快速开始
 
@@ -56,8 +56,8 @@ docker compose up --build
 
 ## 打包与部署
 
-- CLI 归档：linux x86_64、linux arm64、Windows、macOS。
-- 桌面安装包：Ubuntu `.deb`、Windows `.msi`、macOS `.dmg`。
+- CLI 归档：linux x86_64、linux arm64。
+- 桌面安装包：Ubuntu `.deb`。
 - 容器镜像 `roboflare/robospace` 发布到 DockerHub、`ghcr.io/roboflare/robospace` 和 `quay.io/roboflare/robospace`，标签含版本与 `latest`，并保留按架构拆开的标签。
 
 ## 局限
@@ -91,6 +91,8 @@ docker compose up --build
 - 增加架构图和数据流图。
 - 提供 compose 镜像，用于 `serve`、ngspice、MuJoCo 和 QEMU 客人机。
 - 增加 CI：串行单测、行覆盖率 100% 门禁、Playwright e2e、桌面编译。增加发布流水线：CLI 归档、桌面安装包、多架构镜像。
+- 发布流水线发布 Linux CLI 归档和 Ubuntu `.deb`。
+- CI 在 Linux 上编译桌面壳。
 - 把 XInput 手柄桥进客人机，做成虚拟 Xbox 手柄，让 `joy_node` 和 `start_robot.sh` 能操作 ROBOTO ORIGIN。
 
 ### v0.2.0 — 2026-12-17

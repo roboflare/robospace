@@ -28,7 +28,7 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 | FR-10 | Web 同时给出电路 2D/3D 和运动 2D/3D，并显示仿真板开关机、串口尾部和 SSH 地址。内核启动完成后，串口进入 Ubuntu 命令行，可输入命令或运行仿真程序。界面默认英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言下拉框不带“语言”二字，选择记在浏览器里。页头右侧用一个按钮切换仿真板启动和关闭。电路 2D 是板面俯视，3D 是工作室光，两者用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线用折线绕过板面，不从板上穿过。各条连线互不重叠，也不覆盖接插件文字。导线上不标注名称和电流。接插件文字紧邻对应接插件，并与该接插件在水平或竖直方向对齐，保持均匀间距，彼此不重叠；挤在一起时上下错开，长名称可以折成两行。电路面板列出各板轨电压和连线电流；电源接插件旁的电压按该口所在轨读取。电路 3D 在缓存齐全时画 RDK X5 和三合一板的官方 PCB 模型；RDK 的 STEP 里已有的插座不再叠盒子，HDMI 和四个 USB 3 仍画简易体。三合一板的 STEP 是裸板，接插件仍画简易体。缺失 STEP 时板体仍是盒子，接插件位置不变。电池没有公开模型，继续用盒子。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者和绕组电流。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。运动面板显示手柄是否连接、来源和官方按键说明；未检测到手柄时提示把 XInput 手柄接到操作者电脑，并先拨动摇杆、按 LT/RT 清死区。不做屏幕虚拟手柄。 |
 | FR-11 | RDK X5 与三合一板把 `can0`–`can3` 关联到 ROBOTO ORIGIN 全部 23 个电机。默认 `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。USB-CAN 接到三合一板时用这块板的映射，否则用 RDK 的映射。两份映射必须一致，缺关节、重复关节或未知关节都拒绝启动。 |
 | FR-12 | ROBOTO ORIGIN 为每台电机配置 CAN ID 和 Master ID，且 Master ID = CAN ID + 16。默认左腿 1–6，右腿 7–12，腰 13，左臂 14–18，右臂 19–23。命令按 `(channel, can_id)` 进关节；反馈回到该电机所在通道，帧 ID 为 Master ID。同一条 CAN 上 CAN ID 与 Master ID 各自唯一。 |
-| FR-13 | 桌面应用是 Tauri 系统 WebView。`robospace-desktop` 在本机 axum 上打开同一套 Vue 界面。安装包目标是 Ubuntu `.deb`、Windows `.msi`、macOS `.dmg`。 |
+| FR-13 | 桌面应用是 Tauri 系统 WebView。`robospace-desktop` 在本机 axum 上打开同一套 Vue 界面。安装包目标是 Ubuntu `.deb`。 |
 | FR-14 | CLI 提供 `run`、`serve`、`doctor`、`elaborate`、`assets fetch roboto-origin\|boards`、`board fetch\|up\|exec`。`serve` 默认听 `127.0.0.1:8770`。`/api/health` 报告植物模型、电路后端、仿真板和 ngspice。`POST /api/joy` 接收一帧手柄。`doctor` 报告手柄桥端口。客人机串口日志跟随最新输出滚到底。没有物理手柄时仿真照常运行。 |
 | FR-15 | 容器镜像构建 Vue 与 `robospace`，运行时带 libngspice、MuJoCo 和 QEMU 客人机。compose 服务名与镜像名都是 `roboflare/robospace`。网格、STEP 和 Ubuntu 镜像留在 `~/.cache/robospace` 对应的缓存卷。compose 默认把 8770 和客人机 SSH 2222 绑在宿主机回环。发布时同一镜像推到 DockerHub、GHCR 和 Quay，标签含版本与 `latest`，并做 `/api/health` 冒烟。 |
 
@@ -38,7 +38,7 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 - 不做开关级功率级，不做 PCB 走线。
 - 主机不链接 ROS 2，不跑 ONNX。部署树装在客人机里。
 - 主机不跑 `joy_node`，不发 `/cmd_vel`，不解析策略。不把 USB 手柄透传进 QEMU 或容器。电机使能和推理状态机仍由客人机里的官方程序响应手柄。
-- 桌面应用是 Tauri 系统 WebView（Ubuntu WebKitGTK、Windows WebView2、macOS WKWebView），不是 egui。窗口打开本机 axum 上的同一套 Vue 界面。
+- 桌面应用是 Tauri 系统 WebView（Ubuntu WebKitGTK），不是 egui。窗口打开本机 axum 上的同一套 Vue 界面。
 - 不做录制、bench、真机 agent。
 - 容器镜像不内置网格、PCB STEP 和 Ubuntu 云镜像。
 

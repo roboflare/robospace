@@ -2,11 +2,9 @@ name: Release
 
 # A release publishes three deliverables:
 #
-# 1. The `robospace` CLI archive for linux x86_64, linux arm64, Windows and
-#    macOS (job `build`).
-# 2. Desktop installers from the Tauri shell (job `desktop`) on the three
-#    platforms users install: linux-x86_64 `.deb`, windows-x86_64 `.msi`,
-#    macos-latest `.dmg`. They are attached to the GitHub release.
+# 1. The `robospace` CLI archive for linux x86_64 and linux arm64 (job `build`).
+# 2. The Tauri desktop installer for linux-x86_64 `.deb` (job `desktop`).
+#    It is attached to the GitHub release.
 # 3. One container image for linux/amd64 + linux/arm64 (jobs `images` and
 #    `images-merge`), published to three registries under the same name
 #    compose already uses:
@@ -28,8 +26,8 @@ name: Release
 #    job pulls the published image and checks `/api/health`.
 #
 # `desktop` needs `build`, so a failing test run never publishes an installer.
-# Linux tests run only on the Linux CLI row: the spice mock is a `.so` and
-# several helpers are Unix-only. Other platforms still compile and package.
+# Both CLI rows run format, clippy and tests: the spice mock is a `.so` and
+# several helpers are Unix-only.
 #
 # The Ubuntu `.deb` is built on ubuntu-22.04 so it links the WebKitGTK 4.1 that
 # Tauri 2 requires and still starts on that Ubuntu release.
@@ -67,19 +65,9 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-22.04
             asset_os: linux_x86_64
-            archive: tar.gz
-          - name: windows-x86_64
-            os: windows-latest
-            asset_os: windows_x86_64
-            archive: zip
           - name: linux-arm64
             os: ubuntu-24.04-arm
             asset_os: linux_arm64
-            archive: tar.gz
-          - name: macos
-            os: macos-latest
-            asset_os: macos
-            archive: tar.gz
     steps:
       - uses: actions/checkout@v6
         with:
@@ -99,7 +87,6 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Install Linux libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -120,26 +107,18 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        if: runner.os == 'Linux'
         run: cargo test --workspace -- --test-threads=1
 
       - name: Test (all features)
-        if: runner.os == 'Linux'
         run: cargo test --workspace --all-features -- --test-threads=1
-
-      - name: Build
-        if: runner.os != 'Linux'
-        run: cargo build --workspace
 
       - name: Build release binary
         run: cargo build --release -p robospace --locked
 
-      - name: Package release archive (Unix)
-        if: matrix.archive == 'tar.gz'
+      - name: Package release archive
         shell: bash
         env:
           TAG_NAME: ${{ github.event.release.tag_name }}
@@ -151,18 +130,6 @@ jobs:
           tar -czf "$ARCHIVE_NAME" -C target/release "$BIN_NAME"
           echo "ASSET_PATH=$ARCHIVE_NAME" >> "$GITHUB_ENV"
 
-      - name: Package release archive (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-          ASSET_OS: ${{ matrix.asset_os }}
-        run: |
-          $version = $env:TAG_NAME.TrimStart('v')
-          $archiveName = "robospace_${version}_$($env:ASSET_OS).zip"
-          Compress-Archive -Path "target/release/$($env:BIN_NAME).exe" -DestinationPath $archiveName -Force
-          Add-Content -Path $env:GITHUB_ENV -Value "ASSET_PATH=$archiveName"
-
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
@@ -171,24 +138,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
   desktop:
-    name: Desktop installer (${{ matrix.name }})
+    name: Desktop installer (linux-x86_64)
     needs: build
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            os: ubuntu-22.04
-            bundle: deb
-          - name: windows-x86_64
-            os: windows-latest
-            bundle: msi
-          - name: macos-latest
-            os: macos-latest
-            bundle: dmg
     steps:
       - uses: actions/checkout@v6
         with:
@@ -205,7 +159,6 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Install Linux libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -224,31 +177,27 @@ jobs:
 
       - name: Build desktop bundle
         shell: bash
-        env:
-          # Unsigned Apple Silicon downloads are otherwise treated as damaged.
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: |
           set -euo pipefail
-          # Prebuild the UI, then skip the `sh` hook so Windows does not depend
-          # on a POSIX shell for `beforeBuildCommand`.
+          # Prebuild the UI, then skip the `beforeBuildCommand` hook so the
+          # bundle step does not rebuild the frontend.
           npm --prefix web run build
           cargo tauri build \
             --config crates/desktop/tauri.conf.json \
             --config '{"build":{"beforeBuildCommand":""}}' \
-            --bundles "${{ matrix.bundle }}"
+            --bundles deb
 
       - name: Collect installer
         shell: bash
         env:
           TAG_NAME: ${{ github.event.release.tag_name }}
-          BUNDLE: ${{ matrix.bundle }}
         run: |
           set -euo pipefail
           VERSION="${TAG_NAME#v}"
           shopt -s nullglob
-          files=(target/release/bundle/"$BUNDLE"/*."$BUNDLE")
+          files=(target/release/bundle/deb/*.deb)
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "No .$BUNDLE installer in target/release/bundle/$BUNDLE" >&2
+            echo "No .deb installer in target/release/bundle/deb" >&2
             ls -la target/release/bundle || true
             exit 1
           fi

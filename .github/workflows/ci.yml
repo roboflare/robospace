@@ -7,8 +7,7 @@ name: CI
 # helpers are Unix-only, so that job is the one that executes `cargo test`.
 # `coverage` re-runs the suite under `cargo-llvm-cov` and fails unless every
 # source line is executed. `web` builds the Vue UI. `e2e` drives the Playwright
-# suite against `robospace serve`. `desktop` compiles the Tauri shell on Linux,
-# Windows and macOS.
+# suite against `robospace serve`. `desktop` compiles the Tauri shell on Linux.
 
 on:
   push:
@@ -191,12 +190,8 @@ jobs:
           if-no-files-found: ignore
 
   desktop:
-    name: desktop compile (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    name: desktop compile (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
@@ -213,7 +208,6 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Install Linux libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \

@@ -26,7 +26,7 @@ This note describes the simulator's delivered capabilities and current limits.
 
 **Container.** The image builds the Vue UI and `robospace`, then ships libngspice, QEMU, and the guest firmware. Meshes, PCB STEP files, and the Ubuntu image stay on a cache volume. Compose publishes the UI and guest SSH on loopback by default.
 
-**Quality.** Workspace unit tests run serially. CI fails unless every Rust source line is executed, builds the web UI, runs the Playwright suite against four `serve` processes, and compiles the desktop shell on Linux, Windows, and macOS.
+**Quality.** Workspace unit tests run serially. CI fails unless every Rust source line is executed, builds the web UI, runs the Playwright suite against four `serve` processes, and compiles the desktop shell on Linux.
 
 ## Getting started
 
@@ -56,8 +56,8 @@ Host packages: `libngspice0`, `qemu-system-arm`, `qemu-efi-aarch64`, `cloud-imag
 
 ## Packages and deployment
 
-- CLI archives: linux x86_64, linux arm64, Windows, macOS.
-- Desktop installers: Ubuntu `.deb`, Windows `.msi`, macOS `.dmg`.
+- CLI archives: linux x86_64, linux arm64.
+- Desktop installers: Ubuntu `.deb`.
 - Container image `roboflare/robospace` on DockerHub, `ghcr.io/roboflare/robospace`, and `quay.io/roboflare/robospace`, tagged with the release and `latest`, plus per-architecture tags.
 
 ## Known limitations
@@ -91,6 +91,8 @@ Changes after `v0.2.0`, including the current tree:
 - Add architecture and data-flow diagrams.
 - Ship a compose image for `serve`, ngspice, MuJoCo, and the QEMU guest.
 - Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and multi-arch images.
+- Publish Linux CLI archives and the Ubuntu `.deb` from the release workflow.
+- Compile the desktop shell on Linux in CI.
 - Bridge an XInput pad into the guest as a virtual Xbox controller so `joy_node` and `start_robot.sh` can drive ROBOTO ORIGIN.
 
 ### v0.2.0 — 2026-12-17
