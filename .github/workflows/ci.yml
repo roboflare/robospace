@@ -117,6 +117,7 @@ jobs:
       # gate should still leave the artifact behind.
       - name: measure
         run: |
+          cargo llvm-cov clean --workspace
           cargo llvm-cov --workspace --all-features \
             --lcov --output-path lcov.info -- --test-threads=1
 
@@ -129,7 +130,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: gate
-        run: cargo llvm-cov report --workspace --fail-under-lines 100
+        run: cargo llvm-cov report --workspace --show-missing-lines --fail-under-lines 100
 
   web:
     name: web build

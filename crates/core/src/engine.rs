@@ -691,14 +691,20 @@ mod tests {
     fn hinge_xml() -> String {
         let mut bodies = String::new();
         let mut motors = String::new();
+        let mut meshes = String::new();
         for name in crate::joints::JOINT_NAMES {
+            // Sphere geoms keep MuJoCo loadable; mesh geoms make scene() emit
+            // `/api/assets/meshes/*.STL` the same way the cached rpo.xml does.
             bodies.push_str(&format!(
-                "<body name=\"{name}_link\" pos=\"0 0 0.02\"><joint name=\"{name}\" type=\"hinge\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\"0.01\" mass=\"0.1\"/></body>"
+                "<body name=\"{name}_link\" pos=\"0 0 0.02\"><joint name=\"{name}\" type=\"hinge\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\"0.01\" mass=\"0.1\"/><geom type=\"mesh\" mesh=\"{name}_link\"/></body>"
             ));
             motors.push_str(&format!("<motor name=\"{name}\" joint=\"{name}\"/>"));
+            meshes.push_str(&format!(
+                "<mesh name=\"{name}_link\" vertex=\"0 0 0  0.01 0 0  0 0.01 0  0 0 0.01\"/>"
+            ));
         }
         format!(
-            "<mujoco><option timestep=\"0.002\"/><worldbody><body name=\"root\" pos=\"0 0 0.5\">{bodies}</body></worldbody><actuator>{motors}</actuator></mujoco>"
+            "<mujoco><option timestep=\"0.002\"/><asset>{meshes}</asset><worldbody><body name=\"root\" pos=\"0 0 0.5\">{bodies}</body></worldbody><actuator>{motors}</actuator></mujoco>"
         )
     }
 
@@ -800,6 +806,11 @@ mod tests {
         std::fs::write(&mjcf, hinge_xml()).unwrap();
         let loaded = Engine::open(load_system(&config()).unwrap(), false).unwrap();
         assert_eq!(loaded.scene().mesh_status, "loaded");
+        assert!(loaded
+            .scene()
+            .meshes
+            .iter()
+            .any(|mesh| mesh.url.ends_with("left_knee_joint_link.STL")));
         assert!(loaded
             .snapshot()
             .bodies
