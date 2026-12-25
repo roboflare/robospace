@@ -100,6 +100,15 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod tests {
     use super::*;
 
+    fn restore_env(saved: &[(&str, Option<std::ffi::OsString>)]) {
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+
     #[test]
     fn loopback_and_no_proxy_skip_the_proxy() {
         let list = "example.com,.githubusercontent.com";
@@ -134,12 +143,7 @@ mod tests {
         std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
         assert!(proxy_for("https://raw.githubusercontent.com/LICENSE").is_some());
         let _ = get("https://raw.githubusercontent.com/LICENSE");
-        for (name, value) in saved {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
+        restore_env(&saved);
     }
 
     #[test]
@@ -168,12 +172,12 @@ mod tests {
         std::env::remove_var("NO_PROXY");
         std::env::set_var("no_proxy", "example.com");
         assert!(bypassed("example.com"));
-        for (name, value) in saved {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
+        restore_env(&saved);
+        restore_env(&[(
+            "ROBOSPACE_HTTP_RESTORE",
+            Some(std::ffi::OsString::from("kept")),
+        )]);
+        restore_env(&[("ROBOSPACE_HTTP_RESTORE", None)]);
     }
 
     #[test]

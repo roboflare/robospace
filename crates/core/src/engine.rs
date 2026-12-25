@@ -771,6 +771,10 @@ mod tests {
             .modules
             .iter()
             .any(|module| module.id == "battery" && module.model_url.is_none()));
+        assert!(loaded
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("board models: verified")));
     }
 
     #[test]
