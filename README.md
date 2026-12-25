@@ -106,7 +106,7 @@ YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN I
 | **`web/`** | Vue 3 + Three.js circuit and motion views. |
 | **`Dockerfile` / `docker-compose.yml`** | Multi-stage image for `serve`, ngspice, MuJoCo and the QEMU guest. Cache volume holds meshes, STEP files and the Ubuntu image. |
 | **`.github/workflows/ci.yml`** | Format, lint, serial tests, 100% line coverage, web build, Playwright e2e, desktop compiles. |
-| **`.github/workflows/release.yml`** | CLI archives, desktop installers, and multi-arch images on DockerHub, GHCR and Quay. |
+| **`.github/workflows/release.yml`** | CLI archives, desktop installers, and linux/amd64 images on DockerHub, GHCR and Quay. |
 
 > **Ownership boundary:** after a motor is enabled and a board MIT command arrives, the built-in PD no longer claims that joint.
 
@@ -274,7 +274,7 @@ docker compose exec robospace robospace board fetch
 
 The page can start the guest after the image is cached. Host SSH to the guest uses the published `2222` port; `board exec` inside the container talks to `127.0.0.1:2222`. The image health check is `GET /api/health`. Compose does not pass `/dev/kvm` into the container, so the guest boots with TCG unless that device is added.
 
-Published tags are `roboflare/robospace`, `ghcr.io/roboflare/robospace` and `quay.io/roboflare/robospace`, each with the release tag, `latest`, and per-architecture tags (`<tag>-amd64`, `<tag>-arm64`):
+Published tags are `roboflare/robospace`, `ghcr.io/roboflare/robospace` and `quay.io/roboflare/robospace`, each with the release tag and `latest`. The published image is linux/amd64:
 
 ```bash
 docker pull roboflare/robospace:latest
@@ -315,9 +315,9 @@ docker compose up
 
 | Deliverable | What is published |
 |---|---|
-| CLI archives | `robospace_<version>_linux_x86_64.tar.gz`, `linux_arm64`. |
+| CLI archives | `robospace_<version>_linux_x86_64.tar.gz`. |
 | Desktop installers | Ubuntu `.deb` (built on ubuntu-22.04). |
-| Container images | linux/amd64 and linux/arm64, merged into one manifest on DockerHub, GHCR and Quay. A smoke job pulls the published image and checks `/api/health`. |
+| Container images | linux/amd64 on DockerHub, GHCR and Quay. A smoke job pulls the published image and checks `/api/health`. |
 
 Release image builds clear `APT_MIRROR`, `NPM_REGISTRY`, `CARGO_MIRROR` and `BUILD_PROXY` so the runners use the public Debian, npm and crates.io endpoints. DockerHub and Quay need `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` and `QUAY_USERNAME` / `QUAY_TOKEN`. GHCR uses `GITHUB_TOKEN`.
 
@@ -394,7 +394,7 @@ axum serves the UI and these routes:
 | [`Dockerfile`](./Dockerfile) | Multi-stage image for the Vue UI, `robospace serve`, ngspice, MuJoCo and the QEMU guest. |
 | [`docker-compose.yml`](./docker-compose.yml) | Container serve, cache volume and loopback ports. |
 | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | Format, lint, tests, coverage, web, e2e and desktop gates. |
-| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | CLI archives, desktop installers and multi-arch images. |
+| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | CLI archives, desktop installers and linux/amd64 images. |
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

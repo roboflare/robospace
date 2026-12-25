@@ -29,7 +29,7 @@
 - [x] Tauri 桌面壳：`robospace-desktop` 在本机 axum 上打开同一套界面。安装包目标是 Ubuntu `.deb`。
 - [x] 容器：多阶段 `Dockerfile` 与 `docker-compose.yml`。镜像跑 `serve`、ngspice、MuJoCo 和 QEMU 客人机。缓存卷保存网格、STEP 和 Ubuntu 镜像。compose 默认把 8770 和 2222 绑在回环。
 - [x] 架构图与数据流图：`arch.png` / `arch_cn.png`、`dataflow.png` / `dataflow_cn.png`。
-- [x] CI：fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、Linux 桌面编译。发布流水线产出 CLI 归档、桌面安装包，并把多架构镜像推到 DockerHub、GHCR 和 Quay。
+- [x] CI：fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、Linux 桌面编译。发布流水线产出 CLI 归档、桌面安装包，并把 linux/amd64 镜像推到 DockerHub、GHCR 和 Quay。
 - [x] 单测：默认网表、三合一板互连、错误连线、CAN 接管、QEMU 参数、MuJoCo 铰链。workspace 行覆盖率 100%。
 - [x] e2e：默认系统、三合一示例、开关断开、单独 RDK、中英文、电路平移缩放、快照流、手柄说明和 HTTP API。
 

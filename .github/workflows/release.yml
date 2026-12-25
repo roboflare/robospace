@@ -2,31 +2,28 @@ name: Release
 
 # A release publishes three deliverables:
 #
-# 1. The `robospace` CLI archive for linux x86_64 and linux arm64 (job `build`).
+# 1. The `robospace` CLI archive for linux x86_64 (job `build`).
 # 2. The Tauri desktop installer for linux-x86_64 `.deb` (job `desktop`).
 #    It is attached to the GitHub release.
-# 3. One container image for linux/amd64 + linux/arm64 (jobs `images` and
-#    `images-merge`), published to three registries under the same name
-#    compose already uses:
+# 3. One container image for linux/amd64 (job `images`), published to three
+#    registries under the same name compose already uses:
 #
 #      roboflare/robospace:<tag>            (DockerHub, default registry)
 #      ghcr.io/roboflare/robospace:<tag>
 #      quay.io/roboflare/robospace:<tag>
 #
-#    plus `:latest`. Each architecture builds natively (ubuntu-latest for
-#    amd64, ubuntu-24.04-arm for arm64) and pushes `<tag>-<arch>`;
-#    `images-merge` stitches the pair into one multi-arch manifest. The
-#    per-arch tags stay published so a single platform can be pinned.
+#    plus `:latest`. The image builds on ubuntu-latest and is pushed with
+#    the release tag and `latest`.
 #
 #    The image is built with empty `APT_MIRROR`, `NPM_REGISTRY`,
 #    `CARGO_MIRROR` and `BUILD_PROXY` so runners use deb.debian.org,
 #    registry.npmjs.org and index.crates.io instead of the local defaults in
 #    the Dockerfile. Image failures are fatal and `images` needs `build`, so
-#    a failing test run never publishes anything. A post-merge `images-smoke`
+#    a failing test run never publishes anything. A post-push `images-smoke`
 #    job pulls the published image and checks `/api/health`.
 #
 # `desktop` needs `build`, so a failing test run never publishes an installer.
-# Both CLI rows run format, clippy and tests: the spice mock is a `.so` and
+# The CLI job runs format, clippy and tests: the spice mock is a `.so` and
 # several helpers are Unix-only.
 #
 # The Ubuntu `.deb` is built on ubuntu-22.04 so it links the WebKitGTK 4.1 that
@@ -54,20 +51,10 @@ env:
 
 jobs:
   build:
-    name: Build & Test (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+    name: Build & Test (linux-x86_64)
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            os: ubuntu-22.04
-            asset_os: linux_x86_64
-          - name: linux-arm64
-            os: ubuntu-24.04-arm
-            asset_os: linux_arm64
     steps:
       - uses: actions/checkout@v6
         with:
@@ -122,11 +109,10 @@ jobs:
         shell: bash
         env:
           TAG_NAME: ${{ github.event.release.tag_name }}
-          ASSET_OS: ${{ matrix.asset_os }}
         run: |
           set -euo pipefail
           VERSION="${TAG_NAME#v}"
-          ARCHIVE_NAME="robospace_${VERSION}_${ASSET_OS}.tar.gz"
+          ARCHIVE_NAME="robospace_${VERSION}_linux_x86_64.tar.gz"
           tar -czf "$ARCHIVE_NAME" -C target/release "$BIN_NAME"
           echo "ASSET_PATH=$ARCHIVE_NAME" >> "$GITHUB_ENV"
 
@@ -211,19 +197,13 @@ jobs:
           files: ${{ env.ASSET_PATH }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
-  # Native runners instead of QEMU: the image compiles the workspace and the
-  # Vue UI inside Docker, which is far too slow under emulation.
   images:
-    name: Image (${{ matrix.arch }})
+    name: Image (linux/amd64)
     needs: build
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write # GHCR push
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
     steps:
       - name: Checkout the release tag
         uses: actions/checkout@v6
@@ -274,12 +254,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push (${{ matrix.arch }})
+      - name: Build and push (linux/amd64)
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
-          platforms: linux/${{ matrix.arch }}
+          platforms: linux/amd64
           push: true
           # Blank the local mirror defaults so GitHub runners use the public
           # Debian, npm and crates.io endpoints.
@@ -288,14 +268,15 @@ jobs:
             NPM_REGISTRY=
             CARGO_MIRROR=
             BUILD_PROXY=
-          cache-from: type=gha,scope=robospace-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=robospace-${{ matrix.arch }}
-          # Per-arch tags only, always under the release tag so an image stays
-          # traceable; `images-merge` publishes `<tag>` and `latest`.
+          cache-from: type=gha,scope=robospace-amd64
+          cache-to: type=gha,mode=max,scope=robospace-amd64
           tags: |
-            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
-            quay.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
-            ghcr.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}-${{ matrix.arch }}
+            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE }}:latest
+            quay.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+            quay.io/${{ env.IMAGE }}:latest
+            ghcr.io/${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ env.IMAGE }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.title=robospace
@@ -304,68 +285,11 @@ jobs:
             org.opencontainers.image.revision=${{ steps.meta.outputs.commit }}
             org.opencontainers.image.created=${{ steps.meta.outputs.created }}
 
-  # Combines the two per-arch images into one manifest list, so a plain
-  # `docker pull <image>:<tag>` resolves to the caller's platform. This needs
-  # both architectures to have pushed; a single failure leaves only the per-arch
-  # tags behind and fails the release loudly.
-  images-merge:
-    name: Merge the multi-arch manifest
-    needs: images
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write # GHCR push
-    steps:
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to DockerHub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Login to Quay.io
-        uses: docker/login-action@v3
-        with:
-          registry: quay.io
-          username: ${{ secrets.QUAY_USERNAME }}
-          password: ${{ secrets.QUAY_TOKEN }}
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Merge per-arch manifests
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          if [ -z "$TAG_NAME" ]; then
-            echo "::error::Release carries no tag; refusing to publish untraceable manifests." >&2
-            exit 1
-          fi
-
-          # Empty registry = DockerHub (the default), so the same loop covers
-          # all three destinations.
-          for registry in "" "quay.io/" "ghcr.io/"; do
-            ref="${registry}${IMAGE}"
-            docker buildx imagetools create \
-              -t "${ref}:${TAG_NAME}" \
-              -t "${ref}:latest" \
-              "${ref}:${TAG_NAME}-amd64" \
-              "${ref}:${TAG_NAME}-arm64"
-            echo "Merged ${ref}:${TAG_NAME} and ${ref}:latest from ${TAG_NAME}-amd64 / ${TAG_NAME}-arm64"
-          done
-
-  # Pull the merged DockerHub image once and ask `/api/health`. A published
+  # Pull the published DockerHub image once and ask `/api/health`. A published
   # image that cannot serve fails the release instead of shipping untested.
   images-smoke:
     name: Smoke robospace image
-    needs: images-merge
+    needs: images
     runs-on: ubuntu-latest
     steps:
       - name: Login to DockerHub

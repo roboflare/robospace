@@ -106,7 +106,7 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 | **`web/`** | Vue 3 + Three.js 电路与运动视图。 |
 | **`Dockerfile` / `docker-compose.yml`** | 多阶段镜像，用于 `serve`、ngspice、MuJoCo 和 QEMU 客人机。缓存卷保存网格、STEP 和 Ubuntu 镜像。 |
 | **`.github/workflows/ci.yml`** | 格式、lint、串行测试、行覆盖率 100%、网页构建、Playwright e2e、桌面编译。 |
-| **`.github/workflows/release.yml`** | CLI 归档、桌面安装包，以及 DockerHub、GHCR 和 Quay 上的多架构镜像。 |
+| **`.github/workflows/release.yml`** | CLI 归档、桌面安装包，以及 DockerHub、GHCR 和 Quay 上的 linux/amd64 镜像。 |
 
 > **所有权边界：** 电机使能且板端 MIT 命令到达后，内置 PD 不再抢该关节。
 
@@ -274,7 +274,7 @@ docker compose exec robospace robospace board fetch
 
 镜像缓存就绪后，页面可以启动客人机。宿主机 SSH 进客人机走已发布的 `2222` 端口；容器内的 `board exec` 访问 `127.0.0.1:2222`。镜像健康检查是 `GET /api/health`。compose 不把 `/dev/kvm` 传入容器，因此客人机走 TCG，除非另行加上该设备。
 
-已发布标签是 `roboflare/robospace`、`ghcr.io/roboflare/robospace` 和 `quay.io/roboflare/robospace`，各自带版本标签、`latest`，以及按架构拆开的标签（`<tag>-amd64`、`<tag>-arm64`）：
+已发布标签是 `roboflare/robospace`、`ghcr.io/roboflare/robospace` 和 `quay.io/roboflare/robospace`，各自带版本标签和 `latest`。发布镜像是 linux/amd64：
 
 ```bash
 docker pull roboflare/robospace:latest
@@ -315,9 +315,9 @@ docker compose up
 
 | 交付物 | 发布内容 |
 |---|---|
-| CLI 归档 | `robospace_<version>_linux_x86_64.tar.gz`、`linux_arm64`。 |
+| CLI 归档 | `robospace_<version>_linux_x86_64.tar.gz`。 |
 | 桌面安装包 | Ubuntu `.deb`（在 ubuntu-22.04 上构建）。 |
-| 容器镜像 | linux/amd64 与 linux/arm64，在 DockerHub、GHCR 和 Quay 上合成一份清单。冒烟作业拉取已发布镜像并检查 `/api/health`。 |
+| 容器镜像 | linux/amd64，发布到 DockerHub、GHCR 和 Quay。冒烟作业拉取已发布镜像并检查 `/api/health`。 |
 
 发布镜像构建会清空 `APT_MIRROR`、`NPM_REGISTRY`、`CARGO_MIRROR` 和 `BUILD_PROXY`，让 runner 走公共的 Debian、npm 和 crates.io 端点。DockerHub 与 Quay 需要 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 和 `QUAY_USERNAME` / `QUAY_TOKEN`。GHCR 使用 `GITHUB_TOKEN`。
 
@@ -394,7 +394,7 @@ axum 托管界面和这些路由：
 | [`Dockerfile`](./Dockerfile) | 多阶段镜像，构建 Vue 界面、`robospace serve`、ngspice、MuJoCo 和 QEMU 客人机。 |
 | [`docker-compose.yml`](./docker-compose.yml) | 容器托管、缓存卷和回环端口。 |
 | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | 格式、lint、测试、覆盖率、网页、e2e 和桌面门禁。 |
-| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | CLI 归档、桌面安装包和多架构镜像。 |
+| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | CLI 归档、桌面安装包和 linux/amd64 镜像。 |
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

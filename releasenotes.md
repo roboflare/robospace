@@ -56,9 +56,9 @@ Host packages: `libngspice0`, `qemu-system-arm`, `qemu-efi-aarch64`, `cloud-imag
 
 ## Packages and deployment
 
-- CLI archives: linux x86_64, linux arm64.
+- CLI archives: linux x86_64.
 - Desktop installers: Ubuntu `.deb`.
-- Container image `roboflare/robospace` on DockerHub, `ghcr.io/roboflare/robospace`, and `quay.io/roboflare/robospace`, tagged with the release and `latest`, plus per-architecture tags.
+- Container image `roboflare/robospace` on DockerHub, `ghcr.io/roboflare/robospace`, and `quay.io/roboflare/robospace`, tagged with the release and `latest`. The published image is linux/amd64.
 
 ## Known limitations
 
@@ -90,7 +90,7 @@ Changes after `v0.2.0`, including the current tree:
 - Keep the serial log pinned to the latest boot output. After login, open an Ubuntu shell on that console.
 - Add architecture and data-flow diagrams.
 - Ship a compose image for `serve`, ngspice, MuJoCo, and the QEMU guest.
-- Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and multi-arch images.
+- Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and linux/amd64 images.
 - Publish Linux CLI archives and the Ubuntu `.deb` from the release workflow.
 - Compile the desktop shell on Linux in CI.
 - Bridge an XInput pad into the guest as a virtual Xbox controller so `joy_node` and `start_robot.sh` can drive ROBOTO ORIGIN.

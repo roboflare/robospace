@@ -56,9 +56,9 @@ docker compose up --build
 
 ## 打包与部署
 
-- CLI 归档：linux x86_64、linux arm64。
+- CLI 归档：linux x86_64。
 - 桌面安装包：Ubuntu `.deb`。
-- 容器镜像 `roboflare/robospace` 发布到 DockerHub、`ghcr.io/roboflare/robospace` 和 `quay.io/roboflare/robospace`，标签含版本与 `latest`，并保留按架构拆开的标签。
+- 容器镜像 `roboflare/robospace` 发布到 DockerHub、`ghcr.io/roboflare/robospace` 和 `quay.io/roboflare/robospace`，标签含版本与 `latest`。发布镜像是 linux/amd64。
 
 ## 局限
 
@@ -90,7 +90,7 @@ docker compose up --build
 - 串口日志跟随最新启动输出。登录后，该控制台进入 Ubuntu shell。
 - 增加架构图和数据流图。
 - 提供 compose 镜像，用于 `serve`、ngspice、MuJoCo 和 QEMU 客人机。
-- 增加 CI：串行单测、行覆盖率 100% 门禁、Playwright e2e、桌面编译。增加发布流水线：CLI 归档、桌面安装包、多架构镜像。
+- 增加 CI：串行单测、行覆盖率 100% 门禁、Playwright e2e、桌面编译。增加发布流水线：CLI 归档、桌面安装包、linux/amd64 镜像。
 - 发布流水线发布 Linux CLI 归档和 Ubuntu `.deb`。
 - CI 在 Linux 上编译桌面壳。
 - 把 XInput 手柄桥进客人机，做成虚拟 Xbox 手柄，让 `joy_node` 和 `start_robot.sh` 能操作 ROBOTO ORIGIN。
