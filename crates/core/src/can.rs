@@ -13,9 +13,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::dm::{self, DmLimits, MitCommand};
+use crate::joints::JOINT_COUNT;
 use crate::model::{default_motor_bindings, MotorBinding};
 
 pub const FRAME_LEN: usize = 12;
+
+/// Switched 48 V below this is treated as the open-switch 0 V rail.
+pub const MOTOR_RAIL_LIVE_V: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct CanFrame {
@@ -34,6 +38,8 @@ pub struct CanBridge {
     bindings: Vec<MotorBinding>,
     lookup: HashMap<(u8, u16), usize>,
     commands: Mutex<HashMap<usize, JointCommand>>,
+    err: Mutex<Vec<u8>>,
+    rail_down: AtomicBool,
     feedback: Mutex<Vec<u8>>,
     generation: AtomicU64,
     stop: AtomicBool,
@@ -55,6 +61,8 @@ impl CanBridge {
             bindings,
             lookup,
             commands: Mutex::new(HashMap::new()),
+            err: Mutex::new(vec![dm::ERR_DISABLED; JOINT_COUNT]),
+            rail_down: AtomicBool::new(false),
             feedback: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -78,12 +86,27 @@ impl CanBridge {
     }
 
     pub fn apply(&self, frame: CanFrame) {
-        if dm::is_service_frame(&frame.data) {
-            return;
-        }
         let Some(&index) = self.lookup.get(&(frame.channel, frame.id)) else {
             return;
         };
+        if frame.data == dm::CMD_ENABLE {
+            self.enable(index);
+            return;
+        }
+        if frame.data == dm::CMD_DISABLE {
+            self.disable(index);
+            return;
+        }
+        if frame.data == dm::CMD_CLEAR_ERROR {
+            self.clear_error(index);
+            return;
+        }
+        if dm::is_service_frame(&frame.data) {
+            return;
+        }
+        if !self.ready(index) {
+            return;
+        }
         let command = dm::decode_mit(&frame.data, DmLimits::for_joint(index));
         self.commands.lock().expect("can commands").insert(
             index,
@@ -102,10 +125,41 @@ impl CanBridge {
             .cloned()
     }
 
+    pub fn err(&self, index: usize) -> u8 {
+        self.err
+            .lock()
+            .expect("can err")
+            .get(index)
+            .copied()
+            .unwrap_or(dm::ERR_DISABLED)
+    }
+
+    pub fn ready(&self, index: usize) -> bool {
+        self.err(index) == dm::ERR_ENABLED
+    }
+
     pub fn taken(&self, index: usize) -> bool {
-        self.command(index)
-            .map(|command| command.from_board)
-            .unwrap_or(false)
+        self.ready(index)
+            && self
+                .command(index)
+                .map(|command| command.from_board)
+                .unwrap_or(false)
+    }
+
+    /// Record whether the motor 48 V rail is known to be down.
+    ///
+    /// `None` means the voltage is unknown, so the previous rail state stays.
+    /// A live rail does not clear a latched undervoltage; `0xFB` does that.
+    pub fn note_motor_rail(&self, voltage_v: Option<f64>) {
+        let Some(voltage) = voltage_v else {
+            return;
+        };
+        if voltage < MOTOR_RAIL_LIVE_V {
+            self.rail_down.store(true, Ordering::Relaxed);
+            self.trip_undervoltage();
+        } else {
+            self.rail_down.store(false, Ordering::Relaxed);
+        }
     }
 
     pub fn feedback_bytes(&self) -> Vec<u8> {
@@ -123,6 +177,7 @@ impl CanBridge {
                 torques.get(index).copied().unwrap_or(0.0),
                 limits,
                 binding.can_id,
+                self.err(index),
             );
             bytes.push(binding.channel);
             bytes.push(0);
@@ -151,6 +206,49 @@ impl CanBridge {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn enable(&self, index: usize) {
+        if self.err(index) >= dm::ERR_UNDERVOLTAGE {
+            return;
+        }
+        self.set_err(index, dm::ERR_ENABLED);
+    }
+
+    fn disable(&self, index: usize) {
+        if self.err(index) >= dm::ERR_UNDERVOLTAGE {
+            return;
+        }
+        self.set_err(index, dm::ERR_DISABLED);
+        self.drop_command(index);
+    }
+
+    fn clear_error(&self, index: usize) {
+        if self.rail_down.load(Ordering::Relaxed) {
+            self.set_err(index, dm::ERR_UNDERVOLTAGE);
+        } else {
+            self.set_err(index, dm::ERR_DISABLED);
+        }
+        self.drop_command(index);
+    }
+
+    fn trip_undervoltage(&self) {
+        let mut err = self.err.lock().expect("can err");
+        for slot in err.iter_mut() {
+            *slot = dm::ERR_UNDERVOLTAGE;
+        }
+        drop(err);
+        self.commands.lock().expect("can commands").clear();
+    }
+
+    fn set_err(&self, index: usize, value: u8) {
+        if let Some(slot) = self.err.lock().expect("can err").get_mut(index) {
+            *slot = value;
+        }
+    }
+
+    fn drop_command(&self, index: usize) {
+        self.commands.lock().expect("can commands").remove(&index);
     }
 }
 
@@ -200,8 +298,9 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn service_frames_are_ignored_and_a_client_round_trips() {
+    fn service_frames_drive_enable_and_a_client_round_trips() {
         let bridge = CanBridge::new();
+        assert_eq!(bridge.err(0), dm::ERR_DISABLED);
         bridge.inject(0, 99, CMD_ENABLE);
         bridge.inject(0, 99, CMD_DISABLE);
         bridge.inject(0, 99, CMD_SET_ZERO);
@@ -209,12 +308,22 @@ mod tests {
         bridge.inject(0, 99, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(bridge.command(0).is_none());
         bridge.inject(0, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(!bridge.taken(3));
+        bridge.inject(0, motor_id(3), CMD_SET_ZERO);
+        bridge.inject(0, motor_id(3), CMD_ENABLE);
+        assert_eq!(bridge.err(3), dm::ERR_ENABLED);
+        assert!(!bridge.taken(3));
+        bridge.inject(0, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(bridge.taken(3));
         bridge.inject(1, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(bridge.taken(3));
         assert!(!bridge.taken(9));
+        bridge.inject(1, motor_id(9), CMD_ENABLE);
         bridge.inject(1, motor_id(9), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(bridge.taken(9));
+        bridge.inject(1, motor_id(9), CMD_DISABLE);
+        assert_eq!(bridge.err(9), dm::ERR_DISABLED);
+        assert!(!bridge.taken(9));
         bridge.stage_for_test(
             1,
             MitCommand {
@@ -227,6 +336,27 @@ mod tests {
             false,
         );
         assert!(!bridge.taken(1));
+        bridge.note_motor_rail(None);
+        assert_eq!(bridge.err(3), dm::ERR_ENABLED);
+        bridge.note_motor_rail(Some(48.0));
+        assert_eq!(bridge.err(3), dm::ERR_ENABLED);
+        bridge.note_motor_rail(Some(0.0));
+        assert_eq!(bridge.err(3), dm::ERR_UNDERVOLTAGE);
+        assert!(!bridge.taken(3));
+        bridge.inject(0, motor_id(3), CMD_ENABLE);
+        assert_eq!(bridge.err(3), dm::ERR_UNDERVOLTAGE);
+        bridge.inject(0, motor_id(3), CMD_DISABLE);
+        assert_eq!(bridge.err(3), dm::ERR_UNDERVOLTAGE);
+        bridge.inject(0, motor_id(3), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(!bridge.taken(3));
+        bridge.inject(0, motor_id(3), CMD_CLEAR_ERROR);
+        assert_eq!(bridge.err(3), dm::ERR_UNDERVOLTAGE);
+        bridge.note_motor_rail(Some(48.0));
+        assert_eq!(bridge.err(3), dm::ERR_UNDERVOLTAGE);
+        bridge.inject(0, motor_id(3), CMD_CLEAR_ERROR);
+        assert_eq!(bridge.err(3), dm::ERR_DISABLED);
+        assert_eq!(bridge.err(99), dm::ERR_DISABLED);
+        bridge.set_err(99, dm::ERR_ENABLED);
 
         let held = TcpListener::bind("0.0.0.0:0").unwrap();
         let busy = held.local_addr().unwrap().port();
@@ -247,6 +377,7 @@ mod tests {
         assert_eq!(frames.len(), JOINT_COUNT * FRAME_LEN);
         assert_eq!(frames[0], 0);
         assert_eq!(u16::from_le_bytes([frames[2], frames[3]]), 17);
+        assert_eq!(frames[4], 0x01);
         let right_knee = 9 * FRAME_LEN;
         assert_eq!(frames[right_knee], 1);
         assert_eq!(

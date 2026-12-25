@@ -33,6 +33,8 @@ pub struct JointState {
     /// `hold` until a CAN command arrives, then `board`.
     pub owner: String,
     pub current_a: Option<f32>,
+    /// Damiao ERR nibble: 0 disabled, 1 enabled, 9 undervoltage.
+    pub err: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +50,8 @@ pub struct BodyPose {
     pub name: String,
     pub position: [f32; 3],
     pub rotation: [f32; 9],
+    /// Joint driven at this body origin, if the body is a motor link.
+    pub joint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

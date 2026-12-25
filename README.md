@@ -55,9 +55,9 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 
 - 🔌 **Default electrical deck** — D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
 - 🤖 **ROBOTO ORIGIN motion** — fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
-- 🧠 **PD hold until board CAN** — until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
+- 🧠 **PD hold until board CAN** — motors power up disabled. Until a joint is enabled and the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. Disable returns that joint to hold.
 - 🚌 **Four CAN buses** — `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID is CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus with the Master ID.
-- 📊 **Live panels** — while the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound.
+- 📊 **Live panels** — while the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault.
 - 🖥️ **Web and desktop** — Vue 3 + Three.js in `web/`, served by axum. The desktop app is a Tauri window around that same UI on `127.0.0.1`. The page opens in English; a language menu switches to 中文 and the browser keeps that choice.
 - 🐋 **Simulated RDK X5** — QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, and `/dev/ttyUSB0`. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5.
 - 📦 **Downloaded assets** — meshes, PCB STEP files and the Ubuntu image stay out of git. `assets fetch` and `board fetch` pull them into the cache. Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is not sent through the proxy.
@@ -80,11 +80,11 @@ The diagram shows the CLI, web UI and desktop over axum and `robospace-core`. Th
 
 ### Data flow
 
-A run starts from system YAML, elaborates the SPICE deck and CAN maps, then ticks the engine. Hold PD owns each joint until a Damiao MIT frame arrives. Snapshots fan out to the web/desktop UI and to CLI `run`.
+A run starts from system YAML, elaborates the SPICE deck and CAN maps, then ticks the engine. Hold PD owns each joint until that motor is enabled and a Damiao MIT frame arrives. Snapshots fan out to the web/desktop UI and to CLI `run`.
 
 ![robospace data flow](./dataflow.png)
 
-YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, `can0`–`can3` and `/dev/ttyUSB0`; ROS 2 and ONNX stay there. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame and sets owner `board`. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, and emits HIPNUC HI81. The snapshot carries joints, rails, link currents, guest phase, serial tail and SSH, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table and the serial console. CLI `run` prints a JSON summary after the requested duration. `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. Master ID = CAN ID + 16.
+YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, `can0`–`can3` and `/dev/ttyUSB0`; ROS 2 and ONNX stay there. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame after enable and sets owner `board`. The 3D view shows each motor LED from the Damiao ERR nibble. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, and emits HIPNUC HI81. The snapshot carries joints, rails, link currents, guest phase, serial tail and SSH, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table and the serial console. CLI `run` prints a JSON summary after the requested duration. `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. Master ID = CAN ID + 16.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -107,7 +107,7 @@ YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN I
 | **`.github/workflows/ci.yml`** | Format, lint, serial tests, 100% line coverage, web build, Playwright e2e, desktop compiles. |
 | **`.github/workflows/release.yml`** | CLI archives, desktop installers, and multi-arch images on DockerHub, GHCR and Quay. |
 
-> **Ownership boundary:** after a board CAN command arrives, the built-in PD no longer claims that joint.
+> **Ownership boundary:** after a motor is enabled and a board MIT command arrives, the built-in PD no longer claims that joint.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -335,7 +335,7 @@ Release image builds clear `APT_MIRROR`, `NPM_REGISTRY`, `CARGO_MIRROR` and `BUI
 
 Default CAN IDs are left leg 1–6, right leg 7–12, waist 13, left arm 14–18, right arm 19–23. Master ID = CAN ID + 16. On one CAN bus, CAN IDs and Master IDs are each unique. The two board maps must match; a missing joint, a duplicate joint or an unknown joint refuses to start.
 
-Until the guest sends a Damiao MIT frame, owner is `hold`. The first CAN command for a joint sets owner to `board`.
+Motors power up disabled (ERR 0, red LED). Enable (`0xFC`) sets ERR 1 and the green LED. Disable (`0xFD`) returns ERR 0 and the red LED. MIT frames are ignored until that motor is enabled. After enable, the first MIT command for a joint sets owner to `board`. If the tri-in-one `switched48` rail is known and near 0 V, every motor reports undervoltage (ERR 9) and the LED blinks red. Clear-error (`0xFB`) leaves the motor disabled when the rail is live again.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -374,7 +374,7 @@ axum serves the UI and these routes:
 - Not the vendor 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
 - Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
-- With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says so.
+- With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says so. Each motor carries a status LED: red disabled, green enabled, blinking red on undervoltage.
 - `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 2D view is a board top view; the 3D view uses studio lighting. With the cache, 3D draws those models. RDK sockets that are already in the STEP are not covered by a second box; HDMI, the four USB 3 ports, and the tri-in-one connectors still get stand-in bodies because that STEP does not contain them. Without the cache the board body stays a box, the connectors stay in place, and the page says so. The battery stays a box. Those coordinates are view placement, not a fabrication drawing. Wires between the RDK X5 and the tri-in-one board leave each connector and follow a polyline around the board outlines. Each wire keeps its own lane. The diagram does not caption the wires; link current stays in the status area. Connector names sit next to their connectors with an even gap, aligned with that connector. When two names would overlap, the view staggers them or wraps a long name onto two lines.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>

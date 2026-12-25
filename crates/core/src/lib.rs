@@ -32,7 +32,7 @@ pub use protocol::{GuestPhase, Health, Scene, Snapshot};
 #[cfg(test)]
 mod system_tests {
     use super::*;
-    use crate::dm::{encode_mit, DmLimits, MitCommand};
+    use crate::dm::{encode_mit, DmLimits, MitCommand, CMD_CLEAR_ERROR, CMD_DISABLE, CMD_ENABLE};
     use crate::elaborate::elaborate;
     use crate::joints::{motor_id, JOINT_NAMES};
     use crate::model::{
@@ -66,6 +66,21 @@ mod system_tests {
             .wires
             .iter()
             .any(|wire| wire.id == "usb_can" && wire.kind == "data"));
+        assert!(engine
+            .snapshot()
+            .joints
+            .iter()
+            .all(|joint| joint.err == 0 && joint.owner == "hold"));
+        assert!(engine
+            .snapshot()
+            .bodies
+            .iter()
+            .any(|body| body.joint.as_deref() == Some("left_knee_joint")));
+        assert!(engine
+            .snapshot()
+            .bodies
+            .iter()
+            .any(|body| body.joint.is_none()));
     }
 
     #[test]
@@ -321,11 +336,25 @@ mod system_tests {
         // Reach into the bridge through a command injection by ticking after
         // publishing on the same engine API.
         engine.inject_for_test(0, motor_id(knee), frame);
+        for _ in 0..20 {
+            engine.tick();
+        }
+        assert_eq!(engine.snapshot().joints[knee].owner, "hold");
+        assert_eq!(engine.snapshot().joints[knee].err, 0);
+        #[cfg(not(feature = "mujoco"))]
+        assert!(
+            engine.snapshot().joints[knee].position.abs() < 0.05,
+            "disabled knee should stay held, got {}",
+            engine.snapshot().joints[knee].position
+        );
+        engine.inject_for_test(0, motor_id(knee), CMD_ENABLE);
+        engine.inject_for_test(0, motor_id(knee), frame);
         for _ in 0..80 {
             engine.tick();
         }
         let joint = &engine.snapshot().joints[knee];
         assert_eq!(joint.owner, "board");
+        assert_eq!(joint.err, 1);
         #[cfg(not(feature = "mujoco"))]
         assert!(
             joint.position > 0.15,
@@ -374,11 +403,13 @@ mod system_tests {
             engine.tick();
         }
         assert_eq!(engine.snapshot().joints[knee].owner, "hold");
+        engine.inject_for_test(1, 10, CMD_ENABLE);
         engine.inject_for_test(1, 10, frame);
         for _ in 0..80 {
             engine.tick();
         }
-        let joint = &engine.snapshot().joints[knee];
+        let snap = engine.snapshot();
+        let joint = &snap.joints[knee];
         assert_eq!(joint.owner, "board");
         #[cfg(not(feature = "mujoco"))]
         assert!(
@@ -388,6 +419,70 @@ mod system_tests {
         );
         #[cfg(feature = "mujoco")]
         assert!(joint.position.is_finite());
+        engine.inject_for_test(1, 10, CMD_DISABLE);
+        engine.tick();
+        assert_eq!(engine.snapshot().joints[knee].owner, "hold");
+        assert_eq!(engine.snapshot().joints[knee].err, 0);
+        engine.inject_for_test(1, 10, CMD_ENABLE);
+        engine.stage_for_test(
+            knee,
+            MitCommand {
+                position: 0.0,
+                velocity: 0.0,
+                kp: 0.0,
+                kd: 0.0,
+                torque: 0.0,
+            },
+            false,
+        );
+        engine.tick();
+        assert_eq!(engine.snapshot().joints[knee].owner, "hold");
+        assert_eq!(engine.snapshot().joints[knee].err, 1);
+    }
+
+    #[test]
+    fn motor_undervoltage_follows_the_switched_48v_rail() {
+        let lone = load("examples/rdk_x5_only.yaml");
+        assert!(lone.snapshot().joints.iter().all(|joint| joint.err == 0));
+
+        let _guard = robospace_spice::test_guard();
+        robospace_spice::set_library_override(Some(std::path::PathBuf::new()));
+        let missing = load("examples/tri_one_switch_open.yaml");
+        assert_eq!(missing.snapshot().circuit_backend, "ngspice-missing");
+        assert!(missing.snapshot().joints.iter().all(|joint| joint.err == 0));
+        robospace_spice::set_library_override(None);
+
+        let mut open = load("examples/tri_one_switch_open.yaml");
+        open.tick();
+        let rail = open
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|node| node.module == "tri_one" && node.rail == "switched48")
+            .and_then(|node| node.voltage_v)
+            .expect("switched48 voltage");
+        assert!(
+            rail < 1.0,
+            "open switch rail should be near 0 V, got {rail}"
+        );
+        assert!(open.snapshot().joints.iter().all(|joint| joint.err == 9));
+        open.inject_for_test(1, 10, CMD_ENABLE);
+        open.inject_for_test(1, 10, CMD_CLEAR_ERROR);
+        assert_eq!(open.snapshot().joints[9].err, 9);
+
+        let mock = robospace_spice::compile_mock_library().expect("mock");
+        robospace_spice::set_library_override(Some(mock));
+        std::fs::write(robospace_spice::mock_mode_path(), "vecnull\n").unwrap();
+        let blank = load("default.yaml");
+        assert_eq!(blank.snapshot().circuit_backend, "ngspice");
+        assert!(blank
+            .snapshot()
+            .nodes
+            .iter()
+            .any(|node| node.rail == "switched48" && node.voltage_v.is_none()));
+        assert!(blank.snapshot().joints.iter().all(|joint| joint.err == 0));
+        let _ = std::fs::remove_file(robospace_spice::mock_mode_path());
+        robospace_spice::set_library_override(None);
     }
 
     fn tiny(id: &str, kind: PortKind) -> Board {

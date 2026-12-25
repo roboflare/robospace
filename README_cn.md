@@ -55,9 +55,9 @@
 
 - 🔌 **默认电气网表** — D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
 - 🤖 **ROBOTO ORIGIN 运动** — 固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
-- 🧠 **板端 CAN 到达前由 PD 保持** — 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
+- 🧠 **板端 CAN 到达前由 PD 保持** — 电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。
 - 🚌 **四路 CAN** — `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
-- 📊 **实时面板** — 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。
+- 📊 **实时面板** — 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。
 - 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可换成中文，选择记在浏览器里。
 - 🐋 **仿真 RDK X5** — QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3` 和 `/dev/ttyUSB0`。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。
 - 📦 **下载的资产** — 网格、PCB STEP 和 Ubuntu 镜像不进 git。`assets fetch` 和 `board fetch` 把它们拉进缓存。设置了 `HTTPS_PROXY` 或 `HTTP_PROXY` 时，这些下载会走代理。回环地址不经过代理。
@@ -80,11 +80,11 @@
 
 ### 数据流
 
-一次运行从系统 YAML 开始，展开 SPICE 网表和 CAN 映射，再推进引擎。保持 PD 拥有每个关节，直到达妙 MIT 帧到达。快照分发给网页/桌面界面和命令行 `run`。
+一次运行从系统 YAML 开始，展开 SPICE 网表和 CAN 映射，再推进引擎。保持 PD 拥有每个关节，直到该电机使能且达妙 MIT 帧到达。快照分发给网页/桌面界面和命令行 `run`。
 
 ![robospace 数据流](./dataflow_cn.png)
 
-YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、`can0`–`can3` 和 `/dev/ttyUSB0`；ROS 2 与 ONNX 留在这里。CAN 桥按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，并发出 HIPNUC HI81。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部和 SSH，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表和串口控制台。命令行 `run` 在指定时长后输出 JSON 摘要。`can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。Master ID = CAN ID + 16。
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、`can0`–`can3` 和 `/dev/ttyUSB0`；ROS 2 与 ONNX 留在这里。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，并发出 HIPNUC HI81。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部和 SSH，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表和串口控制台。命令行 `run` 在指定时长后输出 JSON 摘要。`can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。Master ID = CAN ID + 16。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -107,7 +107,7 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 | **`.github/workflows/ci.yml`** | 格式、lint、串行测试、行覆盖率 100%、网页构建、Playwright e2e、桌面编译。 |
 | **`.github/workflows/release.yml`** | CLI 归档、桌面安装包，以及 DockerHub、GHCR 和 Quay 上的多架构镜像。 |
 
-> **所有权边界：** 板端 CAN 命令到达后，内置 PD 不再抢该关节。
+> **所有权边界：** 电机使能且板端 MIT 命令到达后，内置 PD 不再抢该关节。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -335,7 +335,7 @@ docker compose up
 
 默认 CAN ID 为左腿 1–6、右腿 7–12、腰 13、左臂 14–18、右臂 19–23。Master ID = CAN ID + 16。同一条 CAN 上 CAN ID 与 Master ID 各自唯一。两份板卡映射必须一致；缺关节、重复关节或未知关节都拒绝启动。
 
-客人机还没发达妙 MIT 帧时，所有者是 `hold`。某个关节的第一条 CAN 命令把所有者设为 `board`。
+电机上电默认失能（ERR 0，红灯）。使能（`0xFC`）后 ERR 为 1，绿灯。失能（`0xFD`）后回到 ERR 0 和红灯。未使能时忽略 MIT 帧。使能后，某个关节的第一条 MIT 命令把所有者设为 `board`。三合一板 `switched48` 电压已知且接近 0 V 时，全部电机报欠压（ERR 9），指示灯红灯闪烁。清错（`0xFB`）后若电压已恢复，电机保持失能。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -374,7 +374,7 @@ axum 托管界面和这些路由：
 - 不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
 - 电路是集总平均模型：电阻、电容可选、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
-- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。
+- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。每台电机带状态指示灯：失能红灯、使能绿灯、欠压红灯闪烁。
 - `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路二维是板面俯视，三维是工作室光。有缓存时三维画出这些模型。RDK 的 STEP 里已有的插座不再叠盒子；HDMI、四个 USB 3 和三合一板上的接插件在该 STEP 里没有实体，仍画简易体。没有缓存时板体仍是盒子，接插件位置不变，并说明需要这条命令。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。RDK X5 与三合一板之间的连线从接插件引出后，沿折线绕过板框。各条连线各走各的通道。图上不标注导线名称和电流，电流留在状态区。接插件名称紧邻各自接插件，并与该接插件对齐，间距均匀；两段文字会重叠时上下错开，长名称可以折成两行。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>

@@ -73,6 +73,7 @@ export interface JointState {
   torque: number;
   owner: string;
   current_a: number | null;
+  err: number;
 }
 
 export interface LinkSegment {
@@ -85,6 +86,7 @@ export interface BodyPose {
   name: string;
   position: [number, number, number];
   rotation: number[];
+  joint?: string | null;
 }
 
 export interface NodeState {

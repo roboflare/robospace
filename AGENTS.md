@@ -32,7 +32,7 @@
 - 主机不嵌入 ROS 或 ONNX。
 - 网格和 Ubuntu 镜像不进 git。
 - 电路数值要带 `source`。示意坐标不是制造尺寸。
-- 板端 CAN 命令到达后，内置 PD 不再抢该关节。
+- 电机使能后，板端 MIT 命令到达，内置 PD 不再抢该关节。
 - `can0`–`can3` 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。命令按 `(channel, can_id)` 进关节，反馈回到该电机通道的 Master ID。
 
 PCB STEP 同样不进 git，也不打进容器镜像。CLI `serve` 默认听 `127.0.0.1:8770`。容器里听 `0.0.0.0`，compose 默认仍把宿主机端口绑在回环。下载走 `HTTPS_PROXY` / `HTTP_PROXY`。回环地址不经过代理。

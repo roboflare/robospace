@@ -116,6 +116,7 @@ impl Engine {
             pending_external: None,
         };
         engine.solve_circuit();
+        engine.sync_motor_rail();
         Ok(engine)
     }
 
@@ -165,6 +166,7 @@ impl Engine {
             self.t += f64::from(dt);
         }
         self.solve_circuit();
+        self.sync_motor_rail();
         if self.guest.as_mut().is_some_and(|guest| !guest.running()) {
             self.board_down();
         } else if let Some(guest) = self.guest.as_mut() {
@@ -227,14 +229,15 @@ impl Engine {
 
     fn joint_effort(&self, index: usize, name: &str, q: f32, qd: f32) -> (f32, &'static str) {
         let limits = DmLimits::for_joint(index);
-        if self.system.motion.source == MotionSource::Board {
-            if let Some(command) = self.bridge.command(index) {
-                if command.from_board {
-                    let mit = command.command;
-                    let tau =
-                        mit.kp * (mit.position - q) + mit.kd * (mit.velocity - qd) + mit.torque;
-                    return (tau.clamp(-limits.torque, limits.torque), "board");
-                }
+        if self.system.motion.source == MotionSource::Board && self.bridge.ready(index) {
+            if let Some(command) = self
+                .bridge
+                .command(index)
+                .filter(|command| command.from_board)
+            {
+                let mit = command.command;
+                let tau = mit.kp * (mit.position - q) + mit.kd * (mit.velocity - qd) + mit.torque;
+                return (tau.clamp(-limits.torque, limits.torque), "board");
             }
         }
         let target = self.system.motion.pose(name);
@@ -292,6 +295,26 @@ impl Engine {
         }
     }
 
+    fn motor_rail_voltage(&self) -> Option<f64> {
+        if self.circuit_backend != "ngspice" {
+            return None;
+        }
+        let node = self.elaborated.probes.iter().find_map(|probe| {
+            if probe.module.as_deref() == Some("tri_one")
+                && probe.rail.as_deref() == Some("switched48")
+            {
+                probe.node.clone()
+            } else {
+                None
+            }
+        })?;
+        self.voltages.get(&node).copied()
+    }
+
+    fn sync_motor_rail(&self) {
+        self.bridge.note_motor_rail(self.motor_rail_voltage());
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let mut joints = Vec::with_capacity(JOINT_COUNT);
         for (index, name) in JOINT_NAMES.iter().enumerate() {
@@ -309,6 +332,7 @@ impl Engine {
                 torque: self.plant.torques().get(index).copied().unwrap_or(0.0),
                 owner: owner.into(),
                 current_a: self.winding_current.get(name).copied(),
+                err: self.bridge.err(index),
             });
         }
         let nodes = self
@@ -847,6 +871,19 @@ mod tests {
         engine.stage_for_test(
             0,
             MitCommand {
+                position: 0.4,
+                velocity: 0.0,
+                kp: 80.0,
+                kd: 1.0,
+                torque: 0.0,
+            },
+            true,
+        );
+        engine.tick();
+        assert_eq!(engine.snapshot().joints[0].owner, "hold");
+        engine.stage_for_test(
+            0,
+            MitCommand {
                 position: 0.0,
                 velocity: 0.0,
                 kp: 0.0,
@@ -913,6 +950,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(80));
         engine.tick();
         assert_eq!(engine.snapshot().guest, GuestPhase::Ubuntu);
+        engine.inject_for_test(
+            0,
+            crate::joints::motor_id(knee_index()),
+            crate::dm::CMD_ENABLE,
+        );
         engine.inject_for_test(
             0,
             crate::joints::motor_id(knee_index()),

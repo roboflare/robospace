@@ -123,6 +123,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
 
   const motion = panel(page, "Motion");
   await expect(motion.locator("canvas")).toBeVisible();
+  await expect
+    .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"))
+    .toBe(Array.from({ length: 23 }, () => "red").join(","));
   await expect(motion.locator("table")).toContainText("left_thigh_yaw_joint");
   await expect(motion.locator("table")).toContainText("right_knee_joint");
   await expect(motion.locator("table")).toContainText("can1");
@@ -340,7 +343,7 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
 
   const snapshot = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
     t: number;
-    joints: { name: string; owner: string }[];
+    joints: { name: string; owner: string; err: number }[];
     serial_tail: string;
     nodes: { rail: string }[];
     wires: { id: string }[];
@@ -348,6 +351,7 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
   };
   expect(snapshot.joints).toHaveLength(23);
   expect(snapshot.joints.every((joint) => joint.owner === "hold")).toBeTruthy();
+  expect(snapshot.joints.every((joint) => joint.err === 0)).toBeTruthy();
   expect(snapshot.joints[0].name).toBe("left_thigh_yaw_joint");
   expect(snapshot.joints[9].name).toBe("right_knee_joint");
   expect(snapshot.nodes.map((node) => node.rail)).toEqual(
@@ -437,6 +441,19 @@ test("example, open-switch, and lone RDK decks stay on their own ports", async (
   expect(loneDeck).not.toContain("tri_one");
   const loneSnap = await (await request.get(`${LONE_URL}/api/snapshot`)).json();
   expect(loneSnap.joints).toHaveLength(23);
+  expect(loneSnap.joints.every((joint: { err: number }) => joint.err === 0)).toBeTruthy();
+
+  const openSnap = (await (await request.get(`${OPEN_URL}/api/snapshot`)).json()) as {
+    joints: { err: number }[];
+    nodes: { module: string; rail: string; voltage_v: number | null }[];
+    circuit_backend: string;
+  };
+  const openRail = openSnap.nodes.find((node) => node.module === "tri_one" && node.rail === "switched48");
+  if (openRail?.voltage_v != null && openRail.voltage_v < 1) {
+    expect(openSnap.joints.every((joint) => joint.err === 9)).toBeTruthy();
+  } else {
+    expect(openSnap.joints.every((joint) => joint.err === 0)).toBeTruthy();
+  }
 });
 
 test("open switch and lone RDK pages keep the motion table", async ({ page }) => {
@@ -444,6 +461,17 @@ test("open switch and lone RDK pages keep the motion table", async ({ page }) =>
   const circuit = panel(page, "Circuit");
   await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(panel(page, "Motion").locator("table tbody tr")).toHaveCount(23);
+  const openMotion = panel(page, "Motion");
+  await expect(openMotion.locator("canvas")).toBeVisible();
+  const openSnap = await apiJson<{
+    joints: { err: number }[];
+    nodes: { rail: string; voltage_v: number | null }[];
+  }>(page, `${OPEN_URL}/api/snapshot`);
+  const openRail = openSnap.nodes.find((node) => node.rail === "switched48");
+  const openLed = openRail?.voltage_v != null && openRail.voltage_v < 1 ? "red-blink" : "red";
+  await expect
+    .poll(async () => openMotion.locator("canvas").getAttribute("data-motor-leds"))
+    .toBe(Array.from({ length: 23 }, () => openLed).join(","));
 
   await page.goto(LONE_URL);
   await expect(panel(page, "Circuit").locator("svg")).toContainText("Power Type-C");

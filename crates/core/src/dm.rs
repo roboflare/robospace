@@ -7,6 +7,11 @@ pub const CMD_DISABLE: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFD
 pub const CMD_SET_ZERO: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE];
 pub const CMD_CLEAR_ERROR: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB];
 
+/// Damiao feedback ERR nibble: disabled, enabled, undervoltage.
+pub const ERR_DISABLED: u8 = 0;
+pub const ERR_ENABLED: u8 = 1;
+pub const ERR_UNDERVOLTAGE: u8 = 9;
+
 const POSITION_BITS_MAX: f32 = 65_535.0;
 const SMALL_BITS_MAX: f32 = 4_095.0;
 
@@ -149,6 +154,7 @@ pub fn encode_feedback(
     torque: f32,
     limits: DmLimits,
     can_id: u16,
+    err: u8,
 ) -> [u8; 8] {
     let position = range_map(
         position.clamp(-limits.position, limits.position),
@@ -172,7 +178,7 @@ pub fn encode_feedback(
         SMALL_BITS_MAX,
     ) as u16;
     [
-        0x10 | ((can_id as u8) & 0x0F), // enabled, no fault; low nibble is the motor id
+        ((err & 0x0F) << 4) | ((can_id as u8) & 0x0F),
         (position >> 8) as u8,
         position as u8,
         (velocity >> 4) as u8,
@@ -226,9 +232,23 @@ mod tests {
             },
             zero,
         );
-        let _ = encode_feedback(0.0, 0.0, 0.0, zero, 1);
-        assert_eq!(encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4)[0], 0x14);
-        assert_eq!(encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 23)[0], 0x17);
+        let _ = encode_feedback(0.0, 0.0, 0.0, zero, 1, ERR_DISABLED);
+        assert_eq!(
+            encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4, ERR_ENABLED)[0],
+            0x14
+        );
+        assert_eq!(
+            encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 23, ERR_ENABLED)[0],
+            0x17
+        );
+        assert_eq!(
+            encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4, ERR_DISABLED)[0],
+            0x04
+        );
+        assert_eq!(
+            encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4, ERR_UNDERVOLTAGE)[0],
+            0x94
+        );
         let _ = encode_mit(
             &MitCommand {
                 position: 100.0,

@@ -413,6 +413,7 @@ pub fn body_poses(nodes: &[BodyNode], q: &[f32]) -> Vec<BodyPose> {
                     matrix.0[2][1],
                     matrix.0[2][2],
                 ],
+                joint: node.joint.map(|joint| JOINT_NAMES[joint].to_string()),
             }
         })
         .collect()
@@ -476,6 +477,8 @@ mod tests {
         assert!((poses[1].position[0] + 0.2).abs() < 1e-4);
         assert!(poses[1].position[1].abs() < 1e-4);
         assert!((poses[1].position[2] - 1.0).abs() < 1e-4);
+        assert_eq!(poses[0].joint.as_deref(), Some(JOINT_NAMES[0]));
+        assert!(poses[1].joint.is_none());
     }
 
     #[test]

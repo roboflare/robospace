@@ -322,7 +322,8 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
   scene3.add(ground);
   const sticks = new THREE.Group();
   const meshes = new THREE.Group();
-  scene3.add(sticks, meshes);
+  const leds = new THREE.Group();
+  scene3.add(sticks, meshes, leds);
   const loader = new STLLoader();
   let meshKey = "";
   let meshReady = false;
@@ -380,6 +381,43 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
     });
   };
 
+  const ledName = (err: number) => {
+    if (err >= 8) return "red-blink";
+    if (err === 1) return "green";
+    return "red";
+  };
+
+  const drawLeds = (scene: Scene, snap: Snapshot) => {
+    const motors = scene.motors;
+    while (leds.children.length < motors.length) {
+      const lamp = new THREE.Mesh(
+        new THREE.SphereGeometry(0.012, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false }),
+      );
+      lamp.renderOrder = 2;
+      leds.add(lamp);
+    }
+    const blinkOn = Math.floor(snap.t * 4) % 2 === 0;
+    const states: string[] = [];
+    motors.forEach((motor, index) => {
+      const lamp = leds.children[index] as THREE.Mesh;
+      const joint = snap.joints.find((item) => item.name === motor.name);
+      const err = joint?.err ?? 0;
+      const state = ledName(err);
+      states.push(state);
+      const pose = snap.bodies.find((body) => body.joint === motor.name);
+      if (pose) {
+        lamp.position.copy(up(pose.position));
+        lamp.visible = state !== "red-blink" || blinkOn;
+      } else {
+        lamp.visible = false;
+      }
+      const material = lamp.material as THREE.MeshBasicMaterial;
+      material.color.set(state === "green" ? 0x34c759 : 0xff3b30);
+    });
+    canvas.dataset.motorLeds = states.join(",");
+  };
+
   const drawSticks = (snap: Snapshot) => {
     sticks.clear();
     snap.links.forEach((link) => {
@@ -418,6 +456,7 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
       drawSticks(snap);
     }
     if (useMeshes && !meshReady) drawSticks(snap);
+    drawLeds(scene, snap);
     fit(gl, camera);
     controls.update();
     gl.render(scene3, camera);
@@ -427,6 +466,13 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
     update,
     dispose() {
       meshes.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const material = mesh.material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material?.dispose();
+      });
+      leds.traverse((object) => {
         const mesh = object as THREE.Mesh;
         mesh.geometry?.dispose();
         const material = mesh.material;
