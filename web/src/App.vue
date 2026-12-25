@@ -21,6 +21,8 @@ let reconnect = 0;
 let circuitView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let motionView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let frame = 0;
+let joyTimer = 0;
+let padWasPresent = false;
 
 async function loadScene() {
   const response = await fetch("/api/scene");
@@ -363,6 +365,82 @@ async function toggleBoard() {
   await board(guestOn.value ? "down" : "up");
 }
 
+function pressed(pad: Gamepad, index: number): number {
+  return pad.buttons[index]?.pressed || (pad.buttons[index]?.value ?? 0) > 0.5 ? 1 : 0;
+}
+
+function axisValue(pad: Gamepad, index: number): number {
+  const value = pad.axes[index] ?? 0;
+  return Math.round(Math.max(-1, Math.min(1, value)) * 32767);
+}
+
+function triggerValue(pad: Gamepad, index: number): number {
+  const value = pad.buttons[index]?.value ?? 0;
+  return Math.round(Math.max(0, Math.min(1, value)) * 65534 - 32767);
+}
+
+function padFrame(pad: Gamepad) {
+  return {
+    buttons: [
+      pressed(pad, 0),
+      pressed(pad, 1),
+      pressed(pad, 2),
+      pressed(pad, 3),
+      pressed(pad, 4),
+      pressed(pad, 5),
+      pressed(pad, 8),
+      pressed(pad, 9),
+      pressed(pad, 16),
+      pressed(pad, 10),
+      pressed(pad, 11),
+    ],
+    axes: [
+      axisValue(pad, 0),
+      axisValue(pad, 1),
+      triggerValue(pad, 6),
+      axisValue(pad, 2),
+      axisValue(pad, 3),
+      triggerValue(pad, 7),
+    ],
+  };
+}
+
+function idleFrame() {
+  return {
+    buttons: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    axes: [0, 0, -32767, 0, 0, -32767],
+  };
+}
+
+async function pollGamepad() {
+  const pads = navigator.getGamepads?.() ?? [];
+  const pad = [...pads].find((item) => item && item.connected);
+  if (pad) {
+    padWasPresent = true;
+    await fetch("/api/joy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(padFrame(pad)),
+    });
+    return;
+  }
+  if (padWasPresent) {
+    padWasPresent = false;
+    await fetch("/api/joy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(idleFrame()),
+    });
+  }
+}
+
+const gamepadStatus = computed(() => {
+  const joy = snap.value?.joy;
+  if (joy?.connected && joy.source === "page") return t("gamepadPage");
+  if (joy?.connected && joy.source === "host") return t("gamepadHost");
+  return t("gamepadMissing");
+});
+
 function loop() {
   draw();
   frame = requestAnimationFrame(loop);
@@ -392,10 +470,14 @@ onMounted(async () => {
   connect();
   attach();
   frame = requestAnimationFrame(loop);
+  joyTimer = window.setInterval(() => {
+    void pollGamepad();
+  }, 20);
 });
 
 onUnmounted(() => {
   cancelAnimationFrame(frame);
+  window.clearInterval(joyTimer);
   window.clearTimeout(reconnect);
   if (socket) {
     socket.onclose = null;
@@ -572,6 +654,11 @@ onUnmounted(() => {
         <div v-if="scene?.mesh_status !== 'loaded'" class="banner">
           {{ t("skeleton") }}
         </div>
+      </div>
+      <div class="gamepad">
+        <strong>{{ t("gamepad") }}</strong>
+        <p>{{ gamepadStatus }}</p>
+        <p>{{ t("gamepadHelp") }}</p>
       </div>
       <div class="motors">
         <strong>{{ t("motors") }}</strong>

@@ -101,6 +101,13 @@ export interface WireState {
   current_a: number | null;
 }
 
+export interface JoyState {
+  connected: boolean;
+  source: string;
+  buttons: number[];
+  axes: number[];
+}
+
 export interface Snapshot {
   t: number;
   plant: string;
@@ -114,4 +121,5 @@ export interface Snapshot {
   bodies: BodyPose[];
   nodes: NodeState[];
   wires: WireState[];
+  joy?: JoyState;
 }

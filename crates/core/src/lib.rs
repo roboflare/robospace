@@ -16,6 +16,7 @@ pub mod guest;
 pub mod http;
 pub mod imu;
 pub mod joints;
+pub mod joy;
 pub mod model;
 pub mod plant;
 pub mod protocol;

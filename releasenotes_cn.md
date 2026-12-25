@@ -6,7 +6,7 @@
 
 ## 核心亮点
 
-- 主机跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3` 和 HIPNUC 串口。
+- 主机跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3`、HIPNUC 串口和虚拟 Xbox 手柄。
 - 主机不链接 ROS，也不跑 ONNX。它们留在客人机里，和真板一样。
 - 默认网表同时展示 D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK，USB2CAN 进 RDK 的一个 USB 3 口。
 - `can0`–`can3` 关联 ROBOTO ORIGIN 全部电机。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，Master ID = CAN ID + 16。
@@ -18,11 +18,11 @@
 
 **运动。** ROBOTO ORIGIN 为固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。文件按 SHA-256 校验，不进 git。缓存齐全时三维视图绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。三合一板开关后 48 V 电压已知且接近 0 V 时，电机报欠压。
 
-**客人机。** `board fetch` 下载 aarch64 Ubuntu 22.04 云镜像。`board up` 启动 QEMU `virt`。配置里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。cloud-init 建好 `can0`–`can3` 和 `/dev/ttyUSB0`，并桥到主机。串口出现登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台可以输入命令。串口区域跟随最新输出。
+**客人机。** `board fetch` 下载 aarch64 Ubuntu 22.04 云镜像。`board up` 启动 QEMU `virt`。配置里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。cloud-init 建好 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。串口出现登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台可以输入命令。串口区域跟随最新输出。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作。
 
-**网页与桌面。** 页面打开时是英文。页头是 RoboFlare 标志和 RoboSpace；语言菜单可换成中文，选择记在浏览器里。页头用一个按钮启动或关闭仿真板。电路二维是板面俯视，三维是工作室光。两种视图用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线沿折线绕过板框，各走各的通道，图上不标注导线。接插件名称紧邻各自插座，间距均匀。`assets fetch boards` 之后，三维画出官方 PCB 模型。电路面板列出轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。`robospace-desktop` 在本机 axum 上打开同一套界面。
+**网页与桌面。** 页面打开时是英文。页头是 RoboFlare 标志和 RoboSpace；语言菜单可换成中文，选择记在浏览器里。页头用一个按钮启动或关闭仿真板。电路二维是板面俯视，三维是工作室光。两种视图用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线沿折线绕过板框，各走各的通道，图上不标注导线。接插件名称紧邻各自插座，间距均匀。`assets fetch boards` 之后，三维画出官方 PCB 模型。电路面板列出轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。`robospace-desktop` 在本机 axum 上打开同一套界面。
 
-**命令行与 HTTP。** `run`、`serve`、`doctor`、`elaborate`、`assets fetch`、`board fetch|up|exec`。`serve` 默认听 `127.0.0.1:8770`。服务提供 `/api/health`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/assets/{*path}`，以及 WebSocket `/api/stream`。
+**命令行与 HTTP。** `run`、`serve`、`doctor`、`elaborate`、`assets fetch`、`board fetch|up|exec`。`serve` 默认听 `127.0.0.1:8770`。服务提供 `/api/health`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/joy`、`/api/assets/{*path}`，以及 WebSocket `/api/stream`。
 
 **容器。** 镜像构建 Vue 界面和 `robospace`，运行时带 libngspice、QEMU 和客人机固件。网格、PCB STEP 和 Ubuntu 镜像留在缓存卷。compose 默认把界面和客人机 SSH 发布在回环地址。
 
@@ -91,6 +91,7 @@ docker compose up --build
 - 增加架构图和数据流图。
 - 提供 compose 镜像，用于 `serve`、ngspice、MuJoCo 和 QEMU 客人机。
 - 增加 CI：串行单测、行覆盖率 100% 门禁、Playwright e2e、桌面编译。增加发布流水线：CLI 归档、桌面安装包、多架构镜像。
+- 把 XInput 手柄桥进客人机，做成虚拟 Xbox 手柄，让 `joy_node` 和 `start_robot.sh` 能操作 ROBOTO ORIGIN。
 
 ### v0.2.0 — 2026-12-17
 

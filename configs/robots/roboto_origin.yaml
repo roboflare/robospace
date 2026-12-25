@@ -37,6 +37,7 @@ hold:
 bridge:
   can_port: 8772
   imu_port: 8773
+  joy_port: 8774
 motors:
   source: "RoboParty wiring: left leg 0x01-0x06, right leg 0x07-0x0C, waist 0x0D, left arm 0x0E-0x12, right arm 0x13-0x17. Damiao Master ID = Slave ID + 0x10. https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-wiring-instructions https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-daomiao-electric-motor-step-by-step-debugging-process-document"
   joints:

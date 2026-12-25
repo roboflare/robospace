@@ -15,6 +15,7 @@ use crate::fk::{self, BodyNode};
 use crate::guest::{self, GuestProcess};
 use crate::imu;
 use crate::joints::{joint_index, JOINT_COUNT, JOINT_NAMES};
+use crate::joy::{JoyBridge, JoyFrame};
 use crate::model::{LoadedSystem, MotionSource, Winding};
 use crate::plant::Plant;
 use crate::protocol::{
@@ -37,6 +38,8 @@ pub struct Engine {
     _can_thread: Option<JoinHandle<()>>,
     imu: Arc<Mutex<([f32; 3], [f32; 3])>>,
     _imu_thread: Option<JoinHandle<()>>,
+    joy: Arc<JoyBridge>,
+    _joy_thread: Option<JoinHandle<()>>,
     winding_current: HashMap<String, f32>,
     pending_external: Option<HashMap<String, f64>>,
 }
@@ -91,6 +94,12 @@ impl Engine {
         } else {
             None
         };
+        let joy = JoyBridge::new();
+        let joy_thread = if listen {
+            joy.listen(system.motion.bridge.joy_port)
+        } else {
+            None
+        };
 
         let mut engine = Self {
             system,
@@ -112,6 +121,8 @@ impl Engine {
             _can_thread: can_thread,
             imu,
             _imu_thread: imu_thread,
+            joy,
+            _joy_thread: joy_thread,
             winding_current: HashMap::new(),
             pending_external: None,
         };
@@ -374,6 +385,7 @@ impl Engine {
             bodies: fk::body_poses(&self.bodies, self.plant.positions()),
             nodes,
             wires,
+            joy: self.joy.state(),
         }
     }
 
@@ -432,6 +444,7 @@ impl Engine {
             &guest,
             self.system.motion.bridge.can_port,
             self.system.motion.bridge.imu_port,
+            self.system.motion.bridge.joy_port,
         )?);
         self.guest_ubuntu = false;
         Ok(())
@@ -466,6 +479,19 @@ impl Engine {
         self.system.motion.rate_hz
     }
 
+    pub fn joy(&self) -> Arc<JoyBridge> {
+        Arc::clone(&self.joy)
+    }
+
+    #[cfg(test)]
+    pub fn set_js_dir_for_test(&self, path: std::path::PathBuf) {
+        self.joy.set_js_dir_for_test(path);
+    }
+
+    pub fn inject_joy(&self, frame: JoyFrame) {
+        self.joy.inject(frame);
+    }
+
     pub fn inject_for_test(&self, channel: u8, id: u16, data: [u8; 8]) {
         self.bridge.inject(channel, id, data);
     }
@@ -479,6 +505,14 @@ impl Engine {
             format!("plant: {}", self.plant.kind()),
             format!("circuit: {}", self.circuit_backend),
             format!("can path: {}", self.elaborated.scene.can_path),
+            format!("joy bridge: TCP {}", self.system.motion.bridge.joy_port),
+            match self.joy.host_device() {
+                Some(path) => format!("host gamepad: {}", path.display()),
+                None => {
+                    "host gamepad: none (the page can still read a pad on the operator computer)"
+                        .into()
+                }
+            },
             format!(
                 "ngspice: {}",
                 if robospace_spice::available() {
@@ -735,6 +769,18 @@ mod tests {
             .doctor_lines()
             .iter()
             .any(|line| line.contains("missing")));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("joy bridge")));
+        assert!(engine.snapshot().joy.buttons.len() == 11);
+        let pads = temp("js-dir");
+        std::fs::write(pads.join("js0"), []).unwrap();
+        engine.set_js_dir_for_test(pads);
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("host gamepad:") && !line.contains("none")));
         engine.health();
 
         let root = temp("partial");
@@ -810,9 +856,11 @@ mod tests {
         std::fs::write(robospace_spice::mock_mode_path(), "ok\n").unwrap();
         let can = TcpListenerPort::free();
         let imu = TcpListenerPort::free();
+        let joy = TcpListenerPort::free();
         let mut system = load_system(&config()).unwrap();
         system.motion.bridge.can_port = can;
         system.motion.bridge.imu_port = imu;
+        system.motion.bridge.joy_port = joy;
         system.circuit.windings.push(Winding {
             joint: "left_knee_joint".into(),
             resistance_ohm: 0.4,
@@ -833,6 +881,11 @@ mod tests {
         imu_socket
             .set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
+        let mut joy_socket = TcpStream::connect(("127.0.0.1", joy)).unwrap();
+        joy_socket
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        engine.inject_joy(JoyFrame::idle());
         engine.tick();
         engine.tick();
         let joint = &engine.snapshot().joints[knee_index()];
@@ -863,6 +916,8 @@ mod tests {
         assert_eq!(engine.snapshot().circuit_backend, "ngspice-missing");
         let _ = std::io::Read::read(&mut can_socket, &mut [0u8; 8]);
         let _ = std::io::Read::read(&mut imu_socket, &mut [0u8; 8]);
+        let _ = std::io::Read::read(&mut joy_socket, &mut [0u8; 14]);
+        assert_eq!(engine.joy().state().buttons.len(), 11);
         engine.system.motion.source = MotionSource::Builtin;
         engine.inject_for_test(0, crate::joints::motor_id(0), [1, 2, 3, 4, 5, 6, 7, 8]);
         engine.tick();

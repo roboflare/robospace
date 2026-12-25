@@ -40,6 +40,13 @@ const en = {
   owner: "Owner",
   winding: "Winding",
   emptyValue: "—",
+  gamepad: "Gamepad",
+  gamepadMissing:
+    "No XInput pad detected. Plug an Xbox-style pad into this computer, then move a stick and press LT/RT to clear the dead zone.",
+  gamepadPage: "Page is sending the pad.",
+  gamepadHost: "Host is reading /dev/input/js*.",
+  gamepadHelp:
+    "X enable/disable, A reset, B inference, Y cmd_vel, LB policy, RB motion, right stick move, LT/RT turn.",
 } as const;
 
 const zh: { [K in keyof typeof en]: string } = {
@@ -74,6 +81,13 @@ const zh: { [K in keyof typeof en]: string } = {
   owner: "所有者",
   winding: "绕组",
   emptyValue: "—",
+  gamepad: "手柄",
+  gamepadMissing:
+    "未检测到 XInput 手柄。请把 Xbox 布局手柄接到这台电脑，先拨动摇杆并按下 LT/RT 清死区。",
+  gamepadPage: "页面正在上报手柄。",
+  gamepadHost: "主机正在读取 /dev/input/js*。",
+  gamepadHelp:
+    "X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。",
 };
 
 const catalogs: Record<Locale, { [K in keyof typeof en]: string }> = { en, zh };

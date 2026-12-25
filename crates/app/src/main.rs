@@ -605,7 +605,7 @@ physics_hz: 10
 rate_hz: 10
 source: builtin
 hold: {{ kp: 1.0, kd: 1.0 }}
-bridge: {{ can_port: 0, imu_port: 0 }}
+bridge: {{ can_port: 0, imu_port: 0, joy_port: 0 }}
 {motors}
 "#
             ),

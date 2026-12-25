@@ -6,7 +6,7 @@ This note describes the simulator's delivered capabilities and current limits.
 
 ## Highlights
 
-- The host runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, and a HIPNUC serial port.
+- The host runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, a HIPNUC serial port, and a virtual Xbox pad.
 - The host does not link ROS or ONNX. Those stay in the guest, the same place they run on the real board.
 - The default deck shows the D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board, the rear switch is closed, Type-C 5 V feeds the RDK, and USB2CAN lands on one RDK USB 3 port.
 - `can0`–`can3` bind every ROBOTO ORIGIN motor. Commands match bus and CAN ID. Feedback returns on that motor's bus with Master ID = CAN ID + 16.
@@ -18,11 +18,11 @@ This note describes the simulator's delivered capabilities and current limits.
 
 **Motion.** ROBOTO ORIGIN is fixed-base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`. Files are checked by SHA-256 and stay out of git. With the cache, the 3D view draws the pinned STL meshes. Without it, the view is an approximate skeleton and says so. Motors power up disabled. Until a joint is enabled and the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. Disable returns that joint to hold. If the tri-in-one switched 48 V rail is known and near 0 V, motors report undervoltage.
 
-**Guest.** `board fetch` downloads the aarch64 Ubuntu 22.04 cloud image. `board up` boots QEMU `virt`. The configured CPU is `cortex-a55`; when the installed QEMU lacks that model the command uses `cortex-a72`. cloud-init creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host. After the serial login prompt, the page signs in as `ubuntu` and the circuit console accepts commands. The serial pane stays pinned to the latest output.
+**Guest.** `board fetch` downloads the aarch64 Ubuntu 22.04 cloud image. `board up` boots QEMU `virt`. The configured CPU is `cortex-a55`; when the installed QEMU lacks that model the command uses `cortex-a72`. cloud-init creates `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. After the serial login prompt, the page signs in as `ubuntu` and the circuit console accepts commands. The serial pane stays pinned to the latest output. After `./tools/start_robot.sh`, an XInput pad on the operator computer uses the official button map.
 
-**Web and desktop.** The page opens in English. The header shows the RoboFlare mark and RoboSpace; a language menu switches to 中文 and the browser keeps that choice. One header button starts or stops the guest. Circuit 2D is a board top view; circuit 3D uses studio lighting. Both views place connectors from the same board coordinates. Wires between the RDK X5 and the tri-in-one board follow polylines around the outlines, keep their own lanes, and carry no captions. Connector names sit next to their sockets with an even gap. With `assets fetch boards`, 3D draws the official PCB models. The circuit panel lists rail voltages and link currents. The motion panel lists every motor with bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault. `robospace-desktop` opens that same UI on a local axum server.
+**Web and desktop.** The page opens in English. The header shows the RoboFlare mark and RoboSpace; a language menu switches to 中文 and the browser keeps that choice. One header button starts or stops the guest. Circuit 2D is a board top view; circuit 3D uses studio lighting. Both views place connectors from the same board coordinates. Wires between the RDK X5 and the tri-in-one board follow polylines around the outlines, keep their own lanes, and carry no captions. Connector names sit next to their sockets with an even gap. With `assets fetch boards`, 3D draws the official PCB models. The circuit panel lists rail voltages and link currents. The motion panel lists every motor with bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. It also shows gamepad connection, source and the official button map. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault. `robospace-desktop` opens that same UI on a local axum server.
 
-**CLI and HTTP.** `run`, `serve`, `doctor`, `elaborate`, `assets fetch`, and `board fetch|up|exec`. `serve` listens on `127.0.0.1:8770` by default. The server exposes `/api/health`, `/api/scene`, `/api/snapshot`, `/api/deck`, `/api/board`, `/api/assets/{*path}`, and a WebSocket `/api/stream`.
+**CLI and HTTP.** `run`, `serve`, `doctor`, `elaborate`, `assets fetch`, and `board fetch|up|exec`. `serve` listens on `127.0.0.1:8770` by default. The server exposes `/api/health`, `/api/scene`, `/api/snapshot`, `/api/deck`, `/api/board`, `/api/joy`, `/api/assets/{*path}`, and a WebSocket `/api/stream`.
 
 **Container.** The image builds the Vue UI and `robospace`, then ships libngspice, QEMU, and the guest firmware. Meshes, PCB STEP files, and the Ubuntu image stay on a cache volume. Compose publishes the UI and guest SSH on loopback by default.
 
@@ -91,6 +91,7 @@ Changes after `v0.2.0`, including the current tree:
 - Add architecture and data-flow diagrams.
 - Ship a compose image for `serve`, ngspice, MuJoCo, and the QEMU guest.
 - Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and multi-arch images.
+- Bridge an XInput pad into the guest as a virtual Xbox controller so `joy_node` and `start_robot.sh` can drive ROBOTO ORIGIN.
 
 ### v0.2.0 — 2026-12-17
 

@@ -1,8 +1,8 @@
 //! QEMU `virt` guest that stands in for the RDK X5 Ubuntu userspace.
 //!
 //! The guest is not the vendor 6.1.83 image. It is an aarch64 Ubuntu 22.04
-//! cloud image. Programs see `can0`–`can3` and `/dev/ttyUSB0` because the
-//! cloud-init script inside the image bridges them to the host.
+//! cloud image. Programs see `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox
+//! pad because the cloud-init script inside the image bridges them to the host.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -282,7 +282,7 @@ pub struct GuestProcess {
 
 impl GuestProcess {
     #[allow(clippy::question_mark)]
-    pub fn spawn(guest: &GuestConfig, can_port: u16, imu_port: u16) -> Result<Self> {
+    pub fn spawn(guest: &GuestConfig, can_port: u16, imu_port: u16, joy_port: u16) -> Result<Self> {
         let missing = missing_tools();
         if !missing.is_empty() {
             return Err(Error::Board(format!(
@@ -292,7 +292,7 @@ impl GuestProcess {
         }
         let image = image_path();
         let firmware = firmware_path().expect("checked");
-        let seed = write_seed(can_port, imu_port)?;
+        let seed = write_seed(can_port, imu_port, joy_port)?;
         let qemu = match tool("qemu-system-aarch64") {
             Ok(path) => path,
             Err(error) => return Err(error),
@@ -461,7 +461,7 @@ fn sanitize_serial(raw: &str) -> String {
 }
 
 #[allow(clippy::question_mark)]
-fn write_seed(can_port: u16, imu_port: u16) -> Result<PathBuf> {
+fn write_seed(can_port: u16, imu_port: u16, joy_port: u16) -> Result<PathBuf> {
     let directory = board_cache();
     if let Err(error) = crate::error::adapt_io(fs::create_dir_all(&directory), &directory) {
         return Err(error);
@@ -474,17 +474,26 @@ fn write_seed(can_port: u16, imu_port: u16) -> Result<PathBuf> {
     let user_data = directory.join("user-data");
     let meta_data = directory.join("meta-data");
     let seed = directory.join("seed.img");
-    fs::write(&meta_data, "instance-id: rdk-x5\nlocal-hostname: rdk-x5\n")
-        .map_err(|error| Error::io(&meta_data, error))?;
     let script = include_str!("../../../configs/guest/bootstrap.sh");
     let relay = include_str!("../../../configs/guest/can_relay.py");
+    let joy = include_str!("../../../configs/guest/joy_relay.py");
+    fs::write(
+        &meta_data,
+        format!(
+            "instance-id: {}\nlocal-hostname: rdk-x5\n",
+            instance_id(script, relay, joy)
+        ),
+    )
+    .map_err(|error| Error::io(&meta_data, error))?;
     let user = format!(
-        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\"]\n",
+        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\"]\n",
         public = public.trim(),
         script_b64 = base64(script.as_bytes()),
         relay_b64 = base64(relay.as_bytes()),
+        joy_b64 = base64(joy.as_bytes()),
         can_port = can_port,
         imu_port = imu_port,
+        joy_port = joy_port,
     );
     if let Err(error) = crate::error::adapt_io(fs::write(&user_data, user), &user_data) {
         return Err(error);
@@ -523,6 +532,20 @@ fn ensure_key() -> Result<()> {
     } else {
         Err(Error::Board(format!("ssh-keygen exited with {status}")))
     }
+}
+
+fn instance_id(script: &str, can: &str, joy: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(script.as_bytes());
+    hasher.update(can.as_bytes());
+    hasher.update(joy.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::from("rdk-x5-");
+    for byte in digest.iter().take(6) {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -692,6 +715,11 @@ mod tests {
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
         assert_eq!(base64(b"abcd"), "YWJjZA==");
+        let first = instance_id("boot", "can", "joy");
+        let second = instance_id("boot", "can", "joy2");
+        assert!(first.starts_with("rdk-x5-"));
+        assert_ne!(first, second);
+        assert_eq!(first, instance_id("boot", "can", "joy"));
         assert!(which_in("anything", None).is_none());
         let _ = image_url();
         let _ = std::thread::spawn(|| {
@@ -739,7 +767,7 @@ mod tests {
             .any(|item| item.contains("qemu-system-aarch64")));
         assert!(missing.iter().any(|item| item.contains("AAVMF")));
         assert!(missing.iter().any(|item| item.contains("Ubuntu image")));
-        assert!(GuestProcess::spawn(&guest(), 1, 2).is_err());
+        assert!(GuestProcess::spawn(&guest(), 1, 2, 3).is_err());
 
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -898,7 +926,13 @@ mod tests {
         let _reset = Reset;
         let (_root, bin) = install_board("guest");
         let config = guest();
-        let mut process = GuestProcess::spawn(&config, 8772, 8773).unwrap();
+        let mut process = GuestProcess::spawn(&config, 8772, 8773, 8774).unwrap();
+        let user = fs::read_to_string(board_cache().join("user-data")).unwrap();
+        assert!(user.contains("joy_relay.py"));
+        assert!(user.contains("\"8774\""));
+        let meta = fs::read_to_string(board_cache().join("meta-data")).unwrap();
+        assert!(meta.contains("instance-id: rdk-x5-"));
+        assert!(!meta.contains("instance-id: rdk-x5\n"));
         assert!(process.running());
         thread::sleep(std::time::Duration::from_millis(100));
         let tail = process.serial_tail();
@@ -913,7 +947,7 @@ mod tests {
         assert!(!process.running());
         drop(process);
 
-        assert!(GuestProcess::spawn(&config, 1, 2).is_ok());
+        assert!(GuestProcess::spawn(&config, 1, 2, 3).is_ok());
         ssh_exec(&config, "true").unwrap();
         fs::write(bin.join("ssh-code"), b"1\n").unwrap();
         assert!(ssh_exec(&config, "false").is_err());
@@ -931,12 +965,12 @@ mod tests {
         let _reset = Reset;
         let (_root, bin) = install_board("seed");
         fs::write(bin.join("cloud-localds"), b"not a program").unwrap();
-        let error = GuestProcess::spawn(&guest(), 1, 2)
+        let error = GuestProcess::spawn(&guest(), 1, 2, 3)
             .err()
             .expect("cloud-localds should fail to start");
         assert!(error.to_string().contains("cloud-localds"));
         executable(&bin, "cloud-localds", "#!/bin/sh\nexit 1\n");
-        let error = GuestProcess::spawn(&guest(), 1, 2)
+        let error = GuestProcess::spawn(&guest(), 1, 2, 3)
             .err()
             .expect("cloud-localds should exit");
         assert!(error.to_string().contains("cloud-localds"));
@@ -947,21 +981,21 @@ mod tests {
             "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
         );
         fs::write(bin.join("qemu-system-aarch64"), b"not executable").unwrap();
-        let error = GuestProcess::spawn(&guest(), 1, 2)
+        let error = GuestProcess::spawn(&guest(), 1, 2, 3)
             .err()
             .expect("qemu should fail to start");
         assert!(error.to_string().contains("qemu"));
 
         fs::remove_file(key_path().with_extension("pub")).unwrap();
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
-        let error = write_seed(1, 2).unwrap_err();
+        let error = write_seed(1, 2, 3).unwrap_err();
         assert!(error.to_string().contains("pub"));
 
         let meta = board_cache().join("meta-data");
         let _ = fs::remove_file(&meta);
         fs::create_dir_all(&meta).unwrap();
         fs::write(key_path().with_extension("pub"), b"ssh-ed25519 test\n").unwrap();
-        assert!(write_seed(1, 2).is_err());
+        assert!(write_seed(1, 2, 3).is_err());
 
         let blocked = temp("key-parent");
         let file = blocked.join("file");
@@ -978,7 +1012,7 @@ mod tests {
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
         executable(&bin, "ssh-keygen", "#!/bin/sh\nexit 3\n");
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
-        assert!(write_seed(1, 2)
+        assert!(write_seed(1, 2, 3)
             .unwrap_err()
             .to_string()
             .contains("ssh-keygen"));
@@ -997,10 +1031,10 @@ mod tests {
         set_path_override_for_test(Some(bin.into()));
         set_board_root_for_test(Some(root.clone()));
         fs::create_dir_all(board_cache().join("user-data")).unwrap();
-        assert!(write_seed(1, 2).is_err());
+        assert!(write_seed(1, 2, 3).is_err());
         let _ = fs::remove_dir(board_cache().join("user-data"));
         skip_tool_once("cloud-localds");
-        assert!(write_seed(1, 2)
+        assert!(write_seed(1, 2, 3)
             .unwrap_err()
             .to_string()
             .contains("cloud-localds"));
@@ -1009,7 +1043,7 @@ mod tests {
         let file = blocked.join("file");
         fs::write(&file, b"x").unwrap();
         set_board_root_for_test(Some(file.join("child")));
-        assert!(write_seed(1, 2).is_err());
+        assert!(write_seed(1, 2, 3).is_err());
 
         set_board_root_for_test(Some(root.clone()));
         set_firmware_override_for_test(Some(plain(&root, "AAVMF_CODE.fd")));
@@ -1017,7 +1051,7 @@ mod tests {
         skip_tool_once("qemu-system-aarch64");
         assert!(tool("qemu-system-aarch64").is_err(), "tool skip failed");
         skip_tool_once("qemu-system-aarch64");
-        assert!(GuestProcess::spawn(&guest(), 1, 2).is_err());
+        assert!(GuestProcess::spawn(&guest(), 1, 2, 3).is_err());
 
         set_path_override_for_test(Some(root.join("missing-bin").into()));
         let _ = fs::remove_file(key_path());
@@ -1036,7 +1070,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nread user\necho \"got:$user\"\nsleep 2\n",
         );
-        let mut process = GuestProcess::spawn(&config, 8774, 8775).unwrap();
+        let mut process = GuestProcess::spawn(&config, 8774, 8775, 8784).unwrap();
         wait_serial(&process, "login:");
         process.poll_console();
         wait_serial(&process, "got:ubuntu");
@@ -1048,7 +1082,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nread user\necho 'Password:'\nread pass\necho ready\nsleep 0.2\necho 'login:'\nsleep 2\n",
         );
-        let mut process = GuestProcess::spawn(&config, 8776, 8777).unwrap();
+        let mut process = GuestProcess::spawn(&config, 8776, 8777, 8785).unwrap();
         for _ in 0..12 {
             thread::sleep(std::time::Duration::from_millis(50));
             process.poll_console();
@@ -1060,7 +1094,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nexit 0\n",
         );
-        let mut dead = GuestProcess::spawn(&config, 8778, 8779).unwrap();
+        let mut dead = GuestProcess::spawn(&config, 8778, 8779, 8786).unwrap();
         thread::sleep(std::time::Duration::from_millis(80));
         assert!(dead.write_serial("x\n").is_err());
 
@@ -1069,7 +1103,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nexit 0\n",
         );
-        let mut closed_login = GuestProcess::spawn(&config, 8780, 8781).unwrap();
+        let mut closed_login = GuestProcess::spawn(&config, 8780, 8781, 8787).unwrap();
         wait_serial(&closed_login, "login:");
         closed_login.poll_console();
         closed_login.stop();
@@ -1079,7 +1113,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'Password:'\nexit 0\n",
         );
-        let mut closed_password = GuestProcess::spawn(&config, 8782, 8783).unwrap();
+        let mut closed_password = GuestProcess::spawn(&config, 8782, 8783, 8788).unwrap();
         closed_password.login = ConsoleLogin::WaitPassword;
         wait_serial(&closed_password, "Password:");
         closed_password.poll_console();
@@ -1090,7 +1124,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; chmod -x \"$0\"; exit 0; fi\nsleep 2\n",
         );
-        let error = GuestProcess::spawn(&config, 1, 2)
+        let error = GuestProcess::spawn(&config, 1, 2, 3)
             .err()
             .expect("qemu should fail to start")
             .to_string();

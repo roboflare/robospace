@@ -164,6 +164,7 @@ pub struct Snapshot {
     pub bodies: Vec<BodyPose>,
     pub nodes: Vec<NodeState>,
     pub wires: Vec<WireState>,
+    pub joy: crate::joy::JoyState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

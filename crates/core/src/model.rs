@@ -476,6 +476,7 @@ pub struct HoldConfig {
 pub struct BridgeConfig {
     pub can_port: u16,
     pub imu_port: u16,
+    pub joy_port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -900,7 +901,7 @@ physics_hz: 10
 rate_hz: 10
 source: builtin
 hold: {{ kp: 1.0, kd: 0.0, pose: {{ left_knee_joint: 0.2 }} }}
-bridge: {{ can_port: 1, imu_port: 2 }}
+bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
 {}
 "#,
             motors_yaml()
@@ -1020,7 +1021,7 @@ physics_hz: 10
 rate_hz: 10
 source: board
 hold: {{ kp: 1.0, kd: 1.0 }}
-bridge: {{ can_port: 1, imu_port: 2 }}
+bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
 {}
 "#,
             motors_yaml()
@@ -1085,7 +1086,7 @@ physics_hz: 10
 rate_hz: 10
 source: builtin
 hold: {{ kp: 1.0, kd: 1.0 }}
-bridge: {{ can_port: 1, imu_port: 2 }}
+bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
 {}
 "#,
                 motors_yaml()

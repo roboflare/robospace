@@ -1,19 +1,24 @@
 #!/bin/bash
-# Bring up vcan and the host relays inside the simulated RDK X5.
+# Bring up vcan, the IMU pty, and a virtual Xbox pad inside the simulated RDK X5.
 set -u
 HOST="${1:-10.0.2.2}"
 CAN_PORT="${2:-8772}"
 IMU_PORT="${3:-8773}"
+JOY_PORT="${4:-8774}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y python3 socat can-utils iproute2 kmod || true
 modprobe can || true
 modprobe vcan || true
+modprobe uinput || true
+modprobe joydev || true
+chmod 666 /dev/uinput 2>/dev/null || true
 for index in 0 1 2 3; do
   ip link add "can${index}" type vcan 2>/dev/null || true
   ip link set "can${index}" up || true
 done
 python3 /var/lib/robospace/can_relay.py "$HOST" "$CAN_PORT" &
+python3 /var/lib/robospace/joy_relay.py "$HOST" "$JOY_PORT" &
 if command -v socat >/dev/null; then
   socat TCP:"${HOST}:${IMU_PORT}",forever,interval=2,reuseaddr \
     PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666 &

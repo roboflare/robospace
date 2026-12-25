@@ -139,6 +139,20 @@ pre.serial.live:focus {
   font-size: 12px;
 }
 
+.gamepad {
+  margin-top: 0.5rem;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.gamepad strong {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.85rem;
+}
+
+.gamepad p { margin: 0.15rem 0; }
+
 .circuit-status, .motors {
   margin-top: 0.5rem;
   max-height: 9.5rem;

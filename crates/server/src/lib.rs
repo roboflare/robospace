@@ -17,6 +17,7 @@ use serde::Deserialize;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
+use robospace_core::joy::{JoyBridge, JoyFrame};
 use robospace_core::model::load_system;
 use robospace_core::{Engine, Scene, Snapshot};
 
@@ -32,6 +33,7 @@ struct Hub {
     snapshot: Arc<Mutex<Snapshot>>,
     scene: Arc<Mutex<Scene>>,
     deck: Arc<String>,
+    joy: Arc<JoyBridge>,
 }
 
 static ENGINE_STOP: AtomicBool = AtomicBool::new(false);
@@ -100,6 +102,7 @@ pub async fn serve_listener(
         .route("/api/snapshot", get(snapshot_route))
         .route("/api/deck", get(deck))
         .route("/api/board", post(board))
+        .route("/api/joy", post(joy))
         .route("/api/assets/{*path}", get(asset))
         .route("/api/stream", get(stream))
         .layer(CorsLayer::permissive())
@@ -123,6 +126,7 @@ fn spawn_engine(system: robospace_core::LoadedSystem) -> anyhow::Result<Arc<Hub>
     let rate = system.motion.rate_hz.max(1);
     let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
     let engine = Engine::open(system, true)?;
+    let joy = engine.joy();
     let snapshot = Arc::new(Mutex::new(engine.snapshot()));
     let scene = Arc::new(Mutex::new(engine.scene()));
     let deck = Arc::new(engine.deck().to_string());
@@ -135,6 +139,7 @@ fn spawn_engine(system: robospace_core::LoadedSystem) -> anyhow::Result<Arc<Hub>
         snapshot,
         scene,
         deck,
+        joy,
     }))
 }
 
@@ -239,6 +244,25 @@ async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> im
         return (StatusCode::INTERNAL_SERVER_ERROR, "engine stopped".into());
     }
     board_status(rx.recv())
+}
+
+#[derive(Deserialize)]
+struct JoyBody {
+    #[serde(default)]
+    buttons: Vec<u8>,
+    #[serde(default)]
+    axes: Vec<i16>,
+}
+
+async fn joy(State(state): State<AppState>, Json(body): Json<JoyBody>) -> impl IntoResponse {
+    let Some(frame) = JoyFrame::from_lists(&body.buttons, &body.axes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "joy frame needs 11 buttons and 6 axes".to_string(),
+        );
+    };
+    state.hub.joy.inject(frame);
+    (StatusCode::OK, "ok".into())
 }
 
 fn board_status(
@@ -435,6 +459,17 @@ mod tests {
             "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         );
         assert!(snapshot.contains("joints"), "{snapshot}");
+        assert!(snapshot.contains("\"joy\""), "{snapshot}");
+        let joy_ok = exchange(
+            address,
+            "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 66\r\nConnection: close\r\n\r\n{\"buttons\":[0,0,1,0,0,0,0,0,0,0,0],\"axes\":[0,0,-32767,0,0,-32767]}",
+        );
+        assert!(joy_ok.contains("200"), "{joy_ok}");
+        let joy_bad = exchange(
+            address,
+            "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"buttons\":[1],\"axes\":[0]}",
+        );
+        assert!(joy_bad.contains("400"), "{joy_bad}");
         let deck = exchange(
             address,
             "GET /api/deck HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",

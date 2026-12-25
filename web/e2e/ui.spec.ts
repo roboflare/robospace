@@ -122,6 +122,8 @@ test("default board shows the live plant, both views, and a refused power-on", a
   }
 
   const motion = panel(page, "Motion");
+  await expect(motion.getByText("X enable/disable")).toBeVisible();
+  await expect(motion.locator(".gamepad")).toContainText("Gamepad");
   await expect(motion.locator("canvas")).toBeVisible();
   await expect
     .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"))
@@ -205,6 +207,8 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
   await expect(page.locator(".circuit-status")).toContainText("轨与连线");
   await expect(page.locator(".motors thead")).toContainText("位置");
+  await expect(page.locator(".gamepad")).toContainText("手柄");
+  await expect(page.locator(".gamepad")).toContainText("X 使能/失能");
 
   await page.reload();
   await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
@@ -414,6 +418,32 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
     data: { action: "down" },
   });
   expect(down.ok()).toBeTruthy();
+
+  const joy = await request.post(`${DEFAULT_URL}/api/joy`, {
+    data: {
+      buttons: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+      axes: [0, 0, -32767, 1200, 0, -32767],
+    },
+  });
+  expect(joy.ok()).toBeTruthy();
+  await expect
+    .poll(async () => {
+      const snap = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+        joy: { connected: boolean; source: string; buttons: number[]; axes: number[] };
+      };
+      return snap.joy;
+    })
+    .toMatchObject({ connected: true, source: "page" });
+  const joySnap = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+    joy: { buttons: number[]; axes: number[] };
+  };
+  expect(joySnap.joy.buttons[2]).toBe(1);
+  expect(joySnap.joy.axes[3]).toBe(1200);
+
+  const badJoy = await request.post(`${DEFAULT_URL}/api/joy`, {
+    data: { buttons: [1], axes: [0] },
+  });
+  expect(badJoy.status()).toBe(400);
 
   const missing = await request.get(`${DEFAULT_URL}/api/assets/nope.txt`);
   expect(missing.status()).toBe(404);
