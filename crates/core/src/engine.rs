@@ -780,6 +780,13 @@ mod tests {
             .iter()
             .any(|line| line.contains("joy bridge")));
         assert!(engine.snapshot().joy.buttons.len() == 11);
+        // GitHub runners can already have `/dev/input/js*`, so pin an empty
+        // directory before asserting the no-pad doctor line.
+        engine.set_js_dir_for_test(temp("js-empty"));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("host gamepad: none")));
         let pads = temp("js-dir");
         std::fs::write(pads.join("js0"), []).unwrap();
         engine.set_js_dir_for_test(pads);
