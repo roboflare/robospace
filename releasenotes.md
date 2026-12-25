@@ -1,0 +1,106 @@
+# robospace
+
+This note describes the simulator's delivered capabilities and current limits.
+
+[English](./releasenotes.md) · [简体中文](./releasenotes_cn.md)
+
+## Highlights
+
+- The host runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, and a HIPNUC serial port.
+- The host does not link ROS or ONNX. Those stay in the guest, the same place they run on the real board.
+- The default deck shows the D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board, the rear switch is closed, Type-C 5 V feeds the RDK, and USB2CAN lands on one RDK USB 3 port.
+- `can0`–`can3` bind every ROBOTO ORIGIN motor. Commands match bus and CAN ID. Feedback returns on that motor's bus with Master ID = CAN ID + 16.
+- The same Vue UI opens in the browser, in the Tauri desktop window, and from the compose image.
+
+## Features
+
+**Circuit.** Boards are YAML modules. A system file lists modules, ideal feeds, and links. Power links run `power_out` to `power_in` through a wire resistance. A power input cannot be ideal-fed and linked at the same time. Voltage mismatch, a floating `power_in`, or an unknown port refuses to start. libngspice solves the operating point. Without that library the plant still steps, voltages stay empty, and `doctor` says so. Optional windings turn joint torque into `N · Kt · I`. The default decks omit windings.
+
+**Motion.** ROBOTO ORIGIN is fixed-base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`. Files are checked by SHA-256 and stay out of git. With the cache, the 3D view draws the pinned STL meshes. Without it, the view is an approximate skeleton and says so. Until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
+
+**Guest.** `board fetch` downloads the aarch64 Ubuntu 22.04 cloud image. `board up` boots QEMU `virt`. The configured CPU is `cortex-a55`; when the installed QEMU lacks that model the command uses `cortex-a72`. cloud-init creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host. After the serial login prompt, the page signs in as `ubuntu` and the circuit console accepts commands. The serial pane stays pinned to the latest output.
+
+**Web and desktop.** The page opens in English. The header shows the RoboFlare mark and RoboSpace; a language menu switches to 中文 and the browser keeps that choice. One header button starts or stops the guest. Circuit 2D is a board top view; circuit 3D uses studio lighting. Both views place connectors from the same board coordinates. Wires between the RDK X5 and the tri-in-one board follow polylines around the outlines, keep their own lanes, and carry no captions. Connector names sit next to their sockets with an even gap. With `assets fetch boards`, 3D draws the official PCB models. The circuit panel lists rail voltages and link currents. The motion panel lists every motor with bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. `robospace-desktop` opens that same UI on a local axum server.
+
+**CLI and HTTP.** `run`, `serve`, `doctor`, `elaborate`, `assets fetch`, and `board fetch|up|exec`. `serve` listens on `127.0.0.1:8770` by default. The server exposes `/api/health`, `/api/scene`, `/api/snapshot`, `/api/deck`, `/api/board`, `/api/assets/{*path}`, and a WebSocket `/api/stream`.
+
+**Container.** The image builds the Vue UI and `robospace`, then ships libngspice, QEMU, and the guest firmware. Meshes, PCB STEP files, and the Ubuntu image stay on a cache volume. Compose publishes the UI and guest SSH on loopback by default.
+
+**Quality.** Workspace unit tests run serially. CI fails unless every Rust source line is executed, builds the web UI, runs the Playwright suite against four `serve` processes, and compiles the desktop shell on Linux, Windows, and macOS.
+
+## Getting started
+
+```bash
+cargo build --release
+./target/release/robospace doctor
+./target/release/robospace serve --port 8770
+```
+
+```bash
+npm --prefix web install
+npm --prefix web run build
+```
+
+```bash
+robospace assets fetch roboto-origin
+robospace assets fetch boards
+robospace board fetch
+robospace board up
+```
+
+```bash
+docker compose up --build
+```
+
+Host packages: `libngspice0`, `qemu-system-arm`, `qemu-efi-aarch64`, `cloud-image-utils`, `openssh-client`. Downloads honour `HTTPS_PROXY` or `HTTP_PROXY`. Loopback stays off the proxy.
+
+## Packages and deployment
+
+- CLI archives: linux x86_64, linux arm64, Windows, macOS.
+- Desktop installers: Ubuntu `.deb`, Windows `.msi`, macOS `.dmg`.
+- Container image `roboflare/robospace` on DockerHub, `ghcr.io/roboflare/robospace`, and `quay.io/roboflare/robospace`, tagged with the release and `latest`, plus per-architecture tags.
+
+## Known limitations
+
+- The guest is generic aarch64 Ubuntu, not the vendor 6.1.83 realtime kernel, and not a BPU model.
+- The circuit is a lumped average model: resistors, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
+- Default decks have no windings, so joint torque comes from the CAN command or the hold PD.
+- Board coordinates are view placement, not a fabrication drawing. The battery stays a box. The tri-in-one STEP is a bare board, so those connectors stay stand-in bodies.
+- No recording, bench, or robot-side agent.
+- WSL2 often has no `vcan`. The guest relay uses a TCP socket and the program still opens `can0`.
+
+## Assets and licensing
+
+- Repository code is MIT.
+- `rpo_description` meshes and the official PCB models are downloaded, not vendored.
+- The Ubuntu cloud image is downloaded by `board fetch`.
+
+## Versions
+
+### Unreleased
+
+Changes after `v0.2.0`, including the current tree:
+
+- Place every RDK X5 and tri-in-one connector on the board. Draw both boards as a top view and a studio 3D scene.
+- Bind `can0`–`can3` to every ROBOTO ORIGIN motor, with CAN ID and Master ID on each joint.
+- Show live rail voltages, link currents, and motor state while the plant runs.
+- Route board wires around outlines. Keep connector labels next to their sockets, aligned, with an even gap.
+- Brand the header as RoboSpace. Toggle guest start and stop with one button.
+- Keep the serial log pinned to the latest boot output. After login, open an Ubuntu shell on that console.
+- Add architecture and data-flow diagrams.
+- Ship a compose image for `serve`, ngspice, MuJoCo, and the QEMU guest.
+- Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and multi-arch images.
+
+### v0.2.0 — 2026-12-17
+
+- Draw the official RDK X5 and tri-in-one PCB models after `assets fetch boards`.
+- Pass KVM and TCG as separate QEMU accelerators. Fall back to a CPU model the installed QEMU actually has.
+- Keep the 3D canvas and the circuit diagram from enlarging the page.
+
+### v0.1.0 — 2026-12-17
+
+- Circuit simulation and MuJoCo motion for ROBOTO ORIGIN on a simulated RDK X5.
+- Cover every Rust crate line in the workspace at that tag. Exercise the live web UI for the default board and the tri-in-one link.
+- Open the Vue UI in a Tauri system WebView.
+- Draw the pinned ROBOTO ORIGIN meshes. Download pinned assets through `HTTPS_PROXY`.
+- Show the RDK X5 and the tri-in-one board together. Open the UI in English and switch to Chinese.

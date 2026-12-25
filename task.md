@@ -2,20 +2,33 @@
 
 实施清单，对应 [requirements.md](requirements.md)。
 
+## 工程约定
+
+与 [README_cn.md](README_cn.md) 的「工程约定」一致：
+
+- 主机不嵌入 ROS 或 ONNX。
+- 网格和 Ubuntu 镜像不进 git。
+- 电路数值要带 `source`。示意坐标不是制造尺寸。
+- 板端 CAN 命令到达后，内置 PD 不再抢该关节。
+- `can0`–`can3` 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。命令按 `(channel, can_id)` 进关节，反馈回到该电机通道的 Master ID。
+
 ## 已落地
 
-- [x] workspace：`spice` / `core` / `server` / `app`。FFI 只在 `spice`。
-- [x] YAML：RDK X5、三合一板、48 V 电池、ROBOTO ORIGIN 运动配置、默认系统、互连示例。两块板的连接器各自成端口，坐标写在板面上。
+- [x] workspace：`spice` / `core` / `server` / `app` / `desktop`。FFI 只在 `spice`。
+- [x] YAML：RDK X5、三合一板、48 V 电池、ROBOTO ORIGIN 运动配置、默认系统、互连示例、单独 RDK、开关断开示例。两块板的连接器各自成端口，坐标写在板面上。
 - [x] 网表展开：馈电、buck、导线电阻、电流探针；电源规则校验。
 - [x] libngspice：`dlopen`、`ngSpice_Init_Sync`、工作点、外部电压源回调。
 - [x] MuJoCo 后端（feature）和没有模型时的运动学积分。
-- [x] 资产清单与 `assets fetch roboto-origin`（SHA-256，不入库）。
+- [x] 资产清单与 `assets fetch roboto-origin`、`assets fetch boards`（SHA-256，不入库）。
 - [x] CAN / HIPNUC 桥，达妙 MIT 帧，板端命令接管关节。
 - [x] RDK X5 与三合一板把 `can0`–`can3` 关联到全部 23 个电机。ROBOTO ORIGIN 配置每台电机的 CAN ID 与 Master ID（Master ID = CAN ID + 16）。命令按总线和 CAN ID 解码，反馈回到该通道的 Master ID。
-- [x] QEMU 客人机命令行、cloud-init、`board fetch|up|exec`。
-- [x] axum：`/api/scene`、`/api/snapshot`、`/api/stream`、`/api/board`、`/api/assets`。
-- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。内核启动完成后串口进入 Ubuntu 命令行，可输入命令或运行仿真程序。界面默认英文，可切换中文。电路 2D 是板面俯视，3D 是工作室光，两者用同一组坐标画接插件。有 STEP 时 3D 画官方 PCB；RDK 已有的插座不再叠盒子，HDMI、四个 USB 3 和三合一板接插件仍画简易体。没有 STEP 时板体是盒子，接插件位置不变。电路面板列出各板轨电压和连线电流。RDK X5 与三合一板之间的连线用折线绕过板面，互不重叠，也不覆盖文字。接插件文字紧邻对应接插件，间距均匀，重叠时错开或折行。电机表列出总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者和绕组电流。
+- [x] QEMU 客人机命令行、cloud-init、`board fetch|up|exec`。本机 QEMU 没有 `cortex-a55` 时改用 `cortex-a72`。
+- [x] axum：`/api/health`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/assets/{*path}`、`/api/stream`。
+- [x] Vue + Three：电路 2D/3D、运动 2D/3D、仿真板状态和串口。内核启动完成后串口进入 Ubuntu 命令行，可输入命令或运行仿真程序。串口日志跟随最新输出滚到底。界面默认英文，可切换中文。电路 2D 是板面俯视，3D 是工作室光，两者用同一组坐标画接插件。有 STEP 时 3D 画官方 PCB；RDK 已有的插座不再叠盒子，HDMI、四个 USB 3 和三合一板接插件仍画简易体。没有 STEP 时板体是盒子，接插件位置不变。电路面板列出各板轨电压和连线电流。RDK X5 与三合一板之间的连线用折线绕过板面，互不重叠，也不覆盖文字。接插件文字紧邻对应接插件，间距均匀，重叠时错开或折行。电机表列出总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者和绕组电流。
 - [x] Tauri 桌面壳：`robospace-desktop` 在本机 axum 上打开同一套界面。安装包目标是 Ubuntu `.deb`、Windows `.msi`、macOS `.dmg`。
+- [x] 容器：多阶段 `Dockerfile` 与 `docker-compose.yml`。镜像跑 `serve`、ngspice、MuJoCo 和 QEMU 客人机。缓存卷保存网格、STEP 和 Ubuntu 镜像。compose 默认把 8770 和 2222 绑在回环。
+- [x] 架构图与数据流图：`arch.png` / `arch_cn.png`、`dataflow.png` / `dataflow_cn.png`。
+- [x] CI：fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、三平台桌面编译。发布流水线产出 CLI 归档、桌面安装包，并把多架构镜像推到 DockerHub、GHCR 和 Quay。
 - [x] 单测：默认网表、三合一板互连、错误连线、CAN 接管、QEMU 参数、MuJoCo 铰链。workspace 行覆盖率 100%。
 - [x] e2e：默认系统、三合一示例、开关断开、单独 RDK、中英文、电路平移缩放、快照流和 HTTP API。
 
@@ -24,3 +37,4 @@
 - [ ] `apt install libngspice0` 之后，示例配置的导线电流非零。
 - [x] `robospace assets fetch roboto-origin` 之后，用真实 `rpo.xml` 网格替换近似骨架。
 - [ ] `robospace board fetch && robospace board up` 之后 SSH 进入 Ubuntu，再在客人机里安装并启动 `roboparty_deploy`。
+- [ ] `docker compose up --build` 之后打开 `http://127.0.0.1:8770`，确认 `/api/health` 为健康。

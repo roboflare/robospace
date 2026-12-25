@@ -1,20 +1,185 @@
+<div align="center">
+<a name="readme-top"></a>
+
 # robospace
 
-RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
+**RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。**
 
 主机进程跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3` 和 HIPNUC 串口。主机不链接 ROS，也不跑 ONNX。它们留在客人机里，和真板一样。
 
-[English](./README.md) · [简体中文](./README_cn.md)
+[English](./README.md) · **简体中文**
 
-## 默认跑什么
+[![][release-shield]][release-link] [![][ci-shield]][ci-link] [![][language-shield]][language-link] [![][license-shield]][license-link] [![][lastcommit-shield]][lastcommit-link]
+<br/>
+</div>
 
-- 电气 / 电路：D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
-- 运动：ROBOTO ORIGIN，固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
-- 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
-- `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
-- 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。
+<details>
+<summary><kbd>目录</kbd></summary>
 
-## 扩展电路
+#### 目录
+
+**上手**
+
+- [✨ 功能](#-功能)
+- [🏗️ 架构](#-架构)
+- [🧩 模块](#-模块)
+- [🚀 快速开始](#-快速开始)
+
+**命令行与部署**
+
+- [🧰 命令行](#-命令行)
+- [🔌 扩展电路](#-扩展电路)
+- [🛳 部署](#-部署)
+- [🐳 Docker](#-docker)
+- [🔨 开发](#-开发)
+- [✅ CI](#-ci)
+
+**运行时**
+
+- [🧠 CAN 与关节接管](#-can-与关节接管)
+- [🐋 客人机](#-客人机)
+- [🌐 HTTP API](#-http-api)
+- [🛡️ 限制](#-限制)
+
+**信任与治理**
+
+- [📚 文档](#-文档)
+- [📝 许可证](#-许可证)
+- [🤝 工程约定](#-工程约定)
+
+</details>
+
+## ✨ 功能
+
+`robospace` 让每个操作者走同一套联合仿真形态——展开网表、推进植物模型、再读轨电压和关节——而 YAML 决定场景里有哪些板、馈电和电机：
+
+- 🔌 **默认电气网表** — D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
+- 🤖 **ROBOTO ORIGIN 运动** — 固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
+- 🧠 **板端 CAN 到达前由 PD 保持** — 客人机还没发达妙 MIT 帧时，关节 PD 保持默认姿态。某个关节一旦收到 CAN 命令，就由板端程序接管。
+- 🚌 **四路 CAN** — `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
+- 📊 **实时面板** — 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。
+- 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可换成中文，选择记在浏览器里。
+- 🐋 **仿真 RDK X5** — QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3` 和 `/dev/ttyUSB0`。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。
+- 📦 **下载的资产** — 网格、PCB STEP 和 Ubuntu 镜像不进 git。`assets fetch` 和 `board fetch` 把它们拉进缓存。设置了 `HTTPS_PROXY` 或 `HTTP_PROXY` 时，这些下载会走代理。回环地址不经过代理。
+- 🐳 **Compose 镜像** — `roboflare/robospace` 托管同一套界面，跑 ngspice 与 MuJoCo，并可启动 QEMU 客人机。网格、STEP 和 Ubuntu 镜像留在缓存卷。
+- ✅ **CI** — GitHub Actions 跑格式检查、lint、串行单测、行覆盖率 100% 门槛、Vue 构建、Playwright e2e，以及 Linux、Windows 和 macOS 上的桌面编译。
+
+> **主机边界：** 主机进程不链接 ROS，也不跑 ONNX。它们留在客人机里。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🏗️ 架构
+
+三个前端共用一个引擎：`robospace` 命令行、Vue 网页和 `robospace-desktop`。`serve` 与桌面壳打开 axum；`run`、`doctor` 和 `board` 直接调用 `robospace-core`。引擎展开 YAML，推进 ngspice 与 MuJoCo，桥接 CAN/IMU，并规划 QEMU 客人机。
+
+### 技术栈
+
+![robospace 架构](./arch_cn.png)
+
+图中是命令行、网页和桌面，下面是 axum 与 `robospace-core`。引擎驱动 ngspice（`crates/spice`）、MuJoCo 植物模型、CAN/IMU 桥和 QEMU 客人机。默认系统是 48 V 电池、三合一板、Type-C 5 V 进 RDK X5、USB2CAN、ROBOTO ORIGIN，以及板端 CAN 到达前的 PD 保持。物理 500 Hz，控制 250 Hz，快照约 30 Hz。ROS 2 与 ONNX 留在客人机。
+
+### 数据流
+
+一次运行从系统 YAML 开始，展开 SPICE 网表和 CAN 映射，再推进引擎。保持 PD 拥有每个关节，直到达妙 MIT 帧到达。快照分发给网页/桌面界面和命令行 `run`。
+
+![robospace 数据流](./dataflow_cn.png)
+
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、`can0`–`can3` 和 `/dev/ttyUSB0`；ROS 2 与 ONNX 留在这里。CAN 桥按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，并发出 HIPNUC HI81。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部和 SSH，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表和串口控制台。命令行 `run` 在指定时长后输出 JSON 摘要。`can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。Master ID = CAN ID + 16。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🧩 模块
+
+| 模块 | 说明 |
+|---|---|
+| **`configs/default.yaml`** | RDK X5 与三合一板一起展示，运动指向 ROBOTO ORIGIN。 |
+| **`configs/examples/rdk_x5_tri_one.yaml`** | 电池、三合一板、RDK X5 的电源和 USB-CAN 互连。 |
+| **`configs/boards/`** | 板卡 YAML 模块。 |
+| **`configs/robots/roboto_origin.yaml`** | 模型指针、PD 保持、CAN/IMU 端口、每台电机的 CAN ID 与 Master ID。 |
+| **`configs/guest/`** | 客人机里的 vcan 与串口中继。 |
+| **`crates/spice`** | libngspice。唯一允许 `unsafe` 的 crate。 |
+| **`crates/core`** | YAML、网表、MuJoCo/运动学、CAN、QEMU 计划。 |
+| **`crates/server`** | axum HTTP、WebSocket 快照流和静态网页。 |
+| **`crates/app`** | `robospace` 二进制。 |
+| **`crates/desktop`** | Tauri 桌面壳，`robospace-desktop`。窗口打开本机 axum。 |
+| **`web/`** | Vue 3 + Three.js 电路与运动视图。 |
+| **`Dockerfile` / `docker-compose.yml`** | 多阶段镜像，用于 `serve`、ngspice、MuJoCo 和 QEMU 客人机。缓存卷保存网格、STEP 和 Ubuntu 镜像。 |
+| **`.github/workflows/ci.yml`** | 格式、lint、串行测试、行覆盖率 100%、网页构建、Playwright e2e、桌面编译。 |
+| **`.github/workflows/release.yml`** | CLI 归档、桌面安装包，以及 DockerHub、GHCR 和 Quay 上的多架构镜像。 |
+
+> **所有权边界：** 板端 CAN 命令到达后，内置 PD 不再抢该关节。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🚀 快速开始
+
+```bash
+# 1. 主机软件包
+sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+
+# 2. 构建
+cargo build --release
+
+# 3. 检查主机、打印网表、推进一次
+./target/release/robospace doctor
+./target/release/robospace elaborate
+./target/release/robospace run --duration 2
+
+# 4. 构建一次网页，再启动服务
+npm --prefix web install
+npm --prefix web run build
+./target/release/robospace serve --port 8770
+
+# 5. 拉取网格、PCB 模型和客人机镜像
+./target/release/robospace assets fetch roboto-origin
+./target/release/robospace assets fetch boards
+./target/release/robospace board fetch
+./target/release/robospace board up
+
+# 或者用 compose 镜像托管
+docker compose up --build
+```
+
+> 没有 libngspice 时网表仍能展开，植物模型仍能走；电压是空的，`doctor` 会说明。没有 QEMU 时，往 CAN 桥注入帧也能驱动关节。WSL2 常常没有 `vcan`；客人机中继走 TCP，程序打开的仍是 `can0`。
+>
+> 开发时 `npm --prefix web run dev` 把 `/api` 代理到 8770。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🧰 命令行
+
+`robospace` 二进制负责展开网表、推进植物模型、托管界面，并管理资产与客人机。`--config` 选择系统 YAML；默认是 [`configs/default.yaml`](configs/default.yaml)。
+
+```bash
+# 检查与推进
+robospace doctor
+robospace elaborate
+robospace run --duration 2
+
+# 托管网页（默认回环）
+robospace serve --port 8770
+robospace serve --host 127.0.0.1 --port 8770
+
+# 资产（不入库）
+robospace assets fetch roboto-origin
+robospace assets fetch boards
+
+# 仿真 RDK X5
+robospace board fetch
+robospace board up
+robospace board exec -- ./tools/start_robot.sh rpo default
+
+# 包住同一套界面的桌面窗口
+cargo run -p robospace-desktop
+```
+
+> `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台可以输入命令。点一下该区域即可打字，也可以在这个 shell 里启动运动程序。
+>
+> 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🔌 扩展电路
 
 板卡是 YAML 模块。系统文件列出模块、理想馈电和连线。默认系统和 [`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml) 的接法是：
 
@@ -25,24 +190,29 @@ RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。
 
 同一个电源输入不能既被理想源喂、又被连线驱动。电源连线必须是 `power_out` 到 `power_in`，电压要相容。
 
-## 命令
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🛳 部署
+
+同一套界面由 `robospace serve`、Tauri 桌面窗口和 compose 镜像 `roboflare/robospace` 提供。网格、PCB STEP 和 Ubuntu 镜像留在 `~/.cache/robospace`。
+
+### 1. 主机软件包
 
 ```bash
-cargo build --release
-./target/release/robospace doctor
-./target/release/robospace elaborate
-./target/release/robospace run --duration 2
-./target/release/robospace serve --port 8770
+sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
 ```
+
+### 2. 网页
 
 网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可换成中文，选择记在浏览器里。构建一次后由 `serve` 托管：
 
 ```bash
 npm --prefix web install
 npm --prefix web run build
+./target/release/robospace serve --port 8770
 ```
 
-开发时 `npm --prefix web run dev` 把 `/api` 代理到 8770。
+### 3. 桌面
 
 桌面应用是包住同一套界面的 Tauri 窗口。它在 `127.0.0.1` 上启动服务再打开页面：
 
@@ -59,34 +229,208 @@ cargo tauri build --config crates/desktop/tauri.conf.json
 
 Ubuntu 需要 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev` 和 `patchelf`。Windows 用 WebView2，macOS 用 WKWebView。`.msi` 和 `.dmg` 要在各自的系统上生成；配置里三个目标都列着。
 
-模型和客人机镜像都是下载的，不放进仓库：
+### 4. 容器
+
+见 [Docker](#-docker)。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🐳 Docker
+
+镜像构建 Vue 界面和 `robospace`，运行时可以托管页面、跑 ngspice 网表、推进 MuJoCo，并启动 QEMU aarch64 Ubuntu 客人机。网格、PCB STEP 和 Ubuntu 云镜像留在名为 `robospace-cache` 的卷上，挂到容器内的 `/home/robospace/.cache/robospace`。容器听 `0.0.0.0:8770`。compose 默认把该端口和客人机 SSH `2222` 发布在宿主机回环。
+
+两种等价构建共用镜像名 `roboflare/robospace`。构建参数可以来自 shell，也可以来自本地 `.env`：
 
 ```bash
-robospace assets fetch roboto-origin
-robospace assets fetch boards
+# 镜像构建可选代理和镜像源
+export BUILD_PROXY=http://127.0.0.1:7897
+export CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/
+docker compose up --build
+```
+
+```bash
+docker build --network=host \
+  --build-arg BUILD_PROXY=http://127.0.0.1:7897 \
+  --build-arg CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/ \
+  -f Dockerfile -t roboflare/robospace .
+docker compose up
+```
+
+| 构建参数 | 默认值 | 作用 |
+|---|---|---|
+| `BUILD_PROXY` | 空 | 构建期间 apt、cargo、git 和 npm 使用的 HTTP(S) 代理。compose 使用 `network: host`，因此能访问宿主机回环上的代理。 |
+| `CARGO_MIRROR` | 空 | crates.io 稀疏索引镜像。为空时走 `index.crates.io`。 |
+| `APT_MIRROR` | `mirrors.aliyun.com` | apt 归档主机。 |
+| `NPM_REGISTRY` | `https://registry.npmmirror.com` | 网页构建使用的 npm registry。为空时走 `registry.npmjs.org`。 |
+
+然后打开 `http://127.0.0.1:8770`。可用 `ROBOSPACE_BIND_HOST`、`ROBOSPACE_PORT` 和 `ROBOSPACE_SSH_PORT` 改绑定。容器内下载资产时，若设置了 `ROBOSPACE_HTTP_PROXY` / `ROBOSPACE_HTTPS_PROXY` 会走代理。compose 不把宿主机 shell 的 `HTTP_PROXY` 送进容器，因为回环代理地址在容器里会指向容器自己。
+
+```bash
+docker compose exec robospace robospace assets fetch roboto-origin
+docker compose exec robospace robospace assets fetch boards
+docker compose exec robospace robospace board fetch
+```
+
+镜像缓存就绪后，页面可以启动客人机。宿主机 SSH 进客人机走已发布的 `2222` 端口；容器内的 `board exec` 访问 `127.0.0.1:2222`。镜像健康检查是 `GET /api/health`。compose 不把 `/dev/kvm` 传入容器，因此客人机走 TCG，除非另行加上该设备。
+
+已发布标签是 `roboflare/robospace`、`ghcr.io/roboflare/robospace` 和 `quay.io/roboflare/robospace`，各自带版本标签、`latest`，以及按架构拆开的标签（`<tag>-amd64`、`<tag>-arm64`）：
+
+```bash
+docker pull roboflare/robospace:latest
+docker compose up
+```
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🔨 开发
+
+| 目标 | 作用 |
+|---|---|
+| `cargo test -p robospace-core` | 核心单测。 |
+| `cargo test -p robospace-core --features mujoco` | 带 MuJoCo 后端的核心测试。 |
+| `cargo test --workspace -- --test-threads=1` | workspace 测试，单线程。 |
+| `cargo llvm-cov --workspace --all-features --fail-under-lines 100 -- --test-threads=1` | 行覆盖率门槛。 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 警告即错误的 lint。 |
+| `npm --prefix web run build` | 构建 Vue 界面。 |
+| `npm --prefix web run test:e2e` | 针对 `robospace serve` 的 Playwright 套件。 |
+| `cargo run -p robospace-desktop` | 打开桌面壳。 |
+| `docker compose up --build` | 构建并托管 compose 镜像。 |
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## ✅ CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在推送到 `main`、拉取请求和 `workflow_dispatch` 时运行。
+
+| 作业 | 检查内容 |
+|---|---|
+| `test` | 先构建 Vue 界面，再跑 `cargo fmt --check`，警告即错误的 clippy（含 MuJoCo feature），然后 `cargo test --workspace` 与 `--all-features`，都带 `--test-threads=1`。Linux 安装 `libngspice0` 和 Tauri 构建库。单测在 Linux 上跑：spice mock 是 `.so`，若干辅助函数也只在 Unix 上可用。 |
+| `coverage` | 先测 `cargo llvm-cov --workspace --all-features -- --test-threads=1` 并上传 `lcov.info`，再要求每一行源码都被执行（`--fail-under-lines 100`）。门槛失败时仍上传 lcov 报告。 |
+| `web` | `npm --prefix web ci` 和 `npm --prefix web run build`。 |
+| `e2e` | Playwright Chromium 针对四套 `robospace serve`：默认网表、三合一示例、背面开关断开、单独 RDK X5。作业跑的命令与本地 `npm --prefix web run test:e2e` 相同。 |
+| `desktop` | 在 Ubuntu、Windows 和 macOS 上对 `robospace-desktop` 做 clippy 和测试。 |
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) 在创建 GitHub release 时运行。Linux 构建先做格式检查、lint 和测试。Linux 测试失败时，归档、安装包和镜像都不会发布。Windows 和 macOS 仍会编译并打包 CLI。
+
+| 交付物 | 发布内容 |
+|---|---|
+| CLI 归档 | `robospace_<version>_linux_x86_64.tar.gz`、`linux_arm64`、`windows_x86_64.zip`、`macos`。 |
+| 桌面安装包 | Ubuntu `.deb`（在 ubuntu-22.04 上构建）、Windows `.msi`、macOS `.dmg`。 |
+| 容器镜像 | linux/amd64 与 linux/arm64，在 DockerHub、GHCR 和 Quay 上合成一份清单。冒烟作业拉取已发布镜像并检查 `/api/health`。 |
+
+发布镜像构建会清空 `APT_MIRROR`、`NPM_REGISTRY`、`CARGO_MIRROR` 和 `BUILD_PROXY`，让 runner 走公共的 Debian、npm 和 crates.io 端点。DockerHub 与 Quay 需要 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 和 `QUAY_USERNAME` / `QUAY_TOKEN`。GHCR 使用 `GITHUB_TOKEN`。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🧠 CAN 与关节接管
+
+`can0`–`can3` 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。命令按 `(channel, can_id)` 进关节。反馈回到该电机通道，帧 ID 为 Master ID。
+
+| 总线 | 关节 |
+|---|---|
+| `can0` | 左腿 |
+| `can1` | 右腿加腰 |
+| `can2` | 左臂 |
+| `can3` | 右臂 |
+
+默认 CAN ID 为左腿 1–6、右腿 7–12、腰 13、左臂 14–18、右臂 19–23。Master ID = CAN ID + 16。同一条 CAN 上 CAN ID 与 Master ID 各自唯一。两份板卡映射必须一致；缺关节、重复关节或未知关节都拒绝启动。
+
+客人机还没发达妙 MIT 帧时，所有者是 `hold`。某个关节的第一条 CAN 命令把所有者设为 `board`。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🐋 客人机
+
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 会建好 `can0`–`can3` 和 `/dev/ttyUSB0`，并桥到主机。HIPNUC 帧速率为 921600。
+
+```bash
 robospace board fetch
 robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-设置了 `HTTPS_PROXY` 或 `HTTP_PROXY` 时，这些下载会走代理。回环地址不经过代理。
+客人机是通用 aarch64 Ubuntu。它不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台可以输入 Ubuntu 命令。
 
-`board exec` 通过 SSH 进客人机。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。cloud-init 会建好 `can0`–`can3` 和 `/dev/ttyUSB0`，并桥到主机。
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
-客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台可以输入命令。点一下该区域即可打字，也可以在这个 shell 里启动运动程序。
+## 🌐 HTTP API
 
-## 主机需要的包
+axum 托管界面和这些路由：
 
-```bash
-sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
-```
+| 路由 | 作用 |
+|---|---|
+| `GET /api/health` | 存活探针。 |
+| `GET /api/scene` | 板卡、接插件、机器人和 CAN 映射。 |
+| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段。 |
+| `GET /api/deck` | 展开后的 SPICE 网表。 |
+| `GET /api/stream` | WebSocket 快照流，约 30 Hz。 |
+| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口。 |
+| `GET /api/assets/{*path}` | 缓存中的网格、MJCF、URDF 和 PCB STEP。 |
 
-没有 libngspice 时网表仍能展开，植物模型仍能走；电压是空的，`doctor` 会说明。没有 QEMU 时，往 CAN 桥注入帧也能驱动关节。WSL2 常常没有 `vcan`；客人机中继走 TCP，程序打开的仍是 `can0`。
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
-## 限制
+## 🛡️ 限制
 
 - 不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
-- 电路是集总平均模型：电阻、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
+- 电路是集总平均模型：电阻、电容可选、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
 - 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。
 - `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路二维是板面俯视，三维是工作室光。有缓存时三维画出这些模型。RDK 的 STEP 里已有的插座不再叠盒子；HDMI、四个 USB 3 和三合一板上的接插件在该 STEP 里没有实体，仍画简易体。没有缓存时板体仍是盒子，接插件位置不变，并说明需要这条命令。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。RDK X5 与三合一板之间的连线从接插件引出后，沿折线绕过板框。各条连线各走各的通道。图上不标注导线名称和电流，电流留在状态区。接插件名称紧邻各自接插件，并与该接插件对齐，间距均匀；两段文字会重叠时上下错开，长名称可以折成两行。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 📚 文档
+
+| 文档 | 用途 |
+|---|---|
+| [`README.md`](./README.md) | 本页的英文版。 |
+| [`README_cn.md`](./README_cn.md) | 简体中文对照。 |
+| [`AGENTS.md`](./AGENTS.md) | 工程入口、布局与约定。 |
+| [`requirements.md`](./requirements.md) | 功能需求与验收。 |
+| [`task.md`](./task.md) | 实施清单。 |
+| [`configs/default.yaml`](./configs/default.yaml) | 默认系统网表。 |
+| [`Dockerfile`](./Dockerfile) | 多阶段镜像，构建 Vue 界面、`robospace serve`、ngspice、MuJoCo 和 QEMU 客人机。 |
+| [`docker-compose.yml`](./docker-compose.yml) | 容器托管、缓存卷和回环端口。 |
+| [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | 格式、lint、测试、覆盖率、网页、e2e 和桌面门禁。 |
+| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | CLI 归档、桌面安装包和多架构镜像。 |
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 📝 许可证
+
+MIT，详见 [LICENSE](./LICENSE)。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🤝 工程约定
+
+本仓库遵循 Harness Engineering：仓库本身即 Agent 的上下文，治理它的文档与代码一同版本化。
+
+- [`AGENTS.md`](./AGENTS.md)：Agent 工程上下文入口与目录索引
+- [`requirements.md`](./requirements.md)：需求规格（功能边界 / 异常 / 验收，人审后编码）
+- [`task.md`](./task.md)：实施清单
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+---
+
+<div align="center">
+
+Copyright © 2026 [roboflare][org]. <br/>
+This project is [MIT](./LICENSE) licensed.
+
+</div>
+
+<!-- 链接定义 -->
+
+[org]: https://github.com/roboflare
+[release-shield]: https://img.shields.io/github/v/release/roboflare/robospace?style=flat-square&labelColor=black&color=555
+[release-link]: https://github.com/roboflare/robospace/releases
+[ci-shield]: https://img.shields.io/github/actions/workflow/status/roboflare/robospace/ci.yml?style=flat-square&labelColor=black&color=555
+[ci-link]: https://github.com/roboflare/robospace/actions/workflows/ci.yml
+[language-shield]: https://img.shields.io/badge/language-Rust-555?style=flat-square&labelColor=black
+[language-link]: ./Cargo.toml
+[license-shield]: https://img.shields.io/github/license/roboflare/robospace?style=flat-square&labelColor=black&color=555
+[license-link]: ./LICENSE
+[lastcommit-shield]: https://img.shields.io/github/last-commit/roboflare/robospace?style=flat-square&labelColor=black&color=555
+[lastcommit-link]: https://github.com/roboflare/robospace/commits/main

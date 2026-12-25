@@ -1,20 +1,185 @@
+<div align="center">
+<a name="readme-top"></a>
+
 # robospace
 
-Circuit simulation and MuJoCo motion for RoboParty ROBOTO ORIGIN.
+**Circuit simulation and MuJoCo motion for RoboParty ROBOTO ORIGIN.**
 
 The host process runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: a QEMU `virt` guest with Ubuntu 22.04, `can0`–`can3`, and a HIPNUC serial port. The host does not link ROS or ONNX. Those stay in the guest, the same place they run on the real board.
 
-[English](./README.md) · [简体中文](./README_cn.md)
+**English** · [简体中文](./README_cn.md)
 
-## What runs by default
+[![][release-shield]][release-link] [![][ci-shield]][ci-link] [![][language-shield]][language-link] [![][license-shield]][license-link] [![][lastcommit-shield]][lastcommit-link]
+<br/>
+</div>
 
-- Electrical / circuit: D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
-- Motion: ROBOTO ORIGIN, fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
-- Until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
-- `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID is CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus with the Master ID.
-- While the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound.
+<details>
+<summary><kbd>Table of contents</kbd></summary>
 
-## Extend the circuit
+#### TOC
+
+**Get started**
+
+- [✨ Features](#-features)
+- [🏗️ Architecture](#-architecture)
+- [🧩 Modules](#-modules)
+- [🚀 Quick start](#-quick-start)
+
+**CLI & deploy**
+
+- [🧰 Command line](#-command-line)
+- [🔌 Extend the circuit](#-extend-the-circuit)
+- [🛳 Deployment](#-deployment)
+- [🐳 Docker](#-docker)
+- [🔨 Development](#-development)
+- [✅ CI](#-ci)
+
+**Runtime**
+
+- [🧠 CAN and joint ownership](#-can-and-joint-ownership)
+- [🐋 Guest board](#-guest-board)
+- [🌐 HTTP API](#-http-api)
+- [🛡️ Limits](#-limits)
+
+**Trust & governance**
+
+- [📚 Documentation](#-documentation)
+- [📝 License](#-license)
+- [🤝 Engineering conventions](#-engineering-conventions)
+
+</details>
+
+## ✨ Features
+
+`robospace` gives every operator the same co-simulation shape — elaborate the deck, step the plant, then read rails and joints — while YAML decides which boards, feeds and motors are in the scene:
+
+- 🔌 **Default electrical deck** — D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
+- 🤖 **ROBOTO ORIGIN motion** — fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
+- 🧠 **PD hold until board CAN** — until the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. The first CAN command for a joint takes that joint over.
+- 🚌 **Four CAN buses** — `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID is CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus with the Master ID.
+- 📊 **Live panels** — while the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound.
+- 🖥️ **Web and desktop** — Vue 3 + Three.js in `web/`, served by axum. The desktop app is a Tauri window around that same UI on `127.0.0.1`. The page opens in English; a language menu switches to 中文 and the browser keeps that choice.
+- 🐋 **Simulated RDK X5** — QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, and `/dev/ttyUSB0`. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5.
+- 📦 **Downloaded assets** — meshes, PCB STEP files and the Ubuntu image stay out of git. `assets fetch` and `board fetch` pull them into the cache. Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is not sent through the proxy.
+- 🐳 **Compose image** — `roboflare/robospace` serves the same UI, runs ngspice and MuJoCo, and can boot the QEMU guest. Meshes, STEP files and the Ubuntu image stay on a cache volume.
+- ✅ **CI** — GitHub Actions runs format, lint, serial unit tests, a 100% line-coverage gate, the Vue build, Playwright e2e, and desktop compiles on Linux, Windows and macOS.
+
+> **Host boundary:** the host process does not link ROS or ONNX. Those stay in the guest.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🏗️ Architecture
+
+Three front-ends share one engine: the `robospace` CLI, the Vue web UI, and `robospace-desktop`. `serve` and the desktop shell open axum; `run`, `doctor` and `board` call `robospace-core` directly. The engine elaborates YAML, steps ngspice and MuJoCo, bridges CAN/IMU, and plans the QEMU guest.
+
+### Tech stack
+
+![robospace architecture](./arch.png)
+
+The diagram shows the CLI, web UI and desktop over axum and `robospace-core`. The engine drives ngspice (`crates/spice`), the MuJoCo plant, the CAN/IMU bridge and the QEMU guest. The default system is the 48 V pack, tri-in-one board, Type-C 5 V into the RDK X5, USB2CAN, ROBOTO ORIGIN, and PD hold until board CAN. Physics runs at 500 Hz, control at 250 Hz, snapshots at about 30 Hz. ROS 2 and ONNX stay in the guest.
+
+### Data flow
+
+A run starts from system YAML, elaborates the SPICE deck and CAN maps, then ticks the engine. Hold PD owns each joint until a Damiao MIT frame arrives. Snapshots fan out to the web/desktop UI and to CLI `run`.
+
+![robospace data flow](./dataflow.png)
+
+YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, `can0`–`can3` and `/dev/ttyUSB0`; ROS 2 and ONNX stay there. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame and sets owner `board`. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, and emits HIPNUC HI81. The snapshot carries joints, rails, link currents, guest phase, serial tail and SSH, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table and the serial console. CLI `run` prints a JSON summary after the requested duration. `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. Master ID = CAN ID + 16.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🧩 Modules
+
+| Module | What it is |
+|---|---|
+| **`configs/default.yaml`** | RDK X5 and the tri-in-one board together; motion points at ROBOTO ORIGIN. |
+| **`configs/examples/rdk_x5_tri_one.yaml`** | Battery, tri-in-one board and RDK X5 power plus USB-CAN interconnect. |
+| **`configs/boards/`** | Board YAML modules. |
+| **`configs/robots/roboto_origin.yaml`** | Model pointer, PD hold, CAN/IMU ports, and each motor's CAN ID and Master ID. |
+| **`configs/guest/`** | vcan and serial relay inside the guest. |
+| **`crates/spice`** | libngspice. The only crate allowed to use `unsafe`. |
+| **`crates/core`** | YAML, netlist, MuJoCo/kinematics, CAN, QEMU plan. |
+| **`crates/server`** | axum HTTP, WebSocket snapshot stream, and static web UI. |
+| **`crates/app`** | The `robospace` binary. |
+| **`crates/desktop`** | Tauri desktop shell, `robospace-desktop`. The window opens local axum. |
+| **`web/`** | Vue 3 + Three.js circuit and motion views. |
+| **`Dockerfile` / `docker-compose.yml`** | Multi-stage image for `serve`, ngspice, MuJoCo and the QEMU guest. Cache volume holds meshes, STEP files and the Ubuntu image. |
+| **`.github/workflows/ci.yml`** | Format, lint, serial tests, 100% line coverage, web build, Playwright e2e, desktop compiles. |
+| **`.github/workflows/release.yml`** | CLI archives, desktop installers, and multi-arch images on DockerHub, GHCR and Quay. |
+
+> **Ownership boundary:** after a board CAN command arrives, the built-in PD no longer claims that joint.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🚀 Quick start
+
+```bash
+# 1. host packages
+sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+
+# 2. build
+cargo build --release
+
+# 3. check the host, print the deck, step once
+./target/release/robospace doctor
+./target/release/robospace elaborate
+./target/release/robospace run --duration 2
+
+# 4. build the web UI once, then serve
+npm --prefix web install
+npm --prefix web run build
+./target/release/robospace serve --port 8770
+
+# 5. fetch meshes, PCB models and the guest image
+./target/release/robospace assets fetch roboto-origin
+./target/release/robospace assets fetch boards
+./target/release/robospace board fetch
+./target/release/robospace board up
+
+# or serve the compose image
+docker compose up --build
+```
+
+> Without libngspice the deck still elaborates and the plant still steps; voltages stay empty and `doctor` says so. Without QEMU, inject CAN frames into the bridge to drive joints. WSL2 often has no `vcan`; the guest relay uses a TCP socket and the program still opens `can0`.
+>
+> During development, `npm --prefix web run dev` proxies `/api` to port 8770.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🧰 Command line
+
+The `robospace` binary elaborates the deck, steps the plant, serves the UI, and manages assets and the guest. `--config` selects the system YAML; the default is [`configs/default.yaml`](configs/default.yaml).
+
+```bash
+# Inspect and step
+robospace doctor
+robospace elaborate
+robospace run --duration 2
+
+# Serve the web UI (loopback by default)
+robospace serve --port 8770
+robospace serve --host 127.0.0.1 --port 8770
+
+# Assets (not vendored)
+robospace assets fetch roboto-origin
+robospace assets fetch boards
+
+# Simulated RDK X5
+robospace board fetch
+robospace board up
+robospace board exec -- ./tools/start_robot.sh rpo default
+
+# Desktop window around the same UI
+cargo run -p robospace-desktop
+```
+
+> `board exec` SSHes into the guest. After the guest kernel reaches the serial login prompt, the page signs in as `ubuntu` and the circuit panel console accepts commands. Click that pane to type, or run the motion program from the shell.
+>
+> `serve --host` stays on loopback for the CLI. The container image passes `0.0.0.0`.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🔌 Extend the circuit
 
 Boards are YAML modules. A system file lists modules, ideal feeds, and links. The default system, and [`configs/examples/rdk_x5_tri_one.yaml`](configs/examples/rdk_x5_tri_one.yaml), connect the boards like this:
 
@@ -25,24 +190,29 @@ Boards are YAML modules. A system file lists modules, ideal feeds, and links. Th
 
 A power input cannot be ideal-fed and linked at the same time. Power links must be `power_out` to `power_in` at compatible voltages.
 
-## Commands
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🛳 Deployment
+
+The same UI is served by `robospace serve`, by the Tauri desktop window, and by the compose image `roboflare/robospace`. Meshes, PCB STEP files and the Ubuntu image stay in `~/.cache/robospace`.
+
+### 1. Host packages
 
 ```bash
-cargo build --release
-./target/release/robospace doctor
-./target/release/robospace elaborate
-./target/release/robospace run --duration 2
-./target/release/robospace serve --port 8770
+sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
 ```
+
+### 2. Web UI
 
 The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace, and a language menu switches between English and 中文. The browser keeps that choice. Build it once so `serve` can host it:
 
 ```bash
 npm --prefix web install
 npm --prefix web run build
+./target/release/robospace serve --port 8770
 ```
 
-During development, `npm --prefix web run dev` proxies `/api` to port 8770.
+### 3. Desktop
 
 The desktop app is a Tauri window around that same UI. It binds the server on `127.0.0.1` and opens the page there:
 
@@ -59,34 +229,208 @@ cargo tauri build --config crates/desktop/tauri.conf.json
 
 Ubuntu needs `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, and `patchelf`. Windows uses WebView2. macOS uses WKWebView. A `.msi` or `.dmg` is produced on that operating system; this repo's config lists all three targets.
 
-Assets and the guest image are downloaded, not vendored:
+### 4. Container
+
+See [Docker](#-docker).
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🐳 Docker
+
+The image builds the Vue UI and `robospace`, then ships a runtime that can serve the page, run the ngspice deck, step MuJoCo, and boot the QEMU aarch64 Ubuntu guest. Meshes, PCB STEP files and the Ubuntu cloud image stay on the named volume `robospace-cache`, mounted at `/home/robospace/.cache/robospace` inside the container. The container listens on `0.0.0.0:8770`. Compose publishes that port, and guest SSH `2222`, on the host loopback by default.
+
+Two equivalent builds share the image name `roboflare/robospace`. Build args may come from the shell or a local `.env` file:
 
 ```bash
-robospace assets fetch roboto-origin
-robospace assets fetch boards
+# optional proxy and mirrors for the image build
+export BUILD_PROXY=http://127.0.0.1:7897
+export CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/
+docker compose up --build
+```
+
+```bash
+docker build --network=host \
+  --build-arg BUILD_PROXY=http://127.0.0.1:7897 \
+  --build-arg CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/ \
+  -f Dockerfile -t roboflare/robospace .
+docker compose up
+```
+
+| Build arg | Default | Role |
+|---|---|---|
+| `BUILD_PROXY` | empty | HTTP(S) proxy for apt, cargo, git and npm during the build. Compose uses `network: host` so a host loopback proxy is reachable. |
+| `CARGO_MIRROR` | empty | Sparse crates.io index mirror. Empty keeps `index.crates.io`. |
+| `APT_MIRROR` | `mirrors.aliyun.com` | apt archive host. |
+| `NPM_REGISTRY` | `https://registry.npmmirror.com` | npm registry for the web build. Empty uses `registry.npmjs.org`. |
+
+Then open `http://127.0.0.1:8770`. Override the bind with `ROBOSPACE_BIND_HOST`, `ROBOSPACE_PORT` and `ROBOSPACE_SSH_PORT`. Asset downloads inside the container use `ROBOSPACE_HTTP_PROXY` / `ROBOSPACE_HTTPS_PROXY` when those are set. Compose leaves the host shell `HTTP_PROXY` unset inside the container, because a loopback proxy URL would point at the container itself.
+
+```bash
+docker compose exec robospace robospace assets fetch roboto-origin
+docker compose exec robospace robospace assets fetch boards
+docker compose exec robospace robospace board fetch
+```
+
+The page can start the guest after the image is cached. Host SSH to the guest uses the published `2222` port; `board exec` inside the container talks to `127.0.0.1:2222`. The image health check is `GET /api/health`. Compose does not pass `/dev/kvm` into the container, so the guest boots with TCG unless that device is added.
+
+Published tags are `roboflare/robospace`, `ghcr.io/roboflare/robospace` and `quay.io/roboflare/robospace`, each with the release tag, `latest`, and per-architecture tags (`<tag>-amd64`, `<tag>-arm64`):
+
+```bash
+docker pull roboflare/robospace:latest
+docker compose up
+```
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🔨 Development
+
+| Target | Effect |
+|---|---|
+| `cargo test -p robospace-core` | Core unit tests. |
+| `cargo test -p robospace-core --features mujoco` | Core tests with the MuJoCo backend. |
+| `cargo test --workspace -- --test-threads=1` | Workspace tests, single-threaded. |
+| `cargo llvm-cov --workspace --all-features --fail-under-lines 100 -- --test-threads=1` | Line coverage gate. |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lint with warnings as errors. |
+| `npm --prefix web run build` | Build the Vue UI. |
+| `npm --prefix web run test:e2e` | Playwright suite against `robospace serve`. |
+| `cargo run -p robospace-desktop` | Open the desktop shell. |
+| `docker compose up --build` | Build and serve the compose image. |
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## ✅ CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on push to `main`, on pull requests, and on `workflow_dispatch`.
+
+| Job | What it checks |
+|---|---|
+| `test` | Builds the Vue UI, then `cargo fmt --check`, clippy with warnings as errors (including the MuJoCo feature), then `cargo test --workspace` and `--all-features`, both with `--test-threads=1`. Linux installs `libngspice0` and the Tauri build libraries. Unit tests run on Linux: the spice mock is a `.so` and several helpers are Unix-only. |
+| `coverage` | Measures `cargo llvm-cov --workspace --all-features -- --test-threads=1`, uploads `lcov.info`, then fails unless every source line is executed (`--fail-under-lines 100`). The lcov report is uploaded even when the gate fails. |
+| `web` | `npm --prefix web ci` and `npm --prefix web run build`. |
+| `e2e` | Playwright Chromium against four `robospace serve` processes: default deck, tri-in-one example, open rear switch, and lone RDK X5. The job runs the same `npm --prefix web run test:e2e` command as a local checkout. |
+| `desktop` | Clippy and tests for `robospace-desktop` on Ubuntu, Windows and macOS. |
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs when a GitHub release is created. Linux builds format, lint and test first. A failing Linux test run publishes neither archives, installers nor images. Windows and macOS still compile and package the CLI.
+
+| Deliverable | What is published |
+|---|---|
+| CLI archives | `robospace_<version>_linux_x86_64.tar.gz`, `linux_arm64`, `windows_x86_64.zip`, `macos`. |
+| Desktop installers | Ubuntu `.deb` (built on ubuntu-22.04), Windows `.msi`, macOS `.dmg`. |
+| Container images | linux/amd64 and linux/arm64, merged into one manifest on DockerHub, GHCR and Quay. A smoke job pulls the published image and checks `/api/health`. |
+
+Release image builds clear `APT_MIRROR`, `NPM_REGISTRY`, `CARGO_MIRROR` and `BUILD_PROXY` so the runners use the public Debian, npm and crates.io endpoints. DockerHub and Quay need `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` and `QUAY_USERNAME` / `QUAY_TOKEN`. GHCR uses `GITHUB_TOKEN`.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🧠 CAN and joint ownership
+
+`can0`–`can3` joint maps live on the RDK X5 `guest.can` and on the tri-in-one board `can`. Commands enter a joint by `(channel, can_id)`. Feedback returns on that motor's channel with the Master ID.
+
+| Bus | Joints |
+|---|---|
+| `can0` | left leg |
+| `can1` | right leg and waist |
+| `can2` | left arm |
+| `can3` | right arm |
+
+Default CAN IDs are left leg 1–6, right leg 7–12, waist 13, left arm 14–18, right arm 19–23. Master ID = CAN ID + 16. On one CAN bus, CAN IDs and Master IDs are each unique. The two board maps must match; a missing joint, a duplicate joint or an unknown joint refuses to start.
+
+Until the guest sends a Damiao MIT frame, owner is `hold`. The first CAN command for a joint sets owner to `board`.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🐋 Guest board
+
+The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host. HIPNUC frames run at 921600.
+
+```bash
 robospace board fetch
 robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is not sent through the proxy.
+The guest is generic aarch64 Ubuntu. It is not the vendor 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console accepts Ubuntu commands.
 
-`board exec` SSHes into the guest. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. The cloud-init seed creates `can0`–`can3` and `/dev/ttyUSB0` and bridges them to the host.
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
-After the guest kernel reaches the serial login prompt, the page signs in as `ubuntu` and the circuit panel console accepts commands. Click that pane to type, or run the motion program from the shell.
+## 🌐 HTTP API
 
-## Host packages
+axum serves the UI and these routes:
 
-```bash
-sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
-```
+| Route | Role |
+|---|---|
+| `GET /api/health` | Liveness. |
+| `GET /api/scene` | Boards, connectors, robot and CAN map. |
+| `GET /api/snapshot` | Latest joints, rails, currents, guest phase. |
+| `GET /api/deck` | Elaborated SPICE deck. |
+| `GET /api/stream` | WebSocket snapshot stream, about 30 Hz. |
+| `POST /api/board` | Guest `up` / `down` / `exec` / serial. |
+| `GET /api/assets/{*path}` | Cached meshes, MJCF, URDF and PCB STEP. |
 
-Without libngspice the deck still elaborates and the plant still steps; voltages stay empty and `doctor` says so. Without QEMU, inject CAN frames into the bridge to drive joints. WSL2 often has no `vcan`; the guest relay uses a TCP socket and the program still opens `can0`.
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
-## Limits
+## 🛡️ Limits
 
 - Not the vendor 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
 - Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
 - With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says so.
 - `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 2D view is a board top view; the 3D view uses studio lighting. With the cache, 3D draws those models. RDK sockets that are already in the STEP are not covered by a second box; HDMI, the four USB 3 ports, and the tri-in-one connectors still get stand-in bodies because that STEP does not contain them. Without the cache the board body stays a box, the connectors stay in place, and the page says so. The battery stays a box. Those coordinates are view placement, not a fabrication drawing. Wires between the RDK X5 and the tri-in-one board leave each connector and follow a polyline around the board outlines. Each wire keeps its own lane. The diagram does not caption the wires; link current stays in the status area. Connector names sit next to their connectors with an even gap, aligned with that connector. When two names would overlap, the view staggers them or wraps a long name onto two lines.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 📚 Documentation
+
+| Document | Purpose |
+|---|---|
+| [`README.md`](./README.md) | This page, English. |
+| [`README_cn.md`](./README_cn.md) | Simplified Chinese mirror. |
+| [`AGENTS.md`](./AGENTS.md) | Engineering entry, layout and conventions. |
+| [`requirements.md`](./requirements.md) | Functional requirements and acceptance. |
+| [`task.md`](./task.md) | Implementation checklist. |
+| [`configs/default.yaml`](./configs/default.yaml) | Default system deck. |
+| [`Dockerfile`](./Dockerfile) | Multi-stage image for the Vue UI, `robospace serve`, ngspice, MuJoCo and the QEMU guest. |
+| [`docker-compose.yml`](./docker-compose.yml) | Container serve, cache volume and loopback ports. |
+| [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | Format, lint, tests, coverage, web, e2e and desktop gates. |
+| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | CLI archives, desktop installers and multi-arch images. |
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 📝 License
+
+MIT. See [LICENSE](./LICENSE).
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 🤝 Engineering conventions
+
+This repository follows the Harness Engineering philosophy: the repository is the agent's context, and the documents that govern it are versioned alongside the code.
+
+- [`AGENTS.md`](./AGENTS.md) — agent engineering context entry and directory index
+- [`requirements.md`](./requirements.md) — requirements spec (feature boundaries / exceptions / acceptance criteria), human-review-gated before implementation
+- [`task.md`](./task.md) — implementation task checklist
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+---
+
+<div align="center">
+
+Copyright © 2026 [roboflare][org]. <br/>
+This project is [MIT](./LICENSE) licensed.
+
+</div>
+
+<!-- LINK GROUP -->
+
+[org]: https://github.com/roboflare
+[release-shield]: https://img.shields.io/github/v/release/roboflare/robospace?style=flat-square&labelColor=black&color=555
+[release-link]: https://github.com/roboflare/robospace/releases
+[ci-shield]: https://img.shields.io/github/actions/workflow/status/roboflare/robospace/ci.yml?style=flat-square&labelColor=black&color=555
+[ci-link]: https://github.com/roboflare/robospace/actions/workflows/ci.yml
+[language-shield]: https://img.shields.io/badge/language-Rust-555?style=flat-square&labelColor=black
+[language-link]: ./Cargo.toml
+[license-shield]: https://img.shields.io/github/license/roboflare/robospace?style=flat-square&labelColor=black&color=555
+[license-link]: ./LICENSE
+[lastcommit-shield]: https://img.shields.io/github/last-commit/roboflare/robospace?style=flat-square&labelColor=black&color=555
+[lastcommit-link]: https://github.com/roboflare/robospace/commits/main
