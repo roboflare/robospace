@@ -5,7 +5,7 @@
 
 **Circuit simulation and MuJoCo motion for RoboParty ROBOTO ORIGIN.**
 
-The host process runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: a QEMU `virt` guest with Ubuntu 22.04, `can0`–`can3`, a HIPNUC serial port, and a virtual Xbox pad. The host does not link ROS or ONNX. Those stay in the guest, the same place they run on the real board.
+The host process runs an ngspice netlist and a MuJoCo plant. The motion program runs inside a simulated RDK X5: a QEMU `virt` guest with Ubuntu 22.04, CAN0–CAN3, a HIPNUC serial port, and a virtual Xbox pad. CAN is the standard abbreviation of the bus protocol. The full name is Controller Area Network. The host does not link ROS and does not run ONNX. Those stay in the guest, the same place they run on the real board.
 
 **English** · [简体中文](./README_cn.md)
 
@@ -56,16 +56,16 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 - 🔌 **Default electrical deck** — D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
 - 🤖 **ROBOTO ORIGIN motion** — fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
 - 🧠 **PD hold until board CAN** — motors power up disabled. Until a joint is enabled and the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. Disable returns that joint to hold.
-- 🚌 **Four CAN buses** — `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID is CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus with the Master ID.
+- 🚌 **Four CAN buses** — CAN0 is the left leg, CAN1 the right leg and waist, CAN2 the left arm, CAN3 the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID = CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus; the frame ID is the Master ID.
 - 📊 **Live panels** — while the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. It also shows whether a gamepad is connected, where the frames come from, and the official button map. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault.
 - 🖥️ **Web and desktop** — Vue 3 + Three.js in `web/`, served by axum. The desktop app is a Tauri window around that same UI on `127.0.0.1`. The page opens in English; a language menu switches between English and 中文 and the browser keeps that choice.
-- 🐋 **Simulated RDK X5** — QEMU `virt` with Ubuntu 22.04, `can0`–`can3`, `/dev/ttyUSB0`, and a virtual Xbox pad. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. After `./tools/start_robot.sh`, an XInput pad on the operator computer drives the robot with the official button map.
-- 🎮 **Gamepad** — the page reads the Gamepad API and posts frames to `/api/joy`. On Linux the host can also read `/dev/input/js*` when the page is not already sending. The guest relay creates `Microsoft X-Box 360 pad` so Humble `joy_node` keeps the standard mapping. USB pads are not passed through to QEMU.
+- 🐋 **Simulated RDK X5** — QEMU `virt` with Ubuntu 22.04, CAN0–CAN3, `/dev/ttyUSB0`, and a virtual Xbox pad. Installing `roboparty_deploy`, ROS 2 Humble, and the policy weights is the same job as on a real RDK X5. After `./tools/start_robot.sh`, an XInput pad on the operator computer drives the robot with the official button map.
+- 🎮 **Gamepad** — the page reads the Gamepad API and posts frames to `/api/joy`. On Linux, if `/dev/input/js*` is present and the page is not already sending, the host reads it directly. The guest relay creates `Microsoft X-Box 360 pad` so Humble `joy_node` keeps the standard mapping. USB pads are not passed through to QEMU.
 - 📦 **Downloaded assets** — meshes, PCB STEP files and the Ubuntu image stay out of git. `assets fetch` and `board fetch` pull them into the cache. Those downloads use `HTTPS_PROXY` or `HTTP_PROXY` when one is set. Loopback is not sent through the proxy.
 - 🐳 **Compose image** — `roboflare/robospace` serves the same UI, runs ngspice and MuJoCo, and can boot the QEMU guest. Meshes, STEP files and the Ubuntu image stay on a cache volume.
 - ✅ **CI** — GitHub Actions runs format, lint, serial unit tests, a 100% line-coverage gate, the Vue build, Playwright e2e, and a Linux desktop compile.
 
-> **Host boundary:** the host process does not link ROS or ONNX. Those stay in the guest.
+> **Host boundary:** the host process does not link ROS and does not run ONNX. Those stay in the guest.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -85,7 +85,7 @@ A run starts from system YAML, elaborates the SPICE deck and CAN maps, then tick
 
 ![robospace data flow](./dataflow.png)
 
-YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad; ROS 2, ONNX, `joy_node` and inference stay there. Gamepad frames come from the page Gamepad API or from host `/dev/input/js*`, enter the host joy bridge on TCP 8774, and reach the guest pad. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame after enable and sets owner `board`. The 3D view shows each motor LED from the Damiao ERR nibble. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, emits HIPNUC HI81, and sends the current pad frame. The snapshot carries joints, rails, link currents, guest phase, serial tail, SSH and gamepad state, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table, the serial console and the pad status. CLI `run` prints a JSON summary after the requested duration. `can0` is the left leg, `can1` the right leg and waist, `can2` the left arm, `can3` the right arm. Master ID = CAN ID + 16.
+YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, CAN0–CAN3, `/dev/ttyUSB0` and a virtual Xbox pad; ROS 2, ONNX, `joy_node` and inference stay there. Gamepad frames come from the page Gamepad API or from host `/dev/input/js*`, enter the host joy bridge on TCP 8774, and reach the guest pad. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame after enable and sets owner `board`. The 3D view shows each motor LED from the Damiao ERR nibble. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, emits HIPNUC HI81, and sends the current pad frame. The snapshot carries joints, rails, link currents, guest phase, serial tail, SSH and gamepad state, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table, the serial console and the pad status. CLI `run` prints a JSON summary after the requested duration. CAN0 is the left leg, CAN1 the right leg and waist, CAN2 the left arm, CAN3 the right arm. Master ID = CAN ID + 16.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -141,7 +141,7 @@ npm --prefix web run build
 docker compose up --build
 ```
 
-> Without libngspice the deck still elaborates and the plant still steps; voltages stay empty and `doctor` says so. Without QEMU, inject CAN frames into the bridge to drive joints. WSL2 often has no `vcan`; the guest relay uses a TCP socket and the program still opens `can0`.
+> Without libngspice the deck still elaborates and the plant still steps; voltages stay empty and `doctor` says so. Without QEMU, inject CAN frames into the bridge to drive joints. WSL2 often has no `vcan`; the guest relay uses a TCP socket and the program still opens the CAN0 interface `can0`.
 >
 > During development, `npm --prefix web run dev` proxies `/api` to port 8770.
 
@@ -187,7 +187,7 @@ Boards are YAML modules. A system file lists modules, ideal feeds, and links. Th
 - 48 V pack to `tri_one.xt60_in`
 - `tri_one.usbc_5v` to `rdk_x5.usbc_power` (the ideal 5 V feed is removed)
 - a closed rear-switch link on the tri-in-one board, so the 5 V rail and the XT30 plugs are live
-- `tri_one.usbc_can` to `rdk_x5.usb3_1`, so `can0`–`can3` leave through that board. The tri-in-one `can` map and the RDK X5 `guest.can` map both assign every motor; they must match.
+- `tri_one.usbc_can` to `rdk_x5.usb3_1`, so CAN0–CAN3 leave through that board. The tri-in-one `can` map and the RDK X5 `guest.can` map both assign every motor; they must match.
 
 A power input cannot be ideal-fed and linked at the same time. Power links must be `power_out` to `power_in` at compatible voltages.
 
@@ -325,14 +325,14 @@ Release image builds clear `APT_MIRROR`, `NPM_REGISTRY`, `CARGO_MIRROR` and `BUI
 
 ## 🧠 CAN and joint ownership
 
-`can0`–`can3` joint maps live on the RDK X5 `guest.can` and on the tri-in-one board `can`. Commands enter a joint by `(channel, can_id)`. Feedback returns on that motor's channel with the Master ID.
+CAN is the standard abbreviation of the bus protocol. The full name is Controller Area Network. CAN0–CAN3 joint maps live on the RDK X5 `guest.can` and on the tri-in-one board `can`. The guest Linux interfaces are `can0`–`can3`. Commands enter a joint by `(channel, can_id)`. Feedback returns on that motor's channel; the frame ID is the Master ID.
 
 | Bus | Joints |
 |---|---|
-| `can0` | left leg |
-| `can1` | right leg and waist |
-| `can2` | left arm |
-| `can3` | right arm |
+| CAN0 | left leg |
+| CAN1 | right leg and waist |
+| CAN2 | left arm |
+| CAN3 | right arm |
 
 Default CAN IDs are left leg 1–6, right leg 7–12, waist 13, left arm 14–18, right arm 19–23. Master ID = CAN ID + 16. On one CAN bus, CAN IDs and Master IDs are each unique. The two board maps must match; a missing joint, a duplicate joint or an unknown joint refuses to start.
 
@@ -342,7 +342,7 @@ Motors power up disabled (ERR 0, red LED). Enable (`0xFC`) sets ERR 1 and the gr
 
 ## 🐋 Guest board
 
-The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed creates `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. HIPNUC frames run at 921600. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y cmd_vel, LB policy, RB motion, right stick move, LT/RT turn.
+The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed creates the CAN0–CAN3 interfaces `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. HIPNUC frames run at 921600. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
 
 ```bash
 robospace board fetch
@@ -350,7 +350,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-The guest is generic aarch64 Ubuntu. It is not the vendor 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console accepts Ubuntu commands.
+The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console accepts Ubuntu commands.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -373,7 +373,7 @@ axum serves the UI and these routes:
 
 ## 🛡️ Limits
 
-- Not the vendor 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
+- Not the D-Robotics 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
 - Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
 - With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says that `robospace assets fetch roboto-origin` is needed. Each motor carries a status LED: red disabled, green enabled, blinking red on undervoltage.

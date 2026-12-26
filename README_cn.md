@@ -5,7 +5,7 @@
 
 **RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。**
 
-主机进程跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3`、HIPNUC 串口和虚拟 Xbox 手柄。主机不链接 ROS，也不跑 ONNX。它们留在客人机里，和真板一样。
+主机进程跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 CAN0–CAN3、HIPNUC 串口和虚拟 Xbox 手柄。CAN 为总线协议标准缩写，全称 Controller Area Network（控制器局域网）。主机不链接 ROS，也不跑 ONNX。它们留在客人机里，真板上也在那里运行。
 
 [English](./README.md) · **简体中文**
 
@@ -56,10 +56,10 @@
 - 🔌 **默认电气网表** — D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
 - 🤖 **ROBOTO ORIGIN 运动** — 固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
 - 🧠 **板端 CAN 到达前由 PD 保持** — 电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。
-- 🚌 **四路 CAN** — `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
+- 🚌 **四路 CAN** — CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
 - 📊 **实时面板** — 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。
 - 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可在 English 和中文之间切换，选择记在浏览器里。
-- 🐋 **仿真 RDK X5** — QEMU `virt` 上的 Ubuntu 22.04，带 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作机器人。
+- 🐋 **仿真 RDK X5** — QEMU `virt` 上的 Ubuntu 22.04，带 CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作机器人。
 - 🎮 **手柄** — 页面读取 Gamepad API，把帧发到 `/api/joy`。本机 Linux 若有 `/dev/input/js*` 且页面未在上报，主机直接读。客人机中继创建 `Microsoft X-Box 360 pad`，Humble 的 `joy_node` 走标准映射。USB 手柄不透传进 QEMU。
 - 📦 **下载的资产** — 网格、PCB STEP 和 Ubuntu 镜像不进 git。`assets fetch` 和 `board fetch` 把它们拉进缓存。设置了 `HTTPS_PROXY` 或 `HTTP_PROXY` 时，这些下载会走代理。回环地址不经过代理。
 - 🐳 **Compose 镜像** — `roboflare/robospace` 托管同一套界面，跑 ngspice 与 MuJoCo，并可启动 QEMU 客人机。网格、STEP 和 Ubuntu 镜像留在缓存卷。
@@ -85,7 +85,7 @@
 
 ![robospace 数据流](./dataflow_cn.png)
 
-YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、`can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。`can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。Master ID = CAN ID + 16。
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -141,7 +141,7 @@ npm --prefix web run build
 docker compose up --build
 ```
 
-> 没有 libngspice 时网表仍能展开，植物模型仍能走；电压是空的，`doctor` 会说明。没有 QEMU 时，往 CAN 桥注入帧也能驱动关节。WSL2 常常没有 `vcan`；客人机中继走 TCP，程序打开的仍是 `can0`。
+> 没有 libngspice 时网表仍能展开，植物模型仍能走；电压是空的，`doctor` 会说明。没有 QEMU 时，往 CAN 桥注入帧也能驱动关节。WSL2 常常没有 `vcan`；客人机中继走 TCP，程序打开的仍是 CAN0 接口 `can0`。
 >
 > 开发时 `npm --prefix web run dev` 把 `/api` 代理到 8770。
 
@@ -187,7 +187,7 @@ cargo run -p robospace-desktop
 - 48 V 电池接到 `tri_one.xt60_in`
 - `tri_one.usbc_5v` 接到 `rdk_x5.usbc_power`（理想 5 V 馈电去掉）
 - 三合一板背面开关用一条闭合连线接通，5 V 和 XT30 才有输出
-- `tri_one.usbc_can` 接到 `rdk_x5.usb3_1`，于是 `can0`–`can3` 从这块板引出。三合一板的 `can` 与 RDK X5 的 `guest.can` 都关联全部电机，两份映射必须一致。
+- `tri_one.usbc_can` 接到 `rdk_x5.usb3_1`，于是 CAN0–CAN3 从这块板引出。三合一板的 `can` 与 RDK X5 的 `guest.can` 都关联全部电机，两份映射必须一致。
 
 同一个电源输入不能既被理想源喂、又被连线驱动。电源连线必须是 `power_out` 到 `power_in`，电压要相容。
 
@@ -325,14 +325,14 @@ docker compose up
 
 ## 🧠 CAN 与关节接管
 
-`can0`–`can3` 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。命令按 `(channel, can_id)` 进关节。反馈回到该电机通道，帧 ID 为 Master ID。
+CAN 为总线协议标准缩写，全称 Controller Area Network（控制器局域网）。CAN0–CAN3 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。客人机里的 Linux 接口名是 `can0`–`can3`。命令按 `(channel, can_id)` 进关节。反馈回到该电机通道，帧 ID 为 Master ID。
 
 | 总线 | 关节 |
 |---|---|
-| `can0` | 左腿 |
-| `can1` | 右腿加腰 |
-| `can2` | 左臂 |
-| `can3` | 右臂 |
+| CAN0 | 左腿 |
+| CAN1 | 右腿加腰 |
+| CAN2 | 左臂 |
+| CAN3 | 右臂 |
 
 默认 CAN ID 为左腿 1–6、右腿 7–12、腰 13、左臂 14–18、右臂 19–23。Master ID = CAN ID + 16。同一条 CAN 上 CAN ID 与 Master ID 各自唯一。两份板卡映射必须一致；缺关节、重复关节或未知关节都拒绝启动。
 
@@ -342,7 +342,7 @@ docker compose up
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 会建好 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。HIPNUC 帧速率为 921600。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 会建好 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。HIPNUC 帧速率为 921600。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch
