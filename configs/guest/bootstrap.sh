@@ -6,6 +6,17 @@ CAN_PORT="${2:-8772}"
 IMU_PORT="${3:-8773}"
 JOY_PORT="${4:-8774}"
 export DEBIAN_FRONTEND=noninteractive
+# The host enlarges the cloud-image qcow2 before boot. Grow `/` so ROS 2 and
+# `roboparty_deploy` have room; a full 2 GiB root cannot even create a clone.
+root_src=$(findmnt -n -o SOURCE / || true)
+case "$root_src" in
+  /dev/vd[a-z][0-9]*)
+    disk=${root_src%%[0-9]*}
+    part=${root_src##*[!0-9]}
+    growpart "$disk" "$part" || true
+    resize2fs "$root_src" || true
+    ;;
+esac
 apt-get update
 apt-get install -y python3 socat can-utils iproute2 kmod || true
 modprobe can || true

@@ -116,7 +116,7 @@ YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN I
 
 ```bash
 # 1. host packages
-sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-image-utils openssh-client
 
 # 2. build
 cargo build --release
@@ -200,7 +200,7 @@ The same UI is served by `robospace serve`, by the Tauri desktop window, and by 
 ### 1. Host packages
 
 ```bash
-sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-image-utils openssh-client
 ```
 
 ### 2. Web UI
@@ -350,7 +350,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console accepts Ubuntu commands.
+The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console accepts Ubuntu commands. Ubuntu cloud images ship a 2.2 GiB disk; `board up` grows that qcow2 to 16 GiB and the guest expands `/`, so ROS 2 Humble and `roboparty_deploy` fit.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

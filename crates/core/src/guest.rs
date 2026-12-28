@@ -19,6 +19,10 @@ use crate::model::GuestConfig;
 const IMAGE_URL: &str =
     "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-arm64.img";
 
+/// Ubuntu cloud images ship a 2.2 GiB virtual disk. After cloud-init packages
+/// that root is full, so `board up` grows the qcow2 before QEMU starts.
+const GUEST_DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
 thread_local! {
     static BOARD_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static PATH_OVERRIDE: RefCell<Option<OsString>> = const { RefCell::new(None) };
@@ -185,6 +189,53 @@ fn image_url() -> String {
         .unwrap_or_else(|| IMAGE_URL.to_string())
 }
 
+fn parse_virtual_size(info: &str) -> Option<u64> {
+    let rest = info.split_once("\"virtual-size\":")?.1;
+    let digits: String = rest
+        .chars()
+        .skip_while(|ch| ch.is_whitespace())
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn guest_disk_bytes(image: &Path) -> Result<u64> {
+    let qemu_img = tool("qemu-img")?;
+    let output = Command::new(&qemu_img)
+        .args(["info", "--output=json"])
+        .arg(image)
+        .output()
+        .map_err(|error| Error::Board(format!("qemu-img: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::Board(format!(
+            "qemu-img info exited with {}",
+            output.status
+        )));
+    }
+    parse_virtual_size(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| Error::Board("qemu-img info did not report a virtual size".into()))
+}
+
+fn ensure_guest_disk(image: &Path) -> Result<()> {
+    if guest_disk_bytes(image)? >= GUEST_DISK_BYTES {
+        return Ok(());
+    }
+    let qemu_img = tool("qemu-img")?;
+    let status = Command::new(&qemu_img)
+        .arg("resize")
+        .arg(image)
+        .arg(GUEST_DISK_BYTES.to_string())
+        .status()
+        .map_err(|error| Error::Board(format!("qemu-img: {error}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Board(format!(
+            "qemu-img resize exited with {status}"
+        )))
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static SKIP_TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -208,6 +259,7 @@ pub fn missing_tools() -> Vec<String> {
     let mut missing = Vec::new();
     for (bin, package) in [
         ("qemu-system-aarch64", "qemu-system-arm"),
+        ("qemu-img", "qemu-utils"),
         ("cloud-localds", "cloud-image-utils"),
         ("ssh", "openssh-client"),
         ("ssh-keygen", "openssh-client"),
@@ -291,6 +343,7 @@ impl GuestProcess {
             )));
         }
         let image = image_path();
+        ensure_guest_disk(&image)?;
         let firmware = firmware_path().expect("checked");
         let seed = write_seed(can_port, imu_port, joy_port)?;
         let qemu = match tool("qemu-system-aarch64") {
@@ -715,6 +768,12 @@ mod tests {
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
         assert_eq!(base64(b"abcd"), "YWJjZA==");
+        assert_eq!(
+            parse_virtual_size("{\"virtual-size\": 2361393152}"),
+            Some(2_361_393_152)
+        );
+        assert_eq!(parse_virtual_size("{\"format\": \"qcow2\"}"), None);
+        assert_eq!(parse_virtual_size("{\"virtual-size\": }"), None);
         let first = instance_id("boot", "can", "joy");
         let second = instance_id("boot", "can", "joy2");
         assert!(first.starts_with("rdk-x5-"));
@@ -765,13 +824,20 @@ mod tests {
         assert!(missing
             .iter()
             .any(|item| item.contains("qemu-system-aarch64")));
+        assert!(missing.iter().any(|item| item.contains("qemu-img")));
         assert!(missing.iter().any(|item| item.contains("AAVMF")));
         assert!(missing.iter().any(|item| item.contains("Ubuntu image")));
         assert!(GuestProcess::spawn(&guest(), 1, 2, 3).is_err());
 
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        for name in ["qemu-system-aarch64", "cloud-localds", "ssh", "ssh-keygen"] {
+        for name in [
+            "qemu-system-aarch64",
+            "qemu-img",
+            "cloud-localds",
+            "ssh",
+            "ssh-keygen",
+        ] {
             executable(&bin, name, "#!/bin/sh\nexit 0\n");
         }
         let firmware = plain(&root, "AAVMF_CODE.fd");
@@ -904,6 +970,11 @@ mod tests {
         );
         executable(
             &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 2361393152}'; exit 0; fi\nif [ \"$1\" = \"resize\" ]; then echo resized > \"$(dirname \"$0\")/resized\"; exit 0; fi\nexit 1\n",
+        );
+        executable(
+            &bin,
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nif read -r line; then echo \"got:$line\"; fi\nsleep 2\n",
         );
@@ -930,6 +1001,7 @@ mod tests {
         let user = fs::read_to_string(board_cache().join("user-data")).unwrap();
         assert!(user.contains("joy_relay.py"));
         assert!(user.contains("\"8774\""));
+        assert!(bin.join("resized").is_file());
         let meta = fs::read_to_string(board_cache().join("meta-data")).unwrap();
         assert!(meta.contains("instance-id: rdk-x5-"));
         assert!(!meta.contains("instance-id: rdk-x5\n"));
@@ -1028,6 +1100,11 @@ mod tests {
         executable(&bin, "cloud-localds", "#!/bin/sh\nexit 0\n");
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
         executable(&bin, "ssh", "#!/bin/sh\nexit 0\n");
+        executable(
+            &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\nexit 1\n",
+        );
         set_path_override_for_test(Some(bin.into()));
         set_board_root_for_test(Some(root.clone()));
         fs::create_dir_all(board_cache().join("user-data")).unwrap();
@@ -1130,5 +1207,75 @@ mod tests {
             .to_string();
         assert!(error.contains("qemu-system-aarch64"), "{error}");
         let _ = root;
+    }
+
+    #[test]
+    fn guest_disk_grows_only_when_the_cloud_image_is_small() {
+        let _reset = Reset;
+        let (root, bin) = install_board("disk");
+        let image = root.join("jammy-server-cloudimg-arm64.img");
+        ensure_guest_disk(&image).unwrap();
+        assert!(bin.join("resized").is_file());
+
+        fs::remove_file(bin.join("resized")).unwrap();
+        executable(
+            &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\necho should-not-resize >&2\nexit 1\n",
+        );
+        ensure_guest_disk(&image).unwrap();
+        assert!(!bin.join("resized").is_file());
+
+        executable(&bin, "qemu-img", "#!/bin/sh\nexit 1\n");
+        assert!(ensure_guest_disk(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("qemu-img info"));
+
+        executable(
+            &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"format\": \"qcow2\"}'; exit 0; fi\nexit 1\n",
+        );
+        assert!(ensure_guest_disk(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("virtual size"));
+
+        executable(
+            &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 2361393152}'; exit 0; fi\nexit 1\n",
+        );
+        assert!(ensure_guest_disk(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("qemu-img resize"));
+
+        executable(
+            &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 2361393152}'; chmod -x \"$0\"; exit 0; fi\nexit 1\n",
+        );
+        assert!(ensure_guest_disk(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("qemu-img"));
+
+        fs::write(bin.join("qemu-img"), b"not a program").unwrap();
+        assert!(ensure_guest_disk(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("qemu-img"));
+
+        set_path_override_for_test(Some(root.join("missing-bin").into()));
+        assert!(ensure_guest_disk(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("missing"));
+        assert!(guest_disk_bytes(&image)
+            .unwrap_err()
+            .to_string()
+            .contains("missing"));
     }
 }

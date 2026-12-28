@@ -116,7 +116,7 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 
 ```bash
 # 1. 主机软件包
-sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-image-utils openssh-client
 
 # 2. 构建
 cargo build --release
@@ -200,7 +200,7 @@ cargo run -p robospace-desktop
 ### 1. 主机软件包
 
 ```bash
-sudo apt install libngspice0 qemu-system-arm qemu-efi-aarch64 cloud-image-utils openssh-client
+sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-image-utils openssh-client
 ```
 
 ### 2. 网页
@@ -350,7 +350,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-客人机是通用 aarch64 Ubuntu。它不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台可以输入 Ubuntu 命令。
+客人机是通用 aarch64 Ubuntu。它不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台可以输入 Ubuntu 命令。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

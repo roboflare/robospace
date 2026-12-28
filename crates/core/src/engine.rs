@@ -826,7 +826,13 @@ mod tests {
         let board = temp("tools");
         let bin = board.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for name in ["qemu-system-aarch64", "cloud-localds", "ssh", "ssh-keygen"] {
+        for name in [
+            "qemu-system-aarch64",
+            "qemu-img",
+            "cloud-localds",
+            "ssh",
+            "ssh-keygen",
+        ] {
             executable(&bin, name, "#!/bin/sh\nexit 0\n");
         }
         std::fs::write(board.join("jammy-server-cloudimg-arm64.img"), b"img").unwrap();
@@ -986,6 +992,11 @@ mod tests {
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nsleep 2\n");
         executable(
             &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\nexit 0\n",
+        );
+        executable(
+            &bin,
             "cloud-localds",
             "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
         );
@@ -1073,6 +1084,11 @@ mod tests {
             &bin,
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nexit 0\n",
+        );
+        executable(
+            &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\nexit 0\n",
         );
         executable(
             &bin,

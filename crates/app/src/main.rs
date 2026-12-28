@@ -531,6 +531,11 @@ mod tests {
         );
         executable(
             &bin,
+            "qemu-img",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\nexit 0\n",
+        );
+        executable(
+            &bin,
             "cloud-localds",
             "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
         );

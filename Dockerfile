@@ -156,14 +156,16 @@ RUN if [ -n "${BUILD_PROXY}" ]; then \
     fi
 
 # libngspice0 is dlopened at runtime. qemu-system-arm provides
-# qemu-system-aarch64; qemu-efi-aarch64 is the AAVMF firmware; cloud-image-utils
-# provides cloud-localds. curl is for the health check.
+# qemu-system-aarch64; qemu-utils provides qemu-img, which grows the guest
+# disk; qemu-efi-aarch64 is the AAVMF firmware; cloud-image-utils provides
+# cloud-localds. curl is for the health check.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         libngspice0 \
         qemu-system-arm \
+        qemu-utils \
         qemu-efi-aarch64 \
         cloud-image-utils \
         openssh-client \
