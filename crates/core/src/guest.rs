@@ -392,7 +392,12 @@ impl GuestProcess {
     }
 
     pub fn serial_tail(&self) -> String {
-        sanitize_serial(&self.serial.lock().expect("serial"))
+        self.serial.lock().expect("serial").clone()
+    }
+
+    /// Login detection still needs a plain-text view of the same bytes.
+    pub fn serial_plain(&self) -> String {
+        sanitize_serial(&self.serial_tail())
     }
 
     pub fn write_serial(&mut self, data: &str) -> Result<()> {
@@ -409,7 +414,7 @@ impl GuestProcess {
     /// After the kernel reaches the serial login prompt, sign in as ubuntu so
     /// the page console is a shell for commands and the motion program.
     pub fn poll_console(&mut self) {
-        let serial = self.serial_tail();
+        let serial = self.serial_plain();
         let last = serial
             .trim_end()
             .rsplit('\n')
@@ -467,11 +472,15 @@ where
     });
 }
 
+/// Keep enough raw TTY bytes for scrollback, including ANSI sequences.
+const SERIAL_MAX: usize = 96_000;
+const SERIAL_KEEP: usize = 64_000;
+
 fn push_serial(buffer: &Mutex<String>, chunk: &str) {
     let mut text = buffer.lock().expect("serial");
     text.push_str(chunk);
-    if text.len() > 6000 {
-        let mut drain = text.len() - 4000;
+    if text.len() > SERIAL_MAX {
+        let mut drain = text.len() - SERIAL_KEEP;
         while drain < text.len() && !text.is_char_boundary(drain) {
             drain += 1;
         }
@@ -539,7 +548,7 @@ fn write_seed(can_port: u16, imu_port: u16, joy_port: u16) -> Result<PathBuf> {
     )
     .map_err(|error| Error::io(&meta_data, error))?;
     let user = format!(
-        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\"]\n",
+        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\"]\n",
         public = public.trim(),
         script_b64 = base64(script.as_bytes()),
         relay_b64 = base64(relay.as_bytes()),
@@ -799,8 +808,8 @@ mod tests {
         assert!(pipe_buffer.lock().unwrap().contains("hello"));
         let buffer = Mutex::new(String::new());
         push_serial(&buffer, "short");
-        push_serial(&buffer, &"x".repeat(7000));
-        assert!(buffer.lock().unwrap().len() <= 4000);
+        push_serial(&buffer, &"x".repeat(100_000));
+        assert!(buffer.lock().unwrap().len() <= SERIAL_KEEP);
         assert_eq!(
             sanitize_serial("\u{1b}[0;32mOK\u{1b}[0m\r\nlogin:\u{8} "),
             "OK\nlogin "
@@ -809,8 +818,12 @@ mod tests {
         assert_eq!(sanitize_serial("keep\nline\rXXXX"), "keep\nXXXX");
         assert_eq!(sanitize_serial("\u{1b}OK"), "OK");
         let wide = Mutex::new(String::new());
-        push_serial(&wide, &format!("{}€{}", "x".repeat(2000), "y".repeat(3998)));
-        assert!(wide.lock().unwrap().len() <= 4000);
+        // 32_000 + '€' + 63_998 = 96_001 bytes, so the drain index lands inside '€'.
+        push_serial(
+            &wide,
+            &format!("{}€{}", "x".repeat(32_000), "y".repeat(63_998)),
+        );
+        assert!(wide.lock().unwrap().len() <= SERIAL_KEEP);
     }
 
     #[test]
@@ -976,7 +989,7 @@ mod tests {
         executable(
             &bin,
             "qemu-system-aarch64",
-            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nif read -r line; then echo \"got:$line\"; fi\nsleep 2\n",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho stdout-line\nprintf '\\033[32mTTY\\033[0m\\n'\necho 'Ubuntu login:' >&2\nprintf '%7000s\\n' x\nif read -r line; then echo \"got:$line\"; fi\nsleep 2\n",
         );
         executable(
             &bin,
@@ -1001,6 +1014,8 @@ mod tests {
         let user = fs::read_to_string(board_cache().join("user-data")).unwrap();
         assert!(user.contains("joy_relay.py"));
         assert!(user.contains("\"8774\""));
+        assert!(user.contains("bootcmd:"));
+        assert!(user.contains("growpart"));
         assert!(bin.join("resized").is_file());
         let meta = fs::read_to_string(board_cache().join("meta-data")).unwrap();
         assert!(meta.contains("instance-id: rdk-x5-"));
@@ -1009,6 +1024,15 @@ mod tests {
         thread::sleep(std::time::Duration::from_millis(100));
         let tail = process.serial_tail();
         assert!(tail.contains('x'), "serial length {}", tail.len());
+        assert!(
+            tail.contains("\u{1b}[32mTTY"),
+            "raw serial keeps ANSI: {tail}"
+        );
+        assert!(
+            process.serial_plain().contains("TTY"),
+            "plain serial {}",
+            process.serial_plain()
+        );
         process.write_serial("ping\n").unwrap();
         thread::sleep(std::time::Duration::from_millis(150));
         let echoed = process.serial_tail();

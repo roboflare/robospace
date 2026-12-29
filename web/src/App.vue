@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { applyLocale, locale, localeNames, t, type Locale } from "./i18n";
+import { mountSerial, type SerialTerm } from "./serialTerm";
 import type { Scene, SceneWire, SlotView, Snapshot } from "./types";
 import { mountCircuit, mountMotion } from "./view3d";
 
@@ -12,7 +13,8 @@ const notice = ref("");
 const circuitCanvas = ref<HTMLCanvasElement | null>(null);
 const circuitSvg = ref<SVGSVGElement | null>(null);
 const motionCanvas = ref<HTMLCanvasElement | null>(null);
-const serialPane = ref<HTMLPreElement | null>(null);
+const serialPane = ref<HTMLElement | null>(null);
+const serialTermHost = ref<HTMLElement | null>(null);
 const view = ref<{ x: number; y: number; w: number; h: number } | null>(null);
 let drag: { x: number; y: number; vx: number; vy: number } | null = null;
 
@@ -20,6 +22,7 @@ let socket: WebSocket | null = null;
 let reconnect = 0;
 let circuitView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let motionView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
+let serialTerm: SerialTerm | null = null;
 let frame = 0;
 let joyTimer = 0;
 let padWasPresent = false;
@@ -271,27 +274,32 @@ function chooseLocale(event: Event) {
 
 const guestOn = computed(() => (snap.value?.guest ?? "off") !== "off");
 
-const serialText = computed(
-  () => notice.value || snap.value?.serial_tail || t("serialEmpty"),
-);
-
 const serialLive = computed(
   () => !notice.value && (snap.value?.guest ?? "off") !== "off",
 );
 
-function pinSerial() {
-  const pane = serialPane.value;
-  if (pane) pane.scrollTop = pane.scrollHeight;
+const serialPlaceholder = computed(
+  () => notice.value || (!serialLive.value ? t("serialEmpty") : ""),
+);
+
+function syncSerial() {
+  serialTerm?.apply(snap.value?.serial_tail ?? "", serialLive.value);
 }
 
-watch(serialText, pinSerial, { flush: "post" });
+watch(
+  [serialLive, () => snap.value?.serial_tail, notice],
+  () => {
+    syncSerial();
+  },
+  { flush: "post" },
+);
 
 watch(
   () => snap.value?.guest,
   async (phase) => {
     if (phase === "ubuntu" || phase === "motion") {
       await nextTick();
-      serialPane.value?.focus();
+      serialTerm?.focus();
     }
   },
 );
@@ -303,52 +311,6 @@ async function sendSerial(data: string) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "serial", command: data }),
   });
-}
-
-function serialBytes(event: KeyboardEvent): string | null {
-  if (event.ctrlKey && !event.metaKey && !event.altKey) {
-    const key = event.key.toLowerCase();
-    if (key === "c") return "\x03";
-    if (key === "d") return "\x04";
-    if (key === "l") return "\x0c";
-    if (key === "u") return "\x15";
-    return null;
-  }
-  if (event.metaKey || event.altKey) return null;
-  switch (event.key) {
-    case "Enter":
-      return "\n";
-    case "Backspace":
-      return "\x7f";
-    case "Tab":
-      return "\t";
-    case "Escape":
-      return "\x1b";
-    case "ArrowUp":
-      return "\x1b[A";
-    case "ArrowDown":
-      return "\x1b[B";
-    case "ArrowRight":
-      return "\x1b[C";
-    case "ArrowLeft":
-      return "\x1b[D";
-    default:
-      return event.key.length === 1 ? event.key : null;
-  }
-}
-
-function onSerialKey(event: KeyboardEvent) {
-  const data = serialBytes(event);
-  if (data == null) return;
-  event.preventDefault();
-  void sendSerial(data);
-}
-
-function onSerialPaste(event: ClipboardEvent) {
-  const text = event.clipboardData?.getData("text") ?? "";
-  if (!text) return;
-  event.preventDefault();
-  void sendSerial(text.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
 }
 
 async function board(action: "up" | "down") {
@@ -469,6 +431,17 @@ onMounted(async () => {
   await loadScene();
   connect();
   attach();
+  await nextTick();
+  if (serialTermHost.value) {
+    serialTerm = mountSerial(
+      serialTermHost.value,
+      (data) => {
+        void sendSerial(data);
+      },
+      () => serialLive.value,
+    );
+    syncSerial();
+  }
   frame = requestAnimationFrame(loop);
   joyTimer = window.setInterval(() => {
     void pollGamepad();
@@ -486,6 +459,8 @@ onUnmounted(() => {
   }
   circuitView?.dispose();
   motionView?.dispose();
+  serialTerm?.dispose();
+  serialTerm = null;
 });
 </script>
 
@@ -618,15 +593,16 @@ onUnmounted(() => {
           </span>
         </div>
       </div>
-      <pre
+      <div
         ref="serialPane"
         class="serial"
         :class="{ live: serialLive }"
-        tabindex="0"
         :aria-label="t('serialConsole')"
-        @keydown="onSerialKey"
-        @paste="onSerialPaste"
-      >{{ serialText }}</pre>
+        @click="serialTerm?.focus()"
+      >
+        <div ref="serialTermHost" class="serial-term" />
+        <div v-if="serialPlaceholder" class="serial-placeholder">{{ serialPlaceholder }}</div>
+      </div>
     </section>
     <section>
       <div class="toolbar">

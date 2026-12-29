@@ -10,6 +10,8 @@ export default defineConfig({
       "three/examples/jsm/loaders/STLLoader.js",
       "three/examples/jsm/utils/BufferGeometryUtils.js",
       "occt-import-js",
+      "@xterm/xterm",
+      "@xterm/addon-fit",
     ],
   },
   server: {

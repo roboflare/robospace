@@ -63,11 +63,12 @@ async fn serve_tick() {
 }
 
 async fn wait_until_serve_stop() {
-    while {
-        serve_tick().await;
-        !SERVE_STOP.load(Ordering::Relaxed)
-    } {
+    loop {
         std::hint::spin_loop();
+        if SERVE_STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        serve_tick().await;
     }
 }
 

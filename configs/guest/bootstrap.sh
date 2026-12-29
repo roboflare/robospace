@@ -6,8 +6,15 @@ CAN_PORT="${2:-8772}"
 IMU_PORT="${3:-8773}"
 JOY_PORT="${4:-8774}"
 export DEBIAN_FRONTEND=noninteractive
+# Serial login is a real TTY. Give it a usable size so `ls`, editors and
+# full-screen tools wrap like a normal Ubuntu console.
+for dev in /dev/ttyAMA0 /dev/console; do
+  stty -F "$dev" rows 32 cols 120 2>/dev/null || true
+done
 # The host enlarges the cloud-image qcow2 before boot. Grow `/` so ROS 2 and
 # `roboparty_deploy` have room; a full 2 GiB root cannot even create a clone.
+# growpart writes a temp dir, so keep that off a full root filesystem.
+export TMPDIR=/dev/shm
 root_src=$(findmnt -n -o SOURCE / || true)
 case "$root_src" in
   /dev/vd[a-z][0-9]*)

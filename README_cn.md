@@ -174,7 +174,7 @@ robospace board exec -- ./tools/start_robot.sh rpo default
 cargo run -p robospace-desktop
 ```
 
-> `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台可以输入命令。点一下该区域即可打字，也可以在这个 shell 里启动运动程序。
+> `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY。点一下该区域即可打字，Ctrl+V 或 Ctrl+Shift+V 粘贴，选中后 Ctrl+Shift+C 复制，并可运行 `ls`、`cd`、Tab 补全、方向键历史和 Ctrl+C 等常规命令。也可以在这个 shell 里启动运动程序。
 >
 > 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。
 
@@ -350,7 +350,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-客人机是通用 aarch64 Ubuntu。它不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台可以输入 Ubuntu 命令。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。
+客人机是通用 aarch64 Ubuntu。它不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

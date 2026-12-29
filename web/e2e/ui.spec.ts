@@ -153,14 +153,14 @@ test("default board shows the live plant, both views, and a refused power-on", a
   const circuitSize = await circuitCanvas.boundingBox();
   expect(circuitSize && circuitSize.width).toBeGreaterThan(200);
 
-  await expect(page.locator("pre.serial")).toContainText("No serial output yet");
+  await expect(page.locator(".serial")).toContainText("No serial output yet");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
   await expect(header.getByRole("button", { name: "Stop" })).toHaveCount(0);
 
   await header.getByRole("button", { name: "Start guest board" }).click({ force: true });
-  await expect(page.locator("pre.serial")).toContainText("simulation board is missing");
+  await expect(page.locator(".serial")).toContainText("simulation board is missing");
   await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -204,7 +204,7 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
   await expect(header.getByText("语言")).toHaveCount(0);
   await expect(page.locator("section").nth(1).locator(".toolbar strong")).toHaveText("运动");
-  await expect(page.locator("pre.serial")).toContainText("串口尚无输出");
+  await expect(page.locator(".serial")).toContainText("串口尚无输出");
   await expect(page.locator(".circuit-status")).toContainText("轨与连线");
   await expect(page.locator(".motors thead")).toContainText("位置");
   await expect(page.locator(".gamepad")).toContainText("手柄");
@@ -307,19 +307,24 @@ test("circuit pan, zoom, and the live snapshot stream", async ({ page }) => {
   expect(streamed.t).toBeGreaterThanOrEqual(0);
   expect(streamed.joints).toHaveLength(23);
 
-  const serial = page.locator("pre.serial");
+  const serial = page.locator(".serial");
   await serial.click();
   await page.keyboard.press("a");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Backspace");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+Shift+C");
+  await page.keyboard.press("Control+v");
   await expect(serial).toContainText("No serial output yet");
-  await serial.evaluate((node) => {
+  await serial.locator(".serial-term").evaluate((node) => {
     const data = new DataTransfer();
     data.setData("text", "help\n");
     node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
   });
   await expect(serial).toContainText("No serial output yet");
+  await expect(serial.locator(".xterm")).toBeVisible();
 
   await diagram.hover();
   await page.mouse.wheel(0, 240);

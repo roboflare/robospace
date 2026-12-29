@@ -107,26 +107,48 @@ section {
 .stage svg.board { cursor: grab; touch-action: none; user-select: none; }
 .stage svg.board:active { cursor: grabbing; }
 
-pre.serial {
+.serial {
+  position: relative;
   margin: 0.5rem 0 0;
-  max-height: 9.5rem;
+  flex: 0 0 16rem;
+  min-height: 12rem;
   min-width: 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow: hidden;
   background: #0d1117;
   color: #c5d4c8;
   font-size: 12px;
-  padding: 0.4rem;
   outline: none;
 }
 
-pre.serial.live {
+.serial-term {
+  position: absolute;
+  inset: 0;
+}
+
+.serial-placeholder {
+  position: absolute;
+  inset: 0;
+  padding: 0.4rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.serial.live {
   cursor: text;
 }
 
-pre.serial.live:focus {
+.serial.live:focus-within {
   box-shadow: inset 0 0 0 1px #3d4d66;
+}
+
+.serial .xterm {
+  height: 100%;
+  padding: 0.25rem;
+}
+
+.serial .xterm-viewport {
+  overflow-y: auto;
 }
 
 .banner {

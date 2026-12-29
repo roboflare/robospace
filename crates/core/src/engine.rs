@@ -182,7 +182,7 @@ impl Engine {
             self.board_down();
         } else if let Some(guest) = self.guest.as_mut() {
             guest.poll_console();
-            let serial = guest.serial_tail();
+            let serial = guest.serial_plain();
             let login = serial.contains("login:");
             let ubuntu = serial.contains("Ubuntu");
             let systemd = serial.contains("systemd");
@@ -401,9 +401,10 @@ impl Engine {
             return (GuestPhase::Off, String::new(), ssh);
         };
         let serial = guest.serial_tail();
-        let login = serial.contains("login:");
-        let ubuntu = serial.contains("Ubuntu");
-        let systemd = serial.contains("systemd");
+        let plain = guest.serial_plain();
+        let login = plain.contains("login:");
+        let ubuntu = plain.contains("Ubuntu");
+        let systemd = plain.contains("systemd");
         let phase = if self.bridge_motion() {
             GuestPhase::Motion
         } else if self.guest_ubuntu || login || ubuntu || systemd {
