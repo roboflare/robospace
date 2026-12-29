@@ -308,7 +308,7 @@ docker compose up
 | `test` | Builds the Vue UI, then `cargo fmt --check`, clippy with warnings as errors (including the MuJoCo feature), then `cargo test --workspace` and `--all-features`, both with `--test-threads=1`. Linux installs `libngspice0` and the Tauri build libraries. Unit tests run on Linux: the spice mock is a `.so` and several helpers are Unix-only. |
 | `coverage` | Measures `cargo llvm-cov --workspace --all-features -- --test-threads=1`, uploads `lcov.info`, then fails unless every source line is executed (`--fail-under-lines 100`). The lcov report is uploaded even when the gate fails. |
 | `web` | `npm --prefix web ci` and `npm --prefix web run build`. |
-| `e2e` | Playwright Chromium against four `robospace serve` processes: default deck, tri-in-one example, open rear switch, and lone RDK X5. The job runs the same `npm --prefix web run test:e2e` command as a local checkout. |
+| `e2e` | Playwright Chromium against four `robospace serve` processes: default deck, tri-in-one example, open rear switch, and lone RDK X5. The suite also checks the serial console. The job runs the same `npm --prefix web run test:e2e` command as a local checkout. |
 | `desktop` | Clippy and tests for `robospace-desktop` on Ubuntu. |
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs when a GitHub release is created. Linux builds format, lint and test first. A failing Linux test run publishes neither archives, installers nor images.

@@ -461,6 +461,7 @@ mod tests {
         );
         assert!(snapshot.contains("joints"), "{snapshot}");
         assert!(snapshot.contains("\"joy\""), "{snapshot}");
+        assert!(snapshot.contains("serial_tail"), "{snapshot}");
         let joy_ok = exchange(
             address,
             "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 66\r\nConnection: close\r\n\r\n{\"buttons\":[0,0,1,0,0,0,0,0,0,0,0],\"axes\":[0,0,-32767,0,0,-32767]}",

@@ -817,6 +817,16 @@ mod tests {
         assert_eq!(sanitize_serial("aaa\rbbb\r\nccc"), "bbb\nccc");
         assert_eq!(sanitize_serial("keep\nline\rXXXX"), "keep\nXXXX");
         assert_eq!(sanitize_serial("\u{1b}OK"), "OK");
+        assert_eq!(sanitize_serial("ab\u{7f}c"), "ac");
+        assert_eq!(sanitize_serial("\u{1b}[31"), "");
+        assert!(
+            sanitize_serial("\u{1b}[32mUbuntu login:\u{1b}[0m").contains("login:"),
+            "plain serial still sees a coloured login prompt"
+        );
+        let script = include_str!("../../../configs/guest/bootstrap.sh");
+        assert!(script.contains("stty -F"));
+        assert!(script.contains("rows 32 cols 120"));
+        assert!(script.contains("TMPDIR=/dev/shm"));
         let wide = Mutex::new(String::new());
         // 32_000 + '€' + 63_998 = 96_001 bytes, so the drain index lands inside '€'.
         push_serial(
@@ -1016,6 +1026,7 @@ mod tests {
         assert!(user.contains("\"8774\""));
         assert!(user.contains("bootcmd:"));
         assert!(user.contains("growpart"));
+        assert!(user.contains("TMPDIR=/dev/shm"));
         assert!(bin.join("resized").is_file());
         let meta = fs::read_to_string(board_cache().join("meta-data")).unwrap();
         assert!(meta.contains("instance-id: rdk-x5-"));
@@ -1177,6 +1188,27 @@ mod tests {
         wait_serial(&process, "got:ubuntu");
         process.poll_console();
         process.stop();
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nprintf '\\033[32mlogin:\\033[0m\\n'\nread user\necho \"got:$user\"\nsleep 2\n",
+        );
+        let mut coloured = GuestProcess::spawn(&config, 8784, 8785, 8789).unwrap();
+        wait_serial(&coloured, "login:");
+        assert!(
+            coloured.serial_tail().contains("\u{1b}[32mlogin:"),
+            "raw serial {}",
+            coloured.serial_tail()
+        );
+        assert!(
+            coloured.serial_plain().contains("login:"),
+            "plain serial {}",
+            coloured.serial_plain()
+        );
+        coloured.poll_console();
+        wait_serial(&coloured, "got:ubuntu");
+        coloured.stop();
 
         executable(
             &bin,

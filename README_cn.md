@@ -308,7 +308,7 @@ docker compose up
 | `test` | 先构建 Vue 界面，再跑 `cargo fmt --check`，警告即错误的 clippy（含 MuJoCo feature），然后 `cargo test --workspace` 与 `--all-features`，都带 `--test-threads=1`。Linux 安装 `libngspice0` 和 Tauri 构建库。单测在 Linux 上跑：spice mock 是 `.so`，若干辅助函数也只在 Unix 上可用。 |
 | `coverage` | 先测 `cargo llvm-cov --workspace --all-features -- --test-threads=1` 并上传 `lcov.info`，再要求每一行源码都被执行（`--fail-under-lines 100`）。门槛失败时仍上传 lcov 报告。 |
 | `web` | `npm --prefix web ci` 和 `npm --prefix web run build`。 |
-| `e2e` | Playwright Chromium 针对四套 `robospace serve`：默认网表、三合一示例、背面开关断开、单独 RDK X5。作业跑的命令与本地 `npm --prefix web run test:e2e` 相同。 |
+| `e2e` | Playwright Chromium 针对四套 `robospace serve`：默认网表、三合一示例、背面开关断开、单独 RDK X5。套件还会检查串口控制台。作业跑的命令与本地 `npm --prefix web run test:e2e` 相同。 |
 | `desktop` | 在 Ubuntu 上对 `robospace-desktop` 做 clippy 和测试。 |
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) 在创建 GitHub release 时运行。Linux 构建先做格式检查、lint 和测试。Linux 测试失败时，归档、安装包和镜像都不会发布。

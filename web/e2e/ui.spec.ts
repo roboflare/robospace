@@ -335,6 +335,57 @@ test("circuit pan, zoom, and the live snapshot stream", async ({ page }) => {
   await expect(motion.locator("canvas")).toBeVisible();
 });
 
+test("the serial console is an xterm TTY with copy and paste chords", async ({ page }) => {
+  await page.goto(DEFAULT_URL);
+  const serial = page.locator(".serial");
+  await expect(serial).toHaveAttribute(
+    "aria-label",
+    "Ubuntu console. Select text to copy; Ctrl+Shift+V or Ctrl+V pastes.",
+  );
+  await expect(serial.locator(".xterm")).toBeVisible();
+  await expect(serial).not.toHaveClass(/live/);
+  await expect(serial).toContainText("No serial output yet");
+
+  await serial.click();
+  await page.keyboard.press("l");
+  await page.keyboard.press("s");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+Shift+C");
+  await page.keyboard.press("Control+v");
+  await page.keyboard.press("Control+Shift+V");
+  await serial.locator(".serial-term").evaluate((node) => {
+    const data = new DataTransfer();
+    data.setData("text", "pwd\n");
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+  });
+  await expect(serial).toContainText("No serial output yet");
+  await expect(serial.locator(".xterm")).toBeVisible();
+
+  await page.evaluate(async () => {
+    await navigator.clipboard.writeText("echo paste-ok");
+  });
+  await serial.click();
+  await page.keyboard.press("Control+Shift+V");
+  await expect(serial).toContainText("No serial output yet");
+
+  const snap = await apiJson<{ serial_tail: string; guest: string }>(
+    page,
+    `${DEFAULT_URL}/api/snapshot`,
+  );
+  expect(snap.guest).toBe("off");
+  expect(snap.serial_tail).toBe("");
+
+  await page.getByLabel("Language").selectOption("zh");
+  await expect(serial).toHaveAttribute(
+    "aria-label",
+    "Ubuntu 控制台。选中文字即可复制；Ctrl+Shift+V 或 Ctrl+V 粘贴。",
+  );
+  await expect(serial).toContainText("串口尚无输出");
+});
+
 test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", async ({ request }) => {
   const health = await request.get(`${DEFAULT_URL}/api/health`);
   expect(health.ok()).toBeTruthy();
@@ -370,6 +421,7 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
     expect.arrayContaining(["typec_5v", "usb_can", "battery_xt60", "rear_switch"]),
   );
   expect(snapshot.links.length).toBeGreaterThan(10);
+  expect(snapshot.serial_tail).toBe("");
 
   const scene = (await (await request.get(`${DEFAULT_URL}/api/scene`)).json()) as {
     can_path: string;

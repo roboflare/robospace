@@ -31,7 +31,7 @@
 - [x] 架构图与数据流图：`arch.png` / `arch_cn.png`、`dataflow.png` / `dataflow_cn.png`。
 - [x] CI：fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、Linux 桌面编译。发布流水线产出 CLI 归档、桌面安装包，并把 linux/amd64 镜像推到 DockerHub、GHCR 和 Quay。
 - [x] 单测：默认网表、三合一板互连、错误连线、CAN 接管、QEMU 参数、MuJoCo 铰链。workspace 行覆盖率 100%。
-- [x] e2e：默认系统、三合一示例、开关断开、单独 RDK、中英文、电路平移缩放、快照流、手柄说明和 HTTP API。
+- [x] e2e：默认系统、三合一示例、开关断开、单独 RDK、中英文、电路平移缩放、快照流、串口控制台、手柄说明和 HTTP API。
 
 ## 需要本机额外软件才能现场看的部分
 

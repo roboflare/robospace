@@ -60,6 +60,6 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 - 两块板的每个连接器都出现在场景里。默认 deck 的背面开关闭合，Type-C 仍是 5 V，USB-CAN 接到 `usb3_1`。开关断开的示例里 5 V 和 XT30 轨是 0 V。`typec_5v`、`usb_can` 和 `battery_xt60` 的折线离开接插件后不穿过板面，彼此不重叠，也不压住文字。电路图上不出现 `battery_xt60`、`typec_5v`、`rear_switch`、`usb_can` 及其电流；这些电流留在状态区。接插件文字紧邻各自接插件，间距均匀，文字框互不重叠。`XT30 CAN0`–`CAN3`、`TF card` 和 `USB3 1` 与各自接插件对齐。
 - `assets fetch boards` 之后，电路 3D 使用官方 RDK X5 与三合一板 STEP。RDK 已有的插座不再叠盒子；HDMI 和四个 USB 3 以及三合一板上的接插件仍画简易体。文件不在缓存里时板体仍是盒子，接插件仍在，并说明需要这条命令。坐标是视图布置，不是制造公差。
 - 默认运动面板出现手柄按键说明。`POST /api/joy` 被接受后，快照里手柄来源为 `page`。超过约 200 ms 没有新帧时，轴和键回到空闲。
-- `cargo test --workspace -- --test-threads=1` 通过。`cargo llvm-cov --workspace --all-features --fail-under-lines 100 -- --test-threads=1` 要求每一行都被执行。`npm --prefix web run test:e2e` 覆盖默认系统、三合一示例、开关断开、单独 RDK、中英文、电路平移缩放、快照流、手柄接口和 HTTP API。
+- `cargo test --workspace -- --test-threads=1` 通过。`cargo llvm-cov --workspace --all-features --fail-under-lines 100 -- --test-threads=1` 要求每一行都被执行。`npm --prefix web run test:e2e` 覆盖默认系统、三合一示例、开关断开、单独 RDK、中英文、电路平移缩放、快照流、串口控制台、手柄接口和 HTTP API。
 - 客人机串口有新输出时，页面日志滚到最底。
 - 有 Docker 时，`docker compose up --build` 之后 `GET /api/health` 返回 `ok`。缓存卷保存描述包、STEP 和 Ubuntu 镜像。

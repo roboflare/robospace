@@ -1029,12 +1029,26 @@ mod tests {
         executable(
             &bin,
             "qemu-system-aarch64",
-            "#!/bin/sh\necho 'Ubuntu login:' >&2\nsleep 1\n",
+            "#!/bin/sh\nprintf '\\033[32mUbuntu login:\\033[0m\\n' >&2\nwhile read -r line; do echo \"got:$line\"; done\n",
         );
         engine.board_up().unwrap();
         std::thread::sleep(Duration::from_millis(80));
         engine.tick();
-        assert_eq!(engine.snapshot().guest, GuestPhase::Ubuntu);
+        let booted = engine.snapshot();
+        assert_eq!(booted.guest, GuestPhase::Ubuntu);
+        assert!(
+            booted.serial_tail.contains("\u{1b}[32mUbuntu login:"),
+            "snapshot keeps raw TTY bytes: {}",
+            booted.serial_tail
+        );
+        engine.board_serial("pwd\n").unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        engine.tick();
+        assert!(
+            engine.snapshot().serial_tail.contains("got:pwd"),
+            "serial {}",
+            engine.snapshot().serial_tail
+        );
         engine.inject_for_test(
             0,
             crate::joints::motor_id(knee_index()),
