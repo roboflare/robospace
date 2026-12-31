@@ -827,6 +827,13 @@ mod tests {
         assert!(script.contains("stty -F"));
         assert!(script.contains("rows 32 cols 120"));
         assert!(script.contains("TMPDIR=/dev/shm"));
+        assert!(script.contains("linux-modules-extra-"));
+        assert!(script.contains("update_initramfs=no"));
+        assert!(script.contains("robospace-guest.service"));
+        let joy = include_str!("../../../configs/guest/joy_relay.py");
+        assert!(joy.contains("@llHHi"));
+        let can = include_str!("../../../configs/guest/can_relay.py");
+        assert!(can.contains("sock.bind((name,))"));
         let wide = Mutex::new(String::new());
         // 32_000 + '€' + 63_998 = 96_001 bytes, so the drain index lands inside '€'.
         push_serial(

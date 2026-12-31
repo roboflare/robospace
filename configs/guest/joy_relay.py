@@ -32,7 +32,8 @@ ABS_RX, ABS_RY, ABS_RZ = 0x03, 0x04, 0x05
 AXES = (ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ)
 # A B X Y LB RB back start guide LS RS
 BUTTONS = (0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x13C, 0x13D, 0x13E)
-EVENT = struct.Struct("<llHHi")
+# Native `struct input_event`: two longs for timeval, then type, code, value.
+EVENT = struct.Struct("@llHHi")
 USER_DEV = struct.Struct("<80s4H I 64i 64i 64i 64i")
 
 
@@ -47,8 +48,16 @@ def emit(fd, ev_type, code, value):
     os.write(fd, EVENT.pack(sec, usec, ev_type, code, value))
 
 
+def open_uinput():
+    while True:
+        try:
+            return os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            time.sleep(0.5)
+
+
 def create_pad():
-    fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    fd = open_uinput()
     fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
     fcntl.ioctl(fd, UI_SET_EVBIT, EV_ABS)
     fcntl.ioctl(fd, UI_SET_EVBIT, EV_SYN)

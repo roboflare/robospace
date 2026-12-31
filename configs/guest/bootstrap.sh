@@ -24,21 +24,79 @@ case "$root_src" in
     resize2fs "$root_src" || true
     ;;
 esac
-apt-get update
-apt-get install -y python3 socat can-utils iproute2 kmod || true
+stamp=/var/lib/robospace/packages.stamp
+kernel=$(uname -r)
+if [ ! -f "$stamp" ]; then
+  apt-get update
+  apt-get install -y python3 socat can-utils iproute2 kmod || true
+  # Jammy cloud images ship linux-modules, which has SocketCAN core but not
+  # vcan.ko. That driver lives in linux-modules-extra for the running kernel.
+  if ! modinfo vcan >/dev/null 2>&1; then
+    # Extra modules trigger a kernel postinst that rebuilds initramfs.
+    # vcan is loaded after boot, so skip that rebuild and keep first boot short.
+    conf=/etc/initramfs-tools/update-initramfs.conf
+    backup=
+    if [ -f "$conf" ]; then
+      backup=$(mktemp)
+      cp "$conf" "$backup"
+      if grep -q '^update_initramfs=' "$conf"; then
+        sed -i 's/^update_initramfs=.*/update_initramfs=no/' "$conf"
+      else
+        echo 'update_initramfs=no' >>"$conf"
+      fi
+    fi
+    apt-get install -y "linux-modules-extra-${kernel}" || true
+    if [ -n "$backup" ]; then
+      mv "$backup" "$conf"
+    fi
+  fi
+  if modinfo vcan >/dev/null 2>&1; then
+    touch "$stamp"
+  fi
+fi
 modprobe can || true
+modprobe can-dev || true
 modprobe vcan || true
 modprobe uinput || true
 modprobe joydev || true
 chmod 666 /dev/uinput 2>/dev/null || true
 for index in 0 1 2 3; do
-  ip link add "can${index}" type vcan 2>/dev/null || true
+  ip link show "can${index}" >/dev/null 2>&1 || ip link add "can${index}" type vcan || true
   ip link set "can${index}" up || true
 done
-python3 /var/lib/robospace/can_relay.py "$HOST" "$CAN_PORT" &
-python3 /var/lib/robospace/joy_relay.py "$HOST" "$JOY_PORT" &
+start_relay() {
+  name=$1
+  shift
+  pidfile="/run/robospace-${name}.pid"
+  if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    return
+  fi
+  "$@" &
+  echo $! >"$pidfile"
+}
+start_relay can python3 /var/lib/robospace/can_relay.py "$HOST" "$CAN_PORT"
+start_relay joy python3 /var/lib/robospace/joy_relay.py "$HOST" "$JOY_PORT"
 if command -v socat >/dev/null; then
-  socat TCP:"${HOST}:${IMU_PORT}",forever,interval=2,reuseaddr \
-    PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666 &
+  start_relay imu socat TCP:"${HOST}:${IMU_PORT}",forever,interval=2,reuseaddr \
+    PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666
+fi
+unit=/etc/systemd/system/robospace-guest.service
+if [ ! -f "$unit" ]; then
+  cat >"$unit" <<EOF
+[Unit]
+Description=robospace guest CAN, IMU and gamepad bridges
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload || true
+  systemctl enable robospace-guest.service || true
 fi
 echo "robospace guest bridge ready"

@@ -342,7 +342,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network（控制器局�
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 会建好 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。HIPNUC 帧速率为 921600。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `vcan` 驱动，然后创建 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC 帧速率为 921600。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch

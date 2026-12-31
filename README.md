@@ -342,7 +342,7 @@ Motors power up disabled (ERR 0, red LED). Enable (`0xFC`) sets ERR 1 and the gr
 
 ## 🐋 Guest board
 
-The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed creates the CAN0–CAN3 interfaces `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. HIPNUC frames run at 921600. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
+The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed installs `linux-modules-extra` for the running kernel, because the cloud image `linux-modules` package has no `vcan` driver, then creates the CAN0–CAN3 interfaces `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. After a guest reboot, `robospace-guest.service` brings those interfaces back. HIPNUC frames run at 921600. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
 
 ```bash
 robospace board fetch

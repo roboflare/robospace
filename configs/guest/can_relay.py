@@ -5,6 +5,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "10.0.2.2"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8772
@@ -14,14 +15,27 @@ FRAME = struct.Struct("<IB3x8s")
 
 
 def open_can(name):
-    sock = socket.socket(socket.AF_CAN, socket.SOCK_RAW, CAN_RAW)
-    sock.bind((name,))
-    return sock
+    while True:
+        sock = socket.socket(socket.AF_CAN, socket.SOCK_RAW, CAN_RAW)
+        try:
+            sock.bind((name,))
+            return sock
+        except OSError:
+            sock.close()
+            time.sleep(0.5)
+
+
+def connect_host():
+    while True:
+        try:
+            return socket.create_connection((HOST, PORT), timeout=2)
+        except OSError:
+            time.sleep(1)
 
 
 def main():
     channels = [(index, open_can(f"can{index}")) for index in range(4)]
-    host = socket.create_connection((HOST, PORT))
+    host = connect_host()
     host_lock = threading.Lock()
 
     def can_to_host(index, can):
