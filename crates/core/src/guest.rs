@@ -29,6 +29,7 @@ thread_local! {
     static FIRMWARE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static IMAGE_URL_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
     static KILL_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static PROC_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 static PATH_GLOBAL: Mutex<Option<OsString>> = Mutex::new(None);
@@ -62,6 +63,10 @@ pub fn set_image_url_for_test(url: Option<String>) {
 
 pub fn set_kill_bin_for_test(path: Option<PathBuf>) {
     KILL_OVERRIDE.with(|slot| *slot.borrow_mut() = path);
+}
+
+pub fn set_proc_root_for_test(path: Option<PathBuf>) {
+    PROC_OVERRIDE.with(|slot| *slot.borrow_mut() = path);
 }
 
 fn kill_bin() -> PathBuf {
@@ -223,6 +228,71 @@ fn parse_virtual_size(info: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+fn proc_root() -> PathBuf {
+    PROC_OVERRIDE
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| PathBuf::from("/proc"))
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Command::new(kill_bin())
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn stop_pid(pid: u32) {
+    let _ = Command::new(kill_bin())
+        .args(["-TERM", &pid.to_string()])
+        .status();
+    for _ in 0..20 {
+        if !pid_alive(pid) {
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = Command::new(kill_bin())
+        .args(["-KILL", &pid.to_string()])
+        .status();
+}
+
+fn stale_guest_pids(image: &Path) -> Vec<u32> {
+    let needle = image.to_string_lossy();
+    let mut pids = Vec::new();
+    let Ok(entries) = fs::read_dir(proc_root()) else {
+        return pids;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes).replace('\0', " ");
+        if text.contains("qemu-system-aarch64") && text.contains(needle.as_ref()) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// A killed `serve` can leave QEMU holding the cloud image. The next Start
+/// then fails in `qemu-img info` because the qcow2 write lock is taken.
+fn reclaim_stale_guest(image: &Path) {
+    for pid in stale_guest_pids(image) {
+        stop_pid(pid);
+    }
+}
+
 fn guest_disk_bytes(image: &Path) -> Result<u64> {
     let qemu_img = tool("qemu-img")?;
     let output = Command::new(&qemu_img)
@@ -231,10 +301,13 @@ fn guest_disk_bytes(image: &Path) -> Result<u64> {
         .output()
         .map_err(|error| Error::Board(format!("qemu-img: {error}")))?;
     if !output.status.success() {
-        return Err(Error::Board(format!(
-            "qemu-img info exited with {}",
-            output.status
-        )));
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        return Err(Error::Board(if detail.is_empty() {
+            format!("qemu-img info exited with {}", output.status)
+        } else {
+            format!("qemu-img info exited with {}: {detail}", output.status)
+        }));
     }
     parse_virtual_size(&String::from_utf8_lossy(&output.stdout))
         .ok_or_else(|| Error::Board("qemu-img info did not report a virtual size".into()))
@@ -367,6 +440,7 @@ impl GuestProcess {
             )));
         }
         let image = image_path();
+        reclaim_stale_guest(&image);
         ensure_guest_disk(&image)?;
         let firmware = firmware_path().expect("checked");
         let seed = write_seed(can_port, imu_port, joy_port)?;
@@ -764,6 +838,7 @@ mod tests {
             set_firmware_override_for_test(None);
             set_image_url_for_test(None);
             set_kill_bin_for_test(None);
+            set_proc_root_for_test(None);
         }
     }
 
@@ -1362,6 +1437,15 @@ mod tests {
         executable(
             &bin,
             "qemu-img",
+            "#!/bin/sh\necho 'Failed to get shared \"write\" lock' >&2\nexit 1\n",
+        );
+        let locked = ensure_guest_disk(&image).unwrap_err().to_string();
+        assert!(locked.contains("qemu-img info"), "{locked}");
+        assert!(locked.contains("write"), "{locked}");
+
+        executable(
+            &bin,
+            "qemu-img",
             "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"format\": \"qcow2\"}'; exit 0; fi\nexit 1\n",
         );
         assert!(ensure_guest_disk(&image)
@@ -1404,5 +1488,82 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("missing"));
+    }
+
+    #[test]
+    fn start_reclaims_a_stale_guest_that_holds_the_image() {
+        let _reset = Reset;
+        let (root, bin) = install_board("stale");
+        let image = root.join("jammy-server-cloudimg-arm64.img");
+        set_proc_root_for_test(Some(root.join("missing-proc")));
+        reclaim_stale_guest(&image);
+
+        let proc = root.join("proc");
+        fs::create_dir_all(proc.join("self")).unwrap();
+        fs::create_dir_all(proc.join("12")).unwrap();
+        fs::create_dir_all(proc.join("13")).unwrap();
+        fs::write(proc.join("13").join("cmdline"), b"").unwrap();
+        fs::create_dir_all(proc.join("14")).unwrap();
+        fs::write(
+            proc.join("14").join("cmdline"),
+            b"qemu-system-aarch64\0other.img\0",
+        )
+        .unwrap();
+        fs::create_dir_all(proc.join("15")).unwrap();
+        fs::write(proc.join("15").join("cmdline"), b"bash\0").unwrap();
+        set_proc_root_for_test(Some(proc));
+        reclaim_stale_guest(&image);
+        set_proc_root_for_test(None);
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nsleep 30\n",
+        );
+        let mut polite = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", image.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        reclaim_stale_guest(&image);
+        assert!(polite.try_wait().unwrap().is_some());
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\ntrap '' TERM\nsleep 30\n",
+        );
+        let mut stubborn = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", image.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        reclaim_stale_guest(&image);
+        assert!(stubborn.try_wait().unwrap().is_some());
+
+        let mut leftover = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", image.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        set_kill_bin_for_test(Some(root.join("missing-kill")));
+        stop_pid(leftover.id());
+        set_kill_bin_for_test(None);
+        let _ = leftover.kill();
+        let _ = leftover.wait();
+
+        executable(
+            &bin,
+            "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nsleep 2\n",
+        );
+        let mut stale = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", image.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        let mut process = GuestProcess::spawn(&guest(), 8772, 8773, 8774).unwrap();
+        assert!(stale.try_wait().unwrap().is_some());
+        process.stop();
     }
 }
