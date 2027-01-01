@@ -366,7 +366,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 �
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `vcan` 驱动，然后创建 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `vcan` 驱动，然后创建 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch
@@ -374,7 +374,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。客人机关闭 unattended-upgrades，因此用 `apt` 装包的步骤与真 RDK X5 相同。Start 会停掉仍占着云镜像的残留 QEMU，因此 `serve` 被杀掉之后，`qemu-img info` 仍能打开该 qcow2。
+客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。客人机关闭 unattended-upgrades，因此用 `apt` 装包的步骤与真 RDK X5 相同。客人机启动时写入 ROS 2 Humble 源，`ros-humble-joy` 这类软件包可以直接用 `apt` 安装。Start 会停掉仍占着云镜像的残留 QEMU，因此 `serve` 被杀掉之后，`qemu-img info` 仍能打开该 qcow2。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

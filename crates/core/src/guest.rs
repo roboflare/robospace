@@ -954,6 +954,10 @@ mod tests {
         assert!(script.contains("unattended-upgrades"));
         assert!(script.contains("DPkg::Lock::Timeout"));
         assert!(script.contains("apt-daily-upgrade.timer"));
+        assert!(script.contains("ros-humble-joy"));
+        assert!(script.contains("packages.ros.org/ros2/ubuntu"));
+        assert!(script.contains("rosdistro/ros.key"));
+        assert!(script.contains("jammy main"));
         let joy = include_str!("../../../configs/guest/joy_relay.py");
         assert!(joy.contains("@llHHi"));
         let can = include_str!("../../../configs/guest/can_relay.py");
@@ -1578,10 +1582,12 @@ mod tests {
 
         let mut zombie = Command::new("sleep").arg("30").spawn().unwrap();
         let _ = zombie.kill();
+        let mut waited = false;
         for _ in 0..20 {
-            if !pid_alive(zombie.id()) {
+            if waited && !pid_alive(zombie.id()) {
                 break;
             }
+            waited = true;
             thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!pid_alive(zombie.id()));

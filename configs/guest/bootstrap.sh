@@ -84,6 +84,54 @@ if [ ! -f "$stamp" ]; then
     touch "$stamp"
   fi
 fi
+# Ubuntu cloud images have no ROS 2 apt source. Official RDK OS images
+# already ship TROS / ROS 2 Humble, so RoboParty's
+# `sudo apt install -y ros-humble-joy` works there. This guest is Ubuntu
+# 22.04, so the matching packages are Humble. packages.ros.org still
+# publishes the archive key that expired in 2025; fetch the current key
+# and then add the Humble repository.
+ros_key_current() {
+  key=$1
+  [ -f "$key" ] || return 1
+  expiry=$(gpg --show-keys --with-colons "$key" 2>/dev/null | awk -F: '$1 == "pub" { print $7; exit }')
+  now=$(date +%s)
+  [ -n "$expiry" ] && [ "$expiry" -gt "$now" ]
+}
+fetch_ros_key() {
+  dest=/usr/share/keyrings/ros-archive-keyring.gpg
+  tmp=$(mktemp)
+  for url in \
+    https://mirrors.tuna.tsinghua.edu.cn/rosdistro/ros.key \
+    https://mirrors.ustc.edu.cn/rosdistro/ros.key \
+    https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
+  do
+    if curl -fsSL --max-time 30 "$url" -o "$tmp" && ros_key_current "$tmp"; then
+      mkdir -p /usr/share/keyrings
+      mv "$tmp" "$dest"
+      chmod 644 "$dest"
+      return 0
+    fi
+  done
+  rm -f "$tmp"
+  return 1
+}
+setup_ros_apt() {
+  if apt-cache show ros-humble-joy >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! ros_key_current /usr/share/keyrings/ros-archive-keyring.gpg; then
+    fetch_ros_key || return 1
+  fi
+  mkdir -p /etc/apt/sources.list.d
+  printf 'deb [arch=%s signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu jammy main\n' \
+    "$(dpkg --print-architecture)" >/etc/apt/sources.list.d/ros2.list
+  if ! apt-get -o DPkg::Lock::Timeout=1800 update; then
+    # Keep Ubuntu apt usable if the ROS index cannot be fetched.
+    rm -f /etc/apt/sources.list.d/ros2.list
+    return 1
+  fi
+}
+setup_ros_apt || true
 modprobe can || true
 modprobe can-dev || true
 modprobe vcan || true
