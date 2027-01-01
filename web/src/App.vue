@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { applyLocale, locale, localeNames, t, type Locale } from "./i18n";
+import { applyLocale, guestKey, locale, localeNames, t, type Locale } from "./i18n";
 import { mountSerial, type SerialTerm } from "./serialTerm";
 import type { Scene, SceneWire, SlotView, Snapshot } from "./types";
 import { mountCircuit, mountMotion } from "./view3d";
@@ -29,6 +29,20 @@ let padWasPresent = false;
 let serialSizeTimer = 0;
 let serialSizeSent = "";
 let serialSizePending = "";
+let sessionToken = "";
+
+async function loadSession() {
+  const response = await fetch("/api/session");
+  const body = (await response.json()) as { token: string };
+  sessionToken = body.token;
+}
+
+function authHeaders(): Record<string, string> {
+  return {
+    "content-type": "application/json",
+    "x-robospace-token": sessionToken,
+  };
+}
 
 async function loadScene() {
   const response = await fetch("/api/scene");
@@ -47,7 +61,15 @@ function connect() {
   socket = next;
   next.onmessage = (event) => {
     if (socket !== next) return;
-    snap.value = JSON.parse(event.data as string) as Snapshot;
+    const nextSnap = JSON.parse(event.data as string) as Snapshot;
+    if (
+      snap.value &&
+      nextSnap.serial_seq === snap.value.serial_seq &&
+      !nextSnap.serial_tail
+    ) {
+      nextSnap.serial_tail = snap.value.serial_tail;
+    }
+    snap.value = nextSnap;
   };
   next.onclose = () => {
     if (socket !== next) return;
@@ -276,6 +298,7 @@ function chooseLocale(event: Event) {
 }
 
 const guestOn = computed(() => (snap.value?.guest ?? "off") !== "off");
+const guestLabel = computed(() => t(guestKey(snap.value?.guest ?? "off")));
 const paused = computed(() => snap.value?.paused === true);
 
 const serialLive = computed(
@@ -325,7 +348,7 @@ async function sendSerial(data: string) {
   if (!serialLive.value || !data) return;
   await fetch("/api/board", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify({ action: "serial", command: data }),
   });
 }
@@ -345,7 +368,7 @@ async function sendSerialSize(cols: number, rows: number, key: string) {
   if (!serialLive.value || serialSizePending !== key) return;
   const response = await fetch("/api/board", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify({ action: "resize", rows, cols }),
   });
   if (response.ok) {
@@ -362,7 +385,7 @@ async function sendSerialSize(cols: number, rows: number, key: string) {
 async function board(action: "up" | "down" | "pause" | "resume") {
   const response = await fetch("/api/board", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify({ action }),
   });
   const text = await response.text();
@@ -431,7 +454,7 @@ async function pollGamepad() {
     padWasPresent = true;
     await fetch("/api/joy", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: authHeaders(),
       body: JSON.stringify(padFrame(pad)),
     });
     return;
@@ -440,7 +463,7 @@ async function pollGamepad() {
     padWasPresent = false;
     await fetch("/api/joy", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: authHeaders(),
       body: JSON.stringify(idleFrame()),
     });
   }
@@ -478,7 +501,10 @@ function attach() {
 }
 
 onMounted(async () => {
+  await loadSession();
   await loadScene();
+  const initial = await fetch("/api/snapshot");
+  snap.value = (await initial.json()) as Snapshot;
   connect();
   attach();
   await nextTick();
@@ -594,14 +620,6 @@ onUnmounted(() => {
                 rx="0.4"
               />
             </g>
-            <polyline
-              v-for="wire in scene?.wires ?? []"
-              :key="wire.id"
-              :points="wirePath(wire)"
-              fill="none"
-              :stroke="wire.kind === 'data' ? '#7eb6ff' : '#f0c14a'"
-              stroke-width="1.2"
-            />
           </g>
           <g v-for="board in scene?.modules ?? []" :key="`label-${board.id}`">
             <text
@@ -650,6 +668,10 @@ onUnmounted(() => {
           <span v-for="wire in circuitWires" :key="wire.id">
             {{ wire.id }} {{ t("current") }} {{ wire.current }}
           </span>
+        </div>
+        <div class="ssh" data-ssh>
+          {{ t("ssh") }} {{ snap?.ssh ?? t("emptyValue") }}
+          · {{ t("guestBoard") }} {{ guestLabel }}
         </div>
       </div>
       <div

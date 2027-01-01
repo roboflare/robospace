@@ -23,6 +23,7 @@ ports:
 limits:
   power_idle_w: 0.0
   power_peak_w: 0.0
+  source: "ideal 48 V pack; capacity and internal loss are not simulated"
 
 visual:
   outline_mm: [40.0, 20.0]

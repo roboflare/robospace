@@ -200,7 +200,7 @@ cargo run -p robospace-desktop
 
 > `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY。点一下该区域即可打字，Ctrl+V 或 Ctrl+Shift+V 粘贴，选中后 Ctrl+Shift+C 复制，并可运行 `ls`、`cd`、Tab 补全、方向键历史和 Ctrl+C 等常规命令。页面把客人机串口 TTY 设成控制台的行列数，因此 `vi` 这类全屏编辑器会在可见区域里画出文件。也可以在这个 shell 里启动运动程序。
 >
-> 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。
+> 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。CAN、IMU 和手柄桥留在 `--bridge-host`，默认 `127.0.0.1`。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -384,13 +384,14 @@ axum 托管界面和这些路由：
 
 | 路由 | 作用 |
 |---|---|
-| `GET /api/health` | 存活探针。 |
+| `GET /api/health` | 存活探针。电路后端为 `ngspice-error` 时 `ok` 为 false。 |
+| `GET /api/session` | 改写接口使用的一次性令牌。 |
 | `GET /api/scene` | 板卡、接插件、机器人和 CAN 映射。 |
-| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段和暂停标志。 |
+| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段、SSH 地址和暂停标志。 |
 | `GET /api/deck` | 展开后的 SPICE 网表。 |
-| `GET /api/stream` | WebSocket 快照流，约 30 Hz。 |
-| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口 / resize，以及植物模型和客人机的 `pause` / `resume`。 |
-| `POST /api/joy` | 页面 Gamepad API 上报的一帧 Xbox 手柄。 |
+| `GET /api/stream` | WebSocket 快照流，约 30 Hz。串口文本在变化时才发送。 |
+| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口 / resize，以及 `pause` / `resume`。需要 `X-Robospace-Token`。 |
+| `POST /api/joy` | 页面 Gamepad API 上报的一帧 Xbox 手柄。需要 `X-Robospace-Token`。 |
 | `GET /api/assets/{*path}` | 缓存中的网格、MJCF、URDF 和 PCB STEP。 |
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>

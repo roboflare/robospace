@@ -282,8 +282,23 @@ fn stop_pid(pid: u32) {
     }
 }
 
-fn stale_guest_pids(image: &Path) -> Vec<u32> {
-    let needle = image.to_string_lossy();
+fn overlay_path() -> PathBuf {
+    board_cache().join(format!("guest-{}.qcow2", std::process::id()))
+}
+
+fn overlay_owner(text: &str) -> Option<u32> {
+    let start = text.find("guest-")?;
+    let rest = &text[start + 6..];
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() || !rest[digits.len()..].starts_with(".qcow2") {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn stale_guest_pids() -> Vec<u32> {
+    let ours = overlay_path();
+    let ours = ours.to_string_lossy();
     let mut pids = Vec::new();
     let Ok(entries) = fs::read_dir(proc_root()) else {
         return pids;
@@ -303,18 +318,48 @@ fn stale_guest_pids(image: &Path) -> Vec<u32> {
             continue;
         }
         let text = String::from_utf8_lossy(&bytes).replace('\0', " ");
-        if text.contains("qemu-system-aarch64") && text.contains(needle.as_ref()) {
+        if !text.contains("qemu-system-aarch64") {
+            continue;
+        }
+        if text.contains(ours.as_ref()) {
             pids.push(pid);
+            continue;
+        }
+        if let Some(owner) = overlay_owner(&text) {
+            if owner != std::process::id() && !pid_alive(owner) {
+                pids.push(pid);
+            }
         }
     }
     pids
 }
 
-/// A killed `serve` can leave QEMU holding the cloud image. The next Start
-/// then fails in `qemu-img info` because the qcow2 write lock is taken.
-fn reclaim_stale_guest(image: &Path) {
-    for pid in stale_guest_pids(image) {
+/// A killed `serve` can leave QEMU holding this process overlay. Reclaim only
+/// that overlay or an overlay whose owner pid is gone, so another live guest
+/// that shares the base image keeps running.
+fn reclaim_stale_guest() {
+    for pid in stale_guest_pids() {
         stop_pid(pid);
+    }
+}
+
+fn create_overlay(base: &Path, overlay: &Path) -> Result<()> {
+    if overlay.exists() {
+        fs::remove_file(overlay).map_err(|error| Error::io(overlay, error))?;
+    }
+    let qemu_img = tool("qemu-img")?;
+    let status = Command::new(&qemu_img)
+        .args(["create", "-f", "qcow2", "-F", "qcow2", "-b"])
+        .arg(base)
+        .arg(overlay)
+        .status()
+        .map_err(|error| Error::Board(format!("qemu-img: {error}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Board(format!(
+            "qemu-img create exited with {status}"
+        )))
     }
 }
 
@@ -465,10 +510,18 @@ impl GuestProcess {
             )));
         }
         let image = image_path();
-        reclaim_stale_guest(&image);
+        reclaim_stale_guest();
         ensure_guest_disk(&image)?;
+        let overlay = overlay_path();
+        create_overlay(&image, &overlay)?;
         let firmware = firmware_path().expect("checked");
-        let seed = write_seed(can_port, imu_port, joy_port, guest.can_bitrate)?;
+        let seed = write_seed(
+            can_port,
+            imu_port,
+            joy_port,
+            guest.can_bitrate,
+            guest.imu.baud,
+        )?;
         let qemu = match tool("qemu-system-aarch64") {
             Ok(path) => path,
             Err(error) => return Err(error),
@@ -484,7 +537,7 @@ impl GuestProcess {
         let accel = accel_name(Path::new("/dev/kvm").exists());
         let argv = qemu_argv(&QemuRequest {
             guest: &launched,
-            image: &image,
+            image: &overlay,
             firmware: &firmware,
             seed: &seed,
             accel,
@@ -654,7 +707,13 @@ fn sanitize_serial(raw: &str) -> String {
 }
 
 #[allow(clippy::question_mark)]
-fn write_seed(can_port: u16, imu_port: u16, joy_port: u16, can_bitrate: u32) -> Result<PathBuf> {
+fn write_seed(
+    can_port: u16,
+    imu_port: u16,
+    joy_port: u16,
+    can_bitrate: u32,
+    imu_baud: u32,
+) -> Result<PathBuf> {
     let directory = board_cache();
     if let Err(error) = crate::error::adapt_io(fs::create_dir_all(&directory), &directory) {
         return Err(error);
@@ -679,7 +738,7 @@ fn write_seed(can_port: u16, imu_port: u16, joy_port: u16, can_bitrate: u32) -> 
     )
     .map_err(|error| Error::io(&meta_data, error))?;
     let user = format!(
-        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\"]\n",
+        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\", \"{imu_baud}\"]\n",
         public = public.trim(),
         script_b64 = base64(script.as_bytes()),
         relay_b64 = base64(relay.as_bytes()),
@@ -688,6 +747,7 @@ fn write_seed(can_port: u16, imu_port: u16, joy_port: u16, can_bitrate: u32) -> 
         imu_port = imu_port,
         joy_port = joy_port,
         can_bitrate = can_bitrate,
+        imu_baud = imu_baud,
     );
     if let Err(error) = crate::error::adapt_io(fs::write(&user_data, user), &user_data) {
         return Err(error);
@@ -784,7 +844,7 @@ pub fn resize_serial(guest: &GuestConfig, rows: u16, cols: u16) -> Result<()> {
 pub fn ssh_exec(guest: &GuestConfig, command: &str) -> Result<()> {
     let ssh = tool("ssh")?;
     let status = Command::new(&ssh)
-        .args(["-f", "-i"])
+        .args(["-i"])
         .arg(key_path())
         .args(["-p"])
         .arg(guest.ssh_port.to_string())
@@ -1169,7 +1229,7 @@ mod tests {
         executable(
             &bin,
             "qemu-img",
-            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 2361393152}'; exit 0; fi\nif [ \"$1\" = \"resize\" ]; then echo resized > \"$(dirname \"$0\")/resized\"; exit 0; fi\nexit 1\n",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 2361393152}'; exit 0; fi\nif [ \"$1\" = \"resize\" ]; then echo resized > \"$(dirname \"$0\")/resized\"; exit 0; fi\nif [ \"$1\" = \"create\" ]; then last=\"\"; for arg in \"$@\"; do last=\"$arg\"; done; touch \"$last\"; exit 0; fi\nexit 1\n",
         );
         executable(
             &bin,
@@ -1199,6 +1259,8 @@ mod tests {
         let user = fs::read_to_string(board_cache().join("user-data")).unwrap();
         assert!(user.contains("joy_relay.py"));
         assert!(user.contains("\"8774\""));
+        assert!(user.contains("\"921600\""));
+        assert!(overlay_path().is_file());
         assert!(user.contains("bootcmd:"));
         assert!(user.contains("growpart"));
         assert!(user.contains("TMPDIR=/dev/shm"));
@@ -1308,14 +1370,14 @@ mod tests {
 
         fs::remove_file(key_path().with_extension("pub")).unwrap();
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
-        let error = write_seed(1, 2, 3, 1_000_000).unwrap_err();
+        let error = write_seed(1, 2, 3, 1_000_000, 921_600).unwrap_err();
         assert!(error.to_string().contains("pub"));
 
         let meta = board_cache().join("meta-data");
         let _ = fs::remove_file(&meta);
         fs::create_dir_all(&meta).unwrap();
         fs::write(key_path().with_extension("pub"), b"ssh-ed25519 test\n").unwrap();
-        assert!(write_seed(1, 2, 3, 1_000_000).is_err());
+        assert!(write_seed(1, 2, 3, 1_000_000, 921_600).is_err());
 
         let blocked = temp("key-parent");
         let file = blocked.join("file");
@@ -1332,7 +1394,7 @@ mod tests {
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
         executable(&bin, "ssh-keygen", "#!/bin/sh\nexit 3\n");
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
-        assert!(write_seed(1, 2, 3, 1_000_000)
+        assert!(write_seed(1, 2, 3, 1_000_000, 921_600)
             .unwrap_err()
             .to_string()
             .contains("ssh-keygen"));
@@ -1351,15 +1413,15 @@ mod tests {
         executable(
             &bin,
             "qemu-img",
-            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\nexit 1\n",
+            "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo '{\"virtual-size\": 17179869184}'; exit 0; fi\nexit 0\n",
         );
         set_path_override_for_test(Some(bin.into()));
         set_board_root_for_test(Some(root.clone()));
         fs::create_dir_all(board_cache().join("user-data")).unwrap();
-        assert!(write_seed(1, 2, 3, 1_000_000).is_err());
+        assert!(write_seed(1, 2, 3, 1_000_000, 921_600).is_err());
         let _ = fs::remove_dir(board_cache().join("user-data"));
         skip_tool_once("cloud-localds");
-        assert!(write_seed(1, 2, 3, 1_000_000)
+        assert!(write_seed(1, 2, 3, 1_000_000, 921_600)
             .unwrap_err()
             .to_string()
             .contains("cloud-localds"));
@@ -1368,7 +1430,7 @@ mod tests {
         let file = blocked.join("file");
         fs::write(&file, b"x").unwrap();
         set_board_root_for_test(Some(file.join("child")));
-        assert!(write_seed(1, 2, 3, 1_000_000).is_err());
+        assert!(write_seed(1, 2, 3, 1_000_000, 921_600).is_err());
 
         set_board_root_for_test(Some(root.clone()));
         set_firmware_override_for_test(Some(plain(&root, "AAVMF_CODE.fd")));
@@ -1376,7 +1438,13 @@ mod tests {
         skip_tool_once("qemu-system-aarch64");
         assert!(tool("qemu-system-aarch64").is_err(), "tool skip failed");
         skip_tool_once("qemu-system-aarch64");
-        assert!(GuestProcess::spawn(&guest(), 1, 2, 3).is_err());
+        let skipped = GuestProcess::spawn(&guest(), 1, 2, 3)
+            .err()
+            .expect("qemu skip");
+        assert!(
+            skipped.to_string().contains("qemu-system-aarch64"),
+            "{skipped}"
+        );
 
         set_path_override_for_test(Some(root.join("missing-bin").into()));
         let _ = fs::remove_file(key_path());
@@ -1555,6 +1623,30 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("missing"));
+
+        let (_overlay_root, overlay_bin) = install_board("overlay");
+        let overlay = overlay_path();
+        fs::create_dir_all(&overlay).unwrap();
+        assert!(create_overlay(&image_path(), &overlay).is_err());
+        fs::remove_dir(&overlay).unwrap();
+        fs::write(&overlay, b"old").unwrap();
+        create_overlay(&image_path(), &overlay).unwrap();
+        assert!(overlay.is_file());
+        executable(&overlay_bin, "qemu-img", "#!/bin/sh\nexit 1\n");
+        assert!(create_overlay(&image_path(), &overlay)
+            .unwrap_err()
+            .to_string()
+            .contains("qemu-img create"));
+        fs::write(overlay_bin.join("qemu-img"), b"not a program").unwrap();
+        assert!(create_overlay(&image_path(), &overlay)
+            .unwrap_err()
+            .to_string()
+            .contains("qemu-img"));
+        set_path_override_for_test(Some(overlay_bin.join("missing").into()));
+        assert!(create_overlay(&image_path(), &overlay)
+            .unwrap_err()
+            .to_string()
+            .contains("missing"));
     }
 
     #[test]
@@ -1563,7 +1655,7 @@ mod tests {
         let (root, bin) = install_board("stale");
         let image = root.join("jammy-server-cloudimg-arm64.img");
         set_proc_root_for_test(Some(root.join("missing-proc")));
-        reclaim_stale_guest(&image);
+        reclaim_stale_guest();
 
         let proc = root.join("proc");
         fs::create_dir_all(proc.join("self")).unwrap();
@@ -1579,7 +1671,7 @@ mod tests {
         fs::create_dir_all(proc.join("15")).unwrap();
         fs::write(proc.join("15").join("cmdline"), b"bash\0").unwrap();
         set_proc_root_for_test(Some(proc));
-        reclaim_stale_guest(&image);
+        reclaim_stale_guest();
         set_proc_root_for_test(None);
 
         executable(
@@ -1587,12 +1679,13 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nsleep 30\n",
         );
+        let overlay = overlay_path();
         let mut polite = Command::new(bin.join("qemu-system-aarch64"))
-            .arg(format!("file={}", image.display()))
+            .arg(format!("file={}", overlay.display()))
             .spawn()
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
-        reclaim_stale_guest(&image);
+        reclaim_stale_guest();
         assert!(wait_child(&mut polite));
 
         executable(
@@ -1601,15 +1694,15 @@ mod tests {
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\ntrap '' TERM\nsleep 30\n",
         );
         let mut stubborn = Command::new(bin.join("qemu-system-aarch64"))
-            .arg(format!("file={}", image.display()))
+            .arg(format!("file={}", overlay.display()))
             .spawn()
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
-        reclaim_stale_guest(&image);
+        reclaim_stale_guest();
         assert!(wait_child(&mut stubborn));
 
         let mut leftover = Command::new(bin.join("qemu-system-aarch64"))
-            .arg(format!("file={}", image.display()))
+            .arg(format!("file={}", overlay.display()))
             .spawn()
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
@@ -1624,8 +1717,49 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho stdout-line\necho 'Ubuntu login:' >&2\nsleep 2\n",
         );
-        let mut stale = Command::new(bin.join("qemu-system-aarch64"))
+        let mut other = Command::new(bin.join("qemu-system-aarch64"))
             .arg(format!("file={}", image.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        reclaim_stale_guest();
+        assert!(!wait_child(&mut other));
+        let _ = other.kill();
+        let _ = other.wait();
+
+        let mut live_owner = Command::new("sleep").arg("30").spawn().unwrap();
+        let live_overlay = board_cache().join(format!("guest-{}.qcow2", live_owner.id()));
+        let mut live_guest = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", live_overlay.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        reclaim_stale_guest();
+        assert!(!wait_child(&mut live_guest));
+        let _ = live_guest.kill();
+        let _ = live_guest.wait();
+        let _ = live_owner.kill();
+        let _ = live_owner.wait();
+
+        let mut dead_owner = Command::new("sleep").arg("30").spawn().unwrap();
+        let dead_pid = dead_owner.id();
+        let _ = dead_owner.kill();
+        let _ = dead_owner.wait();
+        let dead_overlay = board_cache().join(format!("guest-{dead_pid}.qcow2"));
+        let mut orphan = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", dead_overlay.display()))
+            .spawn()
+            .unwrap();
+        thread::sleep(std::time::Duration::from_millis(50));
+        reclaim_stale_guest();
+        assert!(wait_child(&mut orphan));
+
+        assert!(overlay_owner("qemu guest-").is_none());
+        assert!(overlay_owner("qemu guest-12.img").is_none());
+        assert_eq!(overlay_owner("file=guest-42.qcow2"), Some(42));
+
+        let mut stale = Command::new(bin.join("qemu-system-aarch64"))
+            .arg(format!("file={}", overlay.display()))
             .spawn()
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));

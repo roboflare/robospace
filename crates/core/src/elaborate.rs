@@ -221,7 +221,21 @@ fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Windin
             )));
         }
     }
+    let mut link_ids = Vec::new();
     for link in links {
+        if link.id.trim().is_empty() {
+            return Err(Error::Config("link id must be non-empty".into()));
+        }
+        if link_ids.contains(&link.id) {
+            return Err(Error::Config(format!("duplicate link `{}`", link.id)));
+        }
+        link_ids.push(link.id.clone());
+        if link.source.trim().is_empty() {
+            return Err(Error::Config(format!(
+                "link `{}` is missing source",
+                link.id
+            )));
+        }
         let from = endpoint(boards, &link.from.module, &link.from.port)?;
         let to = endpoint(boards, &link.to.module, &link.to.port)?;
         match link.kind {
@@ -268,13 +282,20 @@ fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Windin
         {
             let fed = feeds
                 .iter()
-                .any(|feed| feed.module == board.id && feed.port == port.id);
+                .filter(|feed| feed.module == board.id && feed.port == port.id)
+                .count();
             let linked = links
                 .iter()
                 .filter(|link| link.kind == LinkKind::Power)
                 .filter(|link| link.to.module == board.id && link.to.port == port.id)
                 .count();
-            if fed && linked > 0 {
+            if fed > 1 {
+                return Err(Error::Config(format!(
+                    "port `{}.{}` is fed more than once",
+                    board.id, port.id
+                )));
+            }
+            if fed > 0 && linked > 0 {
                 return Err(Error::Config(format!(
                     "`{}.{}` is both ideal-fed and driven by a link",
                     board.id, port.id
@@ -286,7 +307,7 @@ fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Windin
                     board.id, port.id
                 )));
             }
-            if !fed && linked == 0 && !port.optional {
+            if fed == 0 && linked == 0 && !port.optional {
                 return Err(Error::Config(format!(
                     "power input `{}.{}` is neither fed nor linked",
                     board.id, port.id
@@ -1493,6 +1514,7 @@ mod tests {
                 power_peak_w: 2.0,
                 throttle_temp_c: None,
                 shutdown_temp_c: None,
+                source: "test".into(),
             },
             visual: None,
             guest: None,
@@ -1524,6 +1546,7 @@ mod tests {
                 port: "port".into(),
             },
             resistance_ohm: None,
+            source: "test".into(),
         }
     }
 
@@ -1546,6 +1569,24 @@ mod tests {
         let input = board("in", BoardKind::Compute, PortKind::PowerIn);
         let output = board("out", BoardKind::Battery, PortKind::PowerOut);
         assert!(elaborate(&[input.clone(), input.clone()], &[], &[], &[]).is_err());
+        let twice = [feed("in", 5.0), feed("in", 5.0)];
+        let error = elaborate(std::slice::from_ref(&input), &twice, &[], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("fed more than once"), "{error}");
+        let mut blank_link = power_link("wire", "out", "in");
+        blank_link.source.clear();
+        assert!(elaborate(&[input.clone(), output.clone()], &[], &[blank_link], &[]).is_err());
+        let same = [
+            power_link("wire", "out", "in"),
+            power_link("wire", "out", "in"),
+        ];
+        let error = elaborate(&[input.clone(), output.clone()], &[], &same, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("duplicate link"), "{error}");
+        let empty_id = power_link("", "out", "in");
+        assert!(elaborate(&[input.clone(), output.clone()], &[], &[empty_id], &[]).is_err());
         assert!(elaborate(&[], &[feed("missing", 5.0)], &[], &[]).is_err());
         let mut unknown_port = feed("in", 5.0);
         unknown_port.port = "missing".into();
@@ -1652,6 +1693,7 @@ mod tests {
             converter: Some(Converter {
                 efficiency: 0.9,
                 max_current_a: 1.0,
+                source: "test".into(),
             }),
             source: "test".into(),
         });

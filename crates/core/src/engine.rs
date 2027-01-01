@@ -43,10 +43,15 @@ pub struct Engine {
     _joy_thread: Option<JoinHandle<()>>,
     winding_current: HashMap<String, f32>,
     pending_external: Option<HashMap<String, f64>>,
+    bridge_host: String,
 }
 
 impl Engine {
     pub fn open(system: LoadedSystem, listen: bool) -> Result<Self> {
+        Self::open_with(system, listen, "127.0.0.1")
+    }
+
+    pub fn open_with(system: LoadedSystem, listen: bool, bridge_host: &str) -> Result<Self> {
         let elaborated = elaborate::elaborate(
             &system.boards,
             &system.circuit.feeds,
@@ -81,23 +86,54 @@ impl Engine {
 
         let bridge = CanBridge::from_bindings(system.motors.clone());
         let can_thread = if listen {
-            bridge.listen(system.motion.bridge.can_port)
+            let handle = bridge.listen(bridge_host, system.motion.bridge.can_port);
+            if handle.is_none() {
+                push_warning(
+                    &mut warning,
+                    format!(
+                        "CAN bridge {bridge_host}:{} failed to bind",
+                        system.motion.bridge.can_port
+                    ),
+                );
+            }
+            handle
         } else {
             None
         };
         let imu = Arc::new(Mutex::new(([0.0; 3], [0.0, 0.0, 9.81])));
         let imu_thread = if listen {
-            listen_imu(
+            let handle = listen_imu(
+                bridge_host,
                 system.motion.bridge.imu_port,
                 Arc::clone(&imu),
                 Arc::clone(&bridge),
-            )
+            );
+            if handle.is_none() {
+                push_warning(
+                    &mut warning,
+                    format!(
+                        "IMU bridge {bridge_host}:{} failed to bind",
+                        system.motion.bridge.imu_port
+                    ),
+                );
+            }
+            handle
         } else {
             None
         };
         let joy = JoyBridge::new();
         let joy_thread = if listen {
-            joy.listen(system.motion.bridge.joy_port)
+            let handle = joy.listen(bridge_host, system.motion.bridge.joy_port);
+            if handle.is_none() {
+                push_warning(
+                    &mut warning,
+                    format!(
+                        "joy bridge {bridge_host}:{} failed to bind",
+                        system.motion.bridge.joy_port
+                    ),
+                );
+            }
+            handle
         } else {
             None
         };
@@ -127,6 +163,7 @@ impl Engine {
             _joy_thread: joy_thread,
             winding_current: HashMap::new(),
             pending_external: None,
+            bridge_host: bridge_host.to_string(),
         };
         engine.solve_circuit();
         engine.sync_motor_rail();
@@ -321,9 +358,21 @@ impl Engine {
         if self.circuit_backend != "ngspice" {
             return None;
         }
+        let path = self.elaborated.scene.can_path.as_str();
+        let board = self.system.boards.iter().find(|board| board.id == path)?;
+        let rail = board
+            .rails
+            .iter()
+            .find(|rail| rail.id == "switched48")
+            .or_else(|| {
+                board
+                    .rails
+                    .iter()
+                    .find(|rail| (rail.voltage_v - 48.0).abs() < 1.0 && rail.parent.is_some())
+            })?;
         let node = self.elaborated.probes.iter().find_map(|probe| {
-            if probe.module.as_deref() == Some("tri_one")
-                && probe.rail.as_deref() == Some("switched48")
+            if probe.module.as_deref() == Some(path)
+                && probe.rail.as_deref() == Some(rail.id.as_str())
             {
                 probe.node.clone()
             } else {
@@ -390,7 +439,9 @@ impl Engine {
             can_path: self.elaborated.scene.can_path.clone(),
             guest,
             paused: self.paused,
+            serial_seq: serial_seq(&serial),
             serial_tail: serial,
+            unmatched_can: self.bridge.unmatched(),
             ssh,
             joints,
             links: fk::forward(&self.bodies, self.plant.positions()),
@@ -433,13 +484,20 @@ impl Engine {
 
     pub fn health(&self) -> Health {
         let snap = self.snapshot();
+        let mut message = self.warning.clone();
+        if snap.unmatched_can > 0 {
+            push_warning(
+                &mut message,
+                format!("unmatched CAN frames: {}", snap.unmatched_can),
+            );
+        }
         Health {
-            ok: true,
+            ok: !snap.circuit_backend.starts_with("ngspice-error"),
             plant: snap.plant,
             circuit_backend: snap.circuit_backend,
             guest: snap.guest,
             ngspice: robospace_spice::available(),
-            message: self.warning.clone(),
+            message,
         }
     }
 
@@ -566,7 +624,16 @@ impl Engine {
             format!("plant: {}", self.plant.kind()),
             format!("circuit: {}", self.circuit_backend),
             format!("can path: {}", self.elaborated.scene.can_path),
-            format!("joy bridge: TCP {}", self.system.motion.bridge.joy_port),
+            format!(
+                "joy bridge: TCP {}:{}",
+                self.bridge_host, self.system.motion.bridge.joy_port
+            ),
+            format!("unmatched CAN frames: {}", self.bridge.unmatched()),
+            format!(
+                "feedback temperatures: idle placeholders {}/{} C; no thermal model",
+                crate::dm::IDLE_MOS_TEMP_C,
+                crate::dm::IDLE_ROTOR_TEMP_C
+            ),
             match self.joy.host_device() {
                 Some(path) => format!("host gamepad: {}", path.display()),
                 None => {
@@ -585,6 +652,31 @@ impl Engine {
         ];
         if !self.warning.is_empty() {
             lines.push(self.warning.clone());
+        }
+        let probes = [
+            (
+                "CAN",
+                self.system.motion.bridge.can_port,
+                self._can_thread.is_none(),
+            ),
+            (
+                "IMU",
+                self.system.motion.bridge.imu_port,
+                self._imu_thread.is_none(),
+            ),
+            (
+                "joy",
+                self.system.motion.bridge.joy_port,
+                self._joy_thread.is_none(),
+            ),
+        ];
+        for (name, port, idle) in probes {
+            if idle && TcpListener::bind((self.bridge_host.as_str(), port)).is_err() {
+                lines.push(format!(
+                    "{name} bridge {}:{} is already bound",
+                    self.bridge_host, port
+                ));
+            }
         }
         let missing = assets::missing();
         if missing.is_empty() {
@@ -679,12 +771,29 @@ fn spice_key(name: &str) -> String {
         .collect()
 }
 
+fn serial_seq(serial: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serial.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn push_warning(warning: &mut String, line: String) {
+    if warning.is_empty() {
+        *warning = line;
+    } else {
+        warning.push(' ');
+        warning.push_str(&line);
+    }
+}
+
 fn listen_imu(
+    host: &str,
     port: u16,
     sample: Arc<Mutex<([f32; 3], [f32; 3])>>,
     bridge: Arc<CanBridge>,
 ) -> Option<JoinHandle<()>> {
-    let listener = TcpListener::bind(("0.0.0.0", port)).ok()?;
+    let listener = TcpListener::bind((host, port)).ok()?;
     Some(std::thread::spawn(move || {
         while let Ok((stream, _)) = listener.accept() {
             let sample = Arc::clone(&sample);
@@ -817,6 +926,24 @@ mod tests {
     }
 
     #[test]
+    fn open_reports_an_elaborate_error() {
+        let mut system = load_system(&config()).unwrap();
+        system.boards.clear();
+        assert!(Engine::open(system, false).is_err());
+    }
+
+    #[test]
+    fn motor_rail_voltage_is_absent_without_a_matching_board_or_probe() {
+        let mut engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        engine.circuit_backend = "ngspice".into();
+        engine.elaborated.scene.can_path = "missing-board".into();
+        assert!(engine.motor_rail_voltage().is_none());
+        engine.elaborated.scene.can_path = "tri_one".into();
+        engine.elaborated.probes.clear();
+        assert!(engine.motor_rail_voltage().is_none());
+    }
+
+    #[test]
     fn scene_status_follows_the_cached_meshes() {
         let _reset = Reset;
         assets::set_cache_root_for_test(Some(temp("empty-meshes")));
@@ -857,6 +984,46 @@ mod tests {
             .iter()
             .any(|line| line.contains("host gamepad:") && !line.contains("none")));
         engine.health();
+        engine.inject_for_test(0, 0x7FF, [0; 8]);
+        assert_eq!(engine.snapshot().unmatched_can, 1);
+        assert!(engine.health().message.contains("unmatched CAN"));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("unmatched CAN frames: 1")));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("idle placeholders")));
+
+        let held_can = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held_imu = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held_joy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut busy = load_system(&config()).unwrap();
+        busy.motion.bridge.can_port = held_can.local_addr().unwrap().port();
+        busy.motion.bridge.imu_port = held_imu.local_addr().unwrap().port();
+        busy.motion.bridge.joy_port = held_joy.local_addr().unwrap().port();
+        let blocked = Engine::open(busy, true).unwrap();
+        assert!(blocked.warning().contains("CAN bridge"));
+        assert!(blocked.warning().contains("IMU bridge"));
+        assert!(blocked.warning().contains("joy bridge"));
+        assert!(blocked
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("already bound")));
+        drop(held_can);
+        drop(held_imu);
+        drop(held_joy);
+
+        let mut idle = load_system(&config()).unwrap();
+        idle.motion.bridge.can_port = TcpListenerPort::free();
+        idle.motion.bridge.imu_port = TcpListenerPort::free();
+        idle.motion.bridge.joy_port = TcpListenerPort::free();
+        let probe = Engine::open(idle, false).unwrap();
+        assert!(!probe
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("already bound")));
 
         let root = temp("partial");
         assets::set_cache_root_for_test(Some(root.clone()));
@@ -987,8 +1154,13 @@ mod tests {
         engine.tick();
         engine.currents.clear();
         engine.tick();
+        std::fs::write(robospace_spice::mock_mode_path(), "vecsome\n").unwrap();
+        engine.tick();
+        assert_eq!(engine.snapshot().circuit_backend, "ngspice");
         std::fs::write(robospace_spice::mock_mode_path(), "vecnull\n").unwrap();
         engine.tick();
+        assert!(engine.snapshot().circuit_backend.contains("ngspice-error"));
+        assert!(!engine.health().ok);
         assert!(engine
             .doctor_lines()
             .iter()
@@ -1203,6 +1375,7 @@ mod tests {
         guest::set_path_override_for_test(Some(temp("no-qemu").into()));
         let mut engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
         assert_eq!(engine.snapshot().circuit_backend, "ngspice-missing");
+        assert!(engine.health().ok);
         assert!(engine
             .doctor_lines()
             .iter()

@@ -29,7 +29,7 @@ robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X
 | FR-11 | RDK X5 与三合一板把 `can0`–`can3` 关联到 ROBOTO ORIGIN 全部 23 个电机。默认 `can0` 左腿，`can1` 右腿加腰，`can2` 左臂，`can3` 右臂。USB-CAN 接到三合一板时用这块板的映射，否则用 RDK 的映射。两份映射必须一致，缺关节、重复关节或未知关节都拒绝启动。 |
 | FR-12 | ROBOTO ORIGIN 为每台电机配置 CAN ID 和 Master ID，且 Master ID = CAN ID + 16。默认左腿 1–6，右腿 7–12，腰 13，左臂 14–18，右臂 19–23。命令按 `(channel, can_id)` 进关节；反馈回到该电机所在通道，帧 ID 为 Master ID。同一条 CAN 上 CAN ID 与 Master ID 各自唯一。 |
 | FR-13 | 桌面应用是 Tauri 系统 WebView。`robospace-desktop` 在本机 axum 上打开同一套 Vue 界面。安装包目标是 Ubuntu `.deb`。 |
-| FR-14 | CLI 提供 `run`、`serve`、`doctor`、`elaborate`、`assets fetch roboto-origin\|boards`、`board fetch\|up\|exec`。`serve` 默认听 `127.0.0.1:8770`。`/api/health` 报告植物模型、电路后端、仿真板和 ngspice。`POST /api/board` 接受 `up` / `down` / `pause` / `resume` / `exec` / 串口。`POST /api/joy` 接收一帧手柄。`doctor` 报告手柄桥端口。客人机串口日志跟随最新输出滚到底。页面控制台按 TTY 处理 ANSI 输出。没有物理手柄时仿真照常运行。 |
+| FR-14 | CLI 提供 `run`、`serve`、`doctor`、`elaborate`、`assets fetch roboto-origin\|boards`、`board fetch\|up\|exec`。`serve` 默认听 `127.0.0.1:8770`。CAN、IMU 和手柄桥默认绑回环，可用 `--bridge-host` 改地址。`/api/health` 报告植物模型、电路后端、仿真板和 ngspice；网表解算失败时 `ok` 为 false。`GET /api/session` 给出改写令牌。`POST /api/board` 与 `POST /api/joy` 需要 `X-Robospace-Token`。`POST /api/board` 接受 `up` / `down` / `pause` / `resume` / `exec` / 串口。`POST /api/joy` 接收一帧手柄。`doctor` 报告手柄桥端口、未匹配 CAN 帧和桥接 bind 失败。`board exec` 透传远端退出码，参数按 shell 引用拼接。客人机串口日志跟随最新输出滚到底。页面控制台按 TTY 处理 ANSI 输出。没有物理手柄时仿真照常运行。 |
 | FR-15 | 容器镜像构建 Vue 与 `robospace`，运行时带 libngspice、MuJoCo 和 QEMU 客人机。compose 服务名与镜像名都是 `roboflare/robospace`。网格、STEP 和 Ubuntu 镜像留在 `~/.cache/robospace` 对应的缓存卷。compose 默认把 8770 和客人机 SSH 2222 绑在宿主机回环。发布时同一镜像推到 DockerHub、GHCR 和 Quay，标签含版本与 `latest`，并做 `/api/health` 冒烟。 |
 
 ## 明确不做

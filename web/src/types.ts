@@ -116,6 +116,8 @@ export interface Snapshot {
   guest: "off" | "booting" | "ubuntu" | "motion";
   paused?: boolean;
   serial_tail: string;
+  serial_seq?: number;
+  unmatched_can?: number;
   ssh: string;
   joints: JointState[];
   links: LinkSegment[];

@@ -7,6 +7,7 @@ CAN_PORT="${2:-8772}"
 IMU_PORT="${3:-8773}"
 JOY_PORT="${4:-8774}"
 CAN_BITRATE="${5:-1000000}"
+IMU_BAUD="${6:-921600}"
 export DEBIAN_FRONTEND=noninteractive
 # Ubuntu cloud images start unattended-upgrades after boot and hold
 # /var/lib/dpkg/lock-frontend. Interactive `apt` then prints
@@ -183,7 +184,8 @@ start_relay can python3 /var/lib/robospace/can_relay.py "$HOST" "$CAN_PORT"
 start_relay joy python3 /var/lib/robospace/joy_relay.py "$HOST" "$JOY_PORT"
 if command -v socat >/dev/null; then
   start_relay imu socat TCP:"${HOST}:${IMU_PORT}",forever,interval=2,reuseaddr \
-    PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666
+    PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666,ispeed="${IMU_BAUD}",ospeed="${IMU_BAUD}"
+  stty -F /dev/ttyUSB0 "${IMU_BAUD}" 2>/dev/null || true
 fi
 # ROS apt can take a long time on first boot. Bring CAN up first so
 # `ip -details link show type can` already lists can0-can3.
@@ -198,7 +200,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT} ${CAN_BITRATE}
+ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT} ${CAN_BITRATE} ${IMU_BAUD}
 
 [Install]
 WantedBy=multi-user.target

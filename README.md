@@ -200,7 +200,7 @@ cargo run -p robospace-desktop
 
 > `board exec` SSHes into the guest. After the guest kernel reaches the serial login prompt, the page signs in as `ubuntu` and the circuit panel console is an Ubuntu TTY. Click that pane to type, paste with Ctrl+V or Ctrl+Shift+V, copy a selection with Ctrl+Shift+C, and run ordinary commands such as `ls`, `cd`, Tab completion, arrow-key history, and Ctrl+C. The page sets the guest serial TTY to the console rows and columns, so a full-screen editor such as `vi` draws the file in the visible pane. The same shell can start the motion program.
 >
-> `serve --host` stays on loopback for the CLI. The container image passes `0.0.0.0`.
+> `serve --host` stays on loopback for the CLI. The container image passes `0.0.0.0`. CAN, IMU and joy bridges stay on `--bridge-host`, default `127.0.0.1`.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -384,13 +384,14 @@ axum serves the UI and these routes:
 
 | Route | Role |
 |---|---|
-| `GET /api/health` | Liveness. |
+| `GET /api/health` | Liveness. `ok` is false when the circuit backend is `ngspice-error`. |
+| `GET /api/session` | One-time token for mutating routes. |
 | `GET /api/scene` | Boards, connectors, robot and CAN map. |
-| `GET /api/snapshot` | Latest joints, rails, currents, guest phase and pause flag. |
+| `GET /api/snapshot` | Latest joints, rails, currents, guest phase, SSH address and pause flag. |
 | `GET /api/deck` | Elaborated SPICE deck. |
-| `GET /api/stream` | WebSocket snapshot stream, about 30 Hz. |
-| `POST /api/board` | Guest `up` / `down` / `exec` / serial / resize, plus `pause` / `resume` for the plant and the guest. |
-| `POST /api/joy` | One Xbox pad frame from the page Gamepad API. |
+| `GET /api/stream` | WebSocket snapshot stream, about 30 Hz. Serial text is sent when it changes. |
+| `POST /api/board` | Guest `up` / `down` / `exec` / serial / resize, plus `pause` / `resume`. Requires `X-Robospace-Token`. |
+| `POST /api/joy` | One Xbox pad frame from the page Gamepad API. Requires `X-Robospace-Token`. |
 | `GET /api/assets/{*path}` | Cached meshes, MJCF, URDF and PCB STEP. |
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>

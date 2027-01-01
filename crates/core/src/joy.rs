@@ -183,8 +183,8 @@ impl JoyBridge {
         }
     }
 
-    pub fn listen(self: &Arc<Self>, port: u16) -> Option<JoinHandle<()>> {
-        let listener = TcpListener::bind(("0.0.0.0", port)).ok()?;
+    pub fn listen(self: &Arc<Self>, host: &str, port: u16) -> Option<JoinHandle<()>> {
+        let listener = TcpListener::bind((host, port)).ok()?;
         let bridge = Arc::clone(self);
         Some(thread::spawn(move || {
             let poller = {
@@ -504,14 +504,14 @@ mod tests {
     fn tcp_clients_receive_frames_and_a_busy_port_is_skipped() {
         let held = TcpListener::bind("0.0.0.0:0").unwrap();
         let busy = held.local_addr().unwrap().port();
-        assert!(JoyBridge::new().listen(busy).is_none());
+        assert!(JoyBridge::new().listen("127.0.0.1", busy).is_none());
         drop(held);
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let bridge = JoyBridge::new();
-        let handle = bridge.listen(port).unwrap();
+        let handle = bridge.listen("127.0.0.1", port).unwrap();
         let mut buttons = [0u8; 11];
         buttons[2] = 1;
         bridge.inject(JoyFrame::from_lists(&buttons, &[0, 0, -32767, 100, 0, -32767]).unwrap());

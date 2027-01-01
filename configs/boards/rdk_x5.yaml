@@ -17,7 +17,7 @@ rails:
     voltage_v: 0.85
     max_current_a: 30.0
     parent: vin5v
-    converter: { efficiency: 0.88, max_current_a: 30.0 }
+    converter: { efficiency: 0.88, max_current_a: 30.0, source: "budget: on-board PMIC, 0.85 V core rail" }
     source: "budget: on-board PMIC, 0.85 V core rail"
 
 ports:
@@ -145,6 +145,7 @@ limits:
   power_peak_w: 13.0
   throttle_temp_c: 85.0
   shutdown_temp_c: 95.0
+  source: "RDK X5 product budget used by the previous robospace board model: 3.5 W idle, 13 W peak"
 
 visual:
   outline_mm: [85.0, 56.0]

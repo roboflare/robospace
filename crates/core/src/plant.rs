@@ -60,9 +60,13 @@ impl Plant {
         for (slot, value) in self.q.iter_mut().zip(pose) {
             *slot = *value;
         }
+        self.qd.fill(0.0);
         #[cfg(feature = "mujoco")]
         if let Some(mujoco) = &mut self.mujoco {
             mujoco.write_pose(&self.q);
+            let (q, qd) = mujoco.state();
+            self.q = q;
+            self.qd = qd;
         }
     }
 
@@ -154,6 +158,8 @@ impl MujocoPlant {
         for (address, value) in self.qpos.iter().zip(pose) {
             qpos[*address] = f64::from(*value);
         }
+        self.data.qvel_mut().fill(0.0);
+        self.data.forward();
     }
 
     fn step(&mut self, torque: &[f32], _dt: f32) {
@@ -264,6 +270,7 @@ mod tests {
         assert_eq!(plant.kind(), "kinematic");
         plant.set_pose(&[0.25]);
         assert!((plant.positions()[0] - 0.25).abs() < 1e-6);
+        assert_eq!(plant.velocities()[0], 0.0);
         plant.step(&[], 0.01);
         assert_eq!(plant.torques().len(), 0);
     }
@@ -341,6 +348,8 @@ mod tests {
         let mut plant = Plant::open(Some(&free), true).unwrap();
         assert_eq!(plant.kind(), "mujoco");
         plant.set_pose(&[0.1; JOINT_COUNT]);
+        assert!((plant.positions()[0] - 0.1).abs() < 1e-5);
+        assert!(plant.velocities()[0].abs() < 1e-5);
         plant.step(&[0.0; JOINT_COUNT], 0.002);
 
         let hinge = hinged(&dir, false, true);

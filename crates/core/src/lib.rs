@@ -264,6 +264,7 @@ mod system_tests {
                 port: "port".into(),
             },
             resistance_ohm: Some(0.02),
+            source: "test".into(),
         };
         let error = elaborate(&boards, std::slice::from_ref(&feed), &[link], &[]).unwrap_err();
         assert!(error.to_string().contains("both ideal-fed and driven"));
@@ -285,6 +286,7 @@ mod system_tests {
                 port: "port".into(),
             },
             resistance_ohm: Some(0.02),
+            source: "test".into(),
         };
         // The hub port is power_out in tiny() only for the second board. Rebuild cleanly.
         let _ = mismatched;
@@ -475,12 +477,8 @@ mod system_tests {
         robospace_spice::set_library_override(Some(mock));
         std::fs::write(robospace_spice::mock_mode_path(), "vecnull\n").unwrap();
         let blank = load("default.yaml");
-        assert_eq!(blank.snapshot().circuit_backend, "ngspice");
-        assert!(blank
-            .snapshot()
-            .nodes
-            .iter()
-            .any(|node| node.rail == "switched48" && node.voltage_v.is_none()));
+        assert!(blank.snapshot().circuit_backend.contains("ngspice-error"));
+        assert!(!blank.health().ok);
         assert!(blank.snapshot().joints.iter().all(|joint| joint.err == 0));
         let _ = std::fs::remove_file(robospace_spice::mock_mode_path());
         robospace_spice::set_library_override(None);
@@ -521,6 +519,7 @@ mod system_tests {
                 power_peak_w: 2.0,
                 throttle_temp_c: None,
                 shutdown_temp_c: None,
+                source: "test".into(),
             },
             visual: None,
             guest: None,

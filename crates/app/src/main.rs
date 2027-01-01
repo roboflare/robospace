@@ -37,6 +37,15 @@ enum Command {
         port: u16,
         #[arg(long)]
         web_dir: Option<PathBuf>,
+        /// Bridge listen address. Defaults to loopback so LAN hosts cannot inject CAN or joy frames.
+        #[arg(long, default_value = "127.0.0.1")]
+        bridge_host: String,
+        #[arg(long)]
+        can_port: Option<u16>,
+        #[arg(long)]
+        imu_port: Option<u16>,
+        #[arg(long)]
+        joy_port: Option<u16>,
     },
     /// Report assets, ngspice, MuJoCo and the QEMU guest.
     Doctor,
@@ -112,10 +121,25 @@ fn execute(cli: Cli) -> anyhow::Result<()> {
             host,
             port,
             web_dir,
+            bridge_host,
+            can_port,
+            imu_port,
+            joy_port,
         } => {
             let web_dir = web_dir.unwrap_or_else(default_web);
             let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-            match runtime.block_on(robospace_server::serve(config, &host, port, web_dir)) {
+            match runtime.block_on(robospace_server::serve_with(
+                config,
+                &host,
+                port,
+                web_dir,
+                robospace_server::ServeNet {
+                    bridge_host,
+                    can_port,
+                    imu_port,
+                    joy_port,
+                },
+            )) {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
@@ -205,7 +229,7 @@ fn execute(cli: Cli) -> anyhow::Result<()> {
                     Some(guest) => guest,
                     None => anyhow::bail!("the system has no guest board"),
                 };
-                if let Err(error) = guest::ssh_exec(&guest_cfg, &command.join(" ")) {
+                if let Err(error) = guest::ssh_exec(&guest_cfg, &shell_join(&command)) {
                     return Err(error.into());
                 }
             }
@@ -255,29 +279,60 @@ fn init_tracing() {
     });
 }
 
-fn first_ready(local: &str, fallback: PathBuf, ready: impl Fn(&Path) -> bool) -> PathBuf {
-    let local = PathBuf::from(local);
-    if ready(&local) {
-        local
-    } else {
-        fallback
-    }
+fn first_ready(candidates: &[PathBuf], ready: impl Fn(&Path) -> bool) -> PathBuf {
+    candidates
+        .iter()
+        .find(|path| ready(path))
+        .cloned()
+        .unwrap_or_else(|| candidates.last().cloned().unwrap_or_default())
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
+fn resource_candidates(relative: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    candidates.extend(exe_dir().map(|dir| dir.join(relative)));
+    candidates.push(PathBuf::from(relative));
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(relative),
+    );
+    candidates
 }
 
 fn default_config() -> PathBuf {
-    first_ready(
-        "configs/default.yaml",
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs/default.yaml"),
-        |path| path.is_file(),
-    )
+    first_ready(&resource_candidates("configs/default.yaml"), |path| {
+        path.is_file()
+    })
 }
 
 fn default_web() -> PathBuf {
-    first_ready(
-        "web/dist",
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"),
-        |path| path.is_dir(),
-    )
+    first_ready(&resource_candidates("web/dist"), |path| path.is_dir())
+}
+
+fn shell_join(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shell_quote(arg: &str) -> String {
+    if arg.is_empty() {
+        return "''".into();
+    }
+    if arg
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "-_./:@%+,".contains(ch))
+    {
+        return arg.to_string();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
 fn ssh_port(ssh: &str) -> &str {
@@ -354,12 +409,28 @@ mod tests {
         let file = temp("ready").join("here.yaml");
         std::fs::write(&file, b"x").unwrap();
         let ready = |path: &Path| path.is_file();
-        let chosen = first_ready(file.to_str().unwrap(), PathBuf::from("fallback"), ready);
+        let chosen = first_ready(&[file.clone(), PathBuf::from("fallback")], ready);
         assert_eq!(chosen, file);
-        let missing = first_ready("no-such-config.yaml", PathBuf::from("fallback"), ready);
+        let missing = first_ready(
+            &[
+                PathBuf::from("no-such-config.yaml"),
+                PathBuf::from("fallback"),
+            ],
+            ready,
+        );
         assert_eq!(missing, PathBuf::from("fallback"));
+        assert_eq!(first_ready(&[], ready), PathBuf::new());
+        assert_eq!(shell_join(&["true".into()]), "true");
+        assert_eq!(shell_join(&["".into()]), "''");
+        assert_eq!(
+            shell_join(&["./tools/start robot.sh".into()]),
+            "'./tools/start robot.sh'"
+        );
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
         let _ = default_config();
         let _ = default_web();
+        assert!(exe_dir().is_some());
+        assert!(resource_candidates("configs/default.yaml").len() >= 3);
         let _ = guest_key();
         init_tracing();
         init_tracing();
@@ -593,7 +664,7 @@ rails:
   - {{ id: rail, voltage_v: 5.0, max_current_a: 1.0, source: test }}
 ports:
   - {{ id: port, kind: power_in, direction: in, rail: rail, max_current_a: 1.0, connector: test, source: test }}
-limits: {{ power_idle_w: 1.0, power_peak_w: 2.0 }}
+limits: {{ power_idle_w: 1.0, power_peak_w: 2.0, source: test }}
 sources: [test]
 {can}
 "#

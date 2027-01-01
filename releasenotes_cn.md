@@ -22,11 +22,11 @@
 
 **网页与桌面。** 页面打开时是英文。页头是 RoboFlare 标志和 RoboSpace；语言菜单可换成中文，选择记在浏览器里。页头用一个按钮切换仿真板启动和关闭。暂停和继续会停住并恢复植物模型和客人机。电路二维是板面俯视，三维是工作室光。两种视图用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线沿折线绕过板框，各走各的通道，图上不标注导线。接插件名称紧邻各自插座，间距均匀。`assets fetch boards` 之后，三维画出官方 PCB 模型。电路面板列出轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。`robospace-desktop` 在本机 axum 上打开同一套界面。
 
-**命令行与 HTTP。** `run`、`serve`、`doctor`、`elaborate`、`assets fetch`、`board fetch|up|exec`。`serve` 默认听 `127.0.0.1:8770`。服务提供 `/api/health`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/joy`、`/api/assets/{*path}`，以及 WebSocket `/api/stream`。
+**命令行与 HTTP。** `run`、`serve`、`doctor`、`elaborate`、`assets fetch`、`board fetch|up|exec`。`serve` 默认听 `127.0.0.1:8770`。CAN、IMU 和手柄桥默认绑回环，可用 `--bridge-host` 改地址。服务提供 `/api/health`、`/api/session`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/joy`、`/api/assets/{*path}`，以及 WebSocket `/api/stream`。改写接口需要 `X-Robospace-Token`。电路状态行列出客人机 SSH 地址。`board exec` 返回远端退出码。
 
 **容器。** 镜像构建 Vue 界面和 `robospace`，运行时带 libngspice、QEMU 和客人机固件。网格、PCB STEP 和 Ubuntu 镜像留在缓存卷。compose 默认把界面和客人机 SSH 发布在回环地址。
 
-**质量。** workspace 单测串行执行。CI 要求每一行 Rust 源码都被执行，构建网页，对四套 `serve` 进程跑 Playwright，并在 Linux 上编译桌面壳。
+**质量。** workspace 单测串行执行。CI 要求每一行 Rust 源码都被执行，构建网页，对四套 `serve` 进程跑 Playwright，在 Linux 上编译桌面壳，并检查 compose 镜像的 `/api/health` 为 ok。
 
 ## 快速开始
 

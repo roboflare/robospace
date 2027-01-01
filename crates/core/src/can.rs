@@ -1,7 +1,7 @@
 //! CAN frame bridge between the simulated RDK X5 and the joint controller.
 //!
 //! A frame is 12 bytes: channel, flags, id (u16 le), 8 data bytes. The guest
-//! relay speaks this to `0.0.0.0:can_port`. Tests call [`CanBridge::inject`]
+//! relay speaks this to `127.0.0.1:can_port`. Tests call [`CanBridge::inject`]
 //! directly.
 
 use std::collections::HashMap;
@@ -42,6 +42,7 @@ pub struct CanBridge {
     rail_down: AtomicBool,
     feedback: Mutex<Vec<u8>>,
     generation: AtomicU64,
+    unmatched: AtomicU64,
     stop: AtomicBool,
     #[cfg(test)]
     fail_writes: AtomicBool,
@@ -65,6 +66,7 @@ impl CanBridge {
             rail_down: AtomicBool::new(false),
             feedback: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
+            unmatched: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             #[cfg(test)]
             fail_writes: AtomicBool::new(false),
@@ -87,6 +89,7 @@ impl CanBridge {
 
     pub fn apply(&self, frame: CanFrame) {
         let Some(&index) = self.lookup.get(&(frame.channel, frame.id)) else {
+            self.unmatched.fetch_add(1, Ordering::Relaxed);
             return;
         };
         if frame.data == dm::CMD_ENABLE {
@@ -188,8 +191,12 @@ impl CanBridge {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn listen(self: &Arc<Self>, port: u16) -> Option<JoinHandle<()>> {
-        let listener = TcpListener::bind(("0.0.0.0", port)).ok()?;
+    pub fn unmatched(&self) -> u64 {
+        self.unmatched.load(Ordering::Relaxed)
+    }
+
+    pub fn listen(self: &Arc<Self>, host: &str, port: u16) -> Option<JoinHandle<()>> {
+        let listener = TcpListener::bind((host, port)).ok()?;
         listener.set_nonblocking(false).ok()?;
         let bridge = Arc::clone(self);
         Some(thread::spawn(move || {
@@ -360,14 +367,17 @@ mod tests {
 
         let held = TcpListener::bind("0.0.0.0:0").unwrap();
         let busy = held.local_addr().unwrap().port();
-        assert!(CanBridge::new().listen(busy).is_none());
+        assert!(CanBridge::new().listen("127.0.0.1", busy).is_none());
+        let unmatched = CanBridge::new();
+        unmatched.inject(0, 0x7FF, [0; 8]);
+        assert_eq!(unmatched.unmatched(), 1);
         drop(held);
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let bridge = CanBridge::new();
-        let handle = bridge.listen(port).unwrap();
+        let handle = bridge.listen("127.0.0.1", port).unwrap();
         bridge.publish_feedback(
             &[0.2; JOINT_COUNT],
             &[0.0; JOINT_COUNT],

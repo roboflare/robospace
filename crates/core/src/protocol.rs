@@ -159,6 +159,8 @@ pub struct Snapshot {
     pub guest: GuestPhase,
     pub paused: bool,
     pub serial_tail: String,
+    pub serial_seq: u64,
+    pub unmatched_can: u64,
     pub ssh: String,
     pub joints: Vec<JointState>,
     pub links: Vec<LinkSegment>,

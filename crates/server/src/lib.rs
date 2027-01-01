@@ -9,12 +9,11 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use robospace_core::joy::{JoyBridge, JoyFrame};
@@ -37,6 +36,8 @@ struct Hub {
     scene: Arc<Mutex<Scene>>,
     deck: Arc<String>,
     joy: Arc<JoyBridge>,
+    health: Arc<Mutex<robospace_core::Health>>,
+    token: String,
 }
 
 static ENGINE_STOP: AtomicBool = AtomicBool::new(false);
@@ -75,9 +76,39 @@ async fn wait_until_serve_stop() {
     }
 }
 
+pub struct ServeNet {
+    pub bridge_host: String,
+    pub can_port: Option<u16>,
+    pub imu_port: Option<u16>,
+    pub joy_port: Option<u16>,
+}
+
+impl Default for ServeNet {
+    fn default() -> Self {
+        Self {
+            bridge_host: "127.0.0.1".into(),
+            can_port: None,
+            imu_port: None,
+            joy_port: None,
+        }
+    }
+}
+
 pub async fn serve(config: PathBuf, host: &str, port: u16, web_dir: PathBuf) -> anyhow::Result<()> {
+    serve_with(config, host, port, web_dir, ServeNet::default()).await
+}
+
+pub async fn serve_with(
+    config: PathBuf,
+    host: &str,
+    port: u16,
+    web_dir: PathBuf,
+    net: ServeNet,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
-    serve_listener(listener, config, web_dir, wait_until_serve_stop()).await
+    let address = listener.local_addr()?;
+    println!("listening on http://{address}");
+    serve_listener_with(listener, config, web_dir, wait_until_serve_stop(), net).await
 }
 
 pub async fn serve_listener(
@@ -86,15 +117,40 @@ pub async fn serve_listener(
     web_dir: PathBuf,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    let system = load_system(&config)?;
-    let hub = spawn_engine(system)?;
+    serve_listener_with(listener, config, web_dir, shutdown, ServeNet::default()).await
+}
+
+pub async fn serve_listener_with(
+    listener: tokio::net::TcpListener,
+    config: PathBuf,
+    web_dir: PathBuf,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    net: ServeNet,
+) -> anyhow::Result<()> {
+    let mut system = load_system(&config)?;
+    if let Some(port) = net.can_port {
+        system.motion.bridge.can_port = port;
+    }
+    if let Some(port) = net.imu_port {
+        system.motion.bridge.imu_port = port;
+    }
+    if let Some(port) = net.joy_port {
+        system.motion.bridge.joy_port = port;
+    }
+    let hub = spawn_engine(system, &net.bridge_host)?;
     let (tx, _) = tokio::sync::broadcast::channel::<String>(32);
     let snapshot = Arc::clone(&hub.snapshot);
     let tx_loop = tx.clone();
     tokio::spawn(async move {
+        let mut last_seq = None;
         loop {
             tokio::time::sleep(Duration::from_millis(33)).await;
-            let snap = snapshot.lock().expect("snapshot").clone();
+            let mut snap = snapshot.lock().expect("snapshot").clone();
+            if last_seq == Some(snap.serial_seq) {
+                snap.serial_tail.clear();
+            } else {
+                last_seq = Some(snap.serial_seq);
+            }
             let text = serde_json::to_string(&snap).unwrap_or_default();
             let _ = tx_loop.send(text);
         }
@@ -102,6 +158,7 @@ pub async fn serve_listener(
     let state = AppState { hub, tx };
     let mut router = Router::new()
         .route("/api/health", get(health))
+        .route("/api/session", get(session))
         .route("/api/scene", get(scene))
         .route("/api/snapshot", get(snapshot_route))
         .route("/api/deck", get(deck))
@@ -109,7 +166,6 @@ pub async fn serve_listener(
         .route("/api/joy", post(joy))
         .route("/api/assets/{*path}", get(asset))
         .route("/api/stream", get(stream))
-        .layer(CorsLayer::permissive())
         .with_state(state);
     if web_dir.is_dir() {
         router = router.fallback_service(ServeDir::new(web_dir));
@@ -126,25 +182,103 @@ struct AppState {
     tx: tokio::sync::broadcast::Sender<String>,
 }
 
-fn spawn_engine(system: robospace_core::LoadedSystem) -> anyhow::Result<Arc<Hub>> {
+fn spawn_engine(
+    system: robospace_core::LoadedSystem,
+    bridge_host: &str,
+) -> anyhow::Result<Arc<Hub>> {
     let rate = system.motion.rate_hz.max(1);
     let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
-    let engine = Engine::open(system, true)?;
+    let engine = Engine::open_with(system, true, bridge_host)?;
     let joy = engine.joy();
     let snapshot = Arc::new(Mutex::new(engine.snapshot()));
     let scene = Arc::new(Mutex::new(engine.scene()));
+    let health = Arc::new(Mutex::new(engine.health()));
     let deck = Arc::new(engine.deck().to_string());
     let snap_thread = Arc::clone(&snapshot);
     let scene_thread = Arc::clone(&scene);
+    let health_thread = Arc::clone(&health);
     let period = Duration::from_secs_f64(1.0 / f64::from(rate));
-    thread::spawn(move || engine_loop(engine, jobs_rx, snap_thread, scene_thread, period));
+    thread::spawn(move || {
+        engine_loop(
+            engine,
+            jobs_rx,
+            snap_thread,
+            scene_thread,
+            health_thread,
+            period,
+        )
+    });
     Ok(Arc::new(Hub {
         jobs: jobs_tx,
         snapshot,
         scene,
         deck,
         joy,
+        health,
+        token: session_token(),
     }))
+}
+
+fn urandom_path() -> PathBuf {
+    #[cfg(test)]
+    {
+        if let Some(path) = URANDOM_PATH.lock().expect("urandom").clone() {
+            return path;
+        }
+    }
+    PathBuf::from("/dev/urandom")
+}
+
+fn session_token() -> String {
+    if token_fallback() {
+        return hex(&std::process::id().to_le_bytes());
+    }
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = std::fs::File::open(urandom_path()) {
+        use std::io::Read;
+        if file.read_exact(&mut bytes).is_ok() {
+            return hex(&bytes);
+        }
+    }
+    hex(&std::process::id().to_le_bytes())
+}
+
+fn token_fallback() -> bool {
+    #[cfg(test)]
+    {
+        TOKEN_FALLBACK.load(Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+static TOKEN_FALLBACK: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+static URANDOM_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(test)]
+pub fn force_token_fallback_for_test(on: bool) {
+    TOKEN_FALLBACK.store(on, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub fn set_urandom_path_for_test(path: Option<PathBuf>) {
+    *URANDOM_PATH.lock().expect("urandom") = path;
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    headers
+        .get("x-robospace-token")
+        .and_then(|value| value.to_str().ok())
+        == Some(token)
 }
 
 fn engine_loop(
@@ -152,11 +286,13 @@ fn engine_loop(
     jobs: Receiver<Job>,
     snapshot: Arc<Mutex<Snapshot>>,
     scene: Arc<Mutex<Scene>>,
+    health: Arc<Mutex<robospace_core::Health>>,
     period: Duration,
 ) {
     let publish = |engine: &Engine| {
         *snapshot.lock().expect("snapshot") = engine.snapshot();
         *scene.lock().expect("scene") = engine.scene();
+        *health.lock().expect("health") = engine.health();
     };
     loop {
         if ENGINE_STOP.load(Ordering::Relaxed) {
@@ -209,19 +345,11 @@ fn engine_loop(
 }
 
 async fn health(State(state): State<AppState>) -> Json<robospace_core::Health> {
-    let snap = state.hub.snapshot.lock().expect("snapshot").clone();
-    Json(robospace_core::Health {
-        ok: true,
-        plant: snap.plant,
-        circuit_backend: snap.circuit_backend,
-        guest: snap.guest,
-        ngspice: robospace_spice_available(),
-        message: String::new(),
-    })
+    Json(state.hub.health.lock().expect("health").clone())
 }
 
-fn robospace_spice_available() -> bool {
-    robospace_core::spice_available()
+async fn session(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "token": state.hub.token }))
 }
 
 async fn scene(State(state): State<AppState>) -> Json<Scene> {
@@ -253,7 +381,14 @@ struct BoardBody {
     cols: u16,
 }
 
-async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> impl IntoResponse {
+async fn board(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BoardBody>,
+) -> impl IntoResponse {
+    if !authorized(&headers, &state.hub.token) {
+        return (StatusCode::UNAUTHORIZED, "missing session token".into());
+    }
     let (tx, rx) = mpsc::channel();
     let job = match body.action.as_str() {
         "up" => Job::Up(tx),
@@ -284,7 +419,14 @@ struct JoyBody {
     axes: Vec<i16>,
 }
 
-async fn joy(State(state): State<AppState>, Json(body): Json<JoyBody>) -> impl IntoResponse {
+async fn joy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JoyBody>,
+) -> impl IntoResponse {
+    if !authorized(&headers, &state.hub.token) {
+        return (StatusCode::UNAUTHORIZED, "missing session token".into());
+    }
     let Some(frame) = JoyFrame::from_lists(&body.buttons, &body.axes) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -431,6 +573,33 @@ mod tests {
         assert!(resize_reply(Ok(guest), 1, 77)
             .unwrap_err()
             .contains("serial size"));
+        force_token_fallback_for_test(true);
+        assert!(!session_token().is_empty());
+        force_token_fallback_for_test(false);
+        set_urandom_path_for_test(Some(PathBuf::from("/no/such/robospace-urandom")));
+        assert!(!session_token().is_empty());
+        let empty = temp("urandom");
+        let empty_file = empty.join("empty");
+        std::fs::write(&empty_file, b"").unwrap();
+        set_urandom_path_for_test(Some(empty_file));
+        assert!(!session_token().is_empty());
+        set_urandom_path_for_test(None);
+        assert_eq!(ServeNet::default().bridge_host, "127.0.0.1");
+        assert!(!authorized(&HeaderMap::new(), "abc"));
+    }
+
+    #[tokio::test]
+    async fn serve_stop_wait_observes_the_flag() {
+        reset_stops_for_test();
+        request_serve_stop_for_test();
+        wait_until_serve_stop().await;
+        reset_stops_for_test();
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            request_serve_stop_for_test();
+        });
+        wait_until_serve_stop().await;
+        reset_stops_for_test();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -487,11 +656,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve_listener(
+        let server = tokio::spawn(serve_listener_with(
             listener,
             config(),
             web,
             wait_shutdown(shutdown_rx),
+            ServeNet {
+                bridge_host: "127.0.0.1".into(),
+                can_port: Some(0),
+                imu_port: Some(0),
+                joy_port: Some(0),
+            },
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
@@ -516,14 +691,36 @@ mod tests {
         assert!(snapshot.contains("joints"), "{snapshot}");
         assert!(snapshot.contains("\"joy\""), "{snapshot}");
         assert!(snapshot.contains("serial_tail"), "{snapshot}");
-        let joy_ok = exchange(
+        assert!(snapshot.contains("serial_seq"), "{snapshot}");
+        let session = exchange(
+            address,
+            "GET /api/session HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(session.contains("token"), "{session}");
+        let token = session
+            .split("\"token\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .to_string();
+        assert!(!token.is_empty(), "{session}");
+        let denied = exchange(
             address,
             "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 66\r\nConnection: close\r\n\r\n{\"buttons\":[0,0,1,0,0,0,0,0,0,0,0],\"axes\":[0,0,-32767,0,0,-32767]}",
+        );
+        assert!(denied.contains("401"), "{denied}");
+        let joy_ok = exchange(
+            address,
+            &format!(
+                "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 66\r\nConnection: close\r\n\r\n{{\"buttons\":[0,0,1,0,0,0,0,0,0,0,0],\"axes\":[0,0,-32767,0,0,-32767]}}"
+            ),
         );
         assert!(joy_ok.contains("200"), "{joy_ok}");
         let joy_bad = exchange(
             address,
-            "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"buttons\":[1],\"axes\":[0]}",
+            &format!(
+                "POST /api/joy HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{{\"buttons\":[1],\"axes\":[0]}}"
+            ),
         );
         assert!(joy_bad.contains("400"), "{joy_bad}");
         let deck = exchange(
@@ -531,19 +728,30 @@ mod tests {
             "GET /api/deck HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         );
         assert!(deck.contains("text/plain"), "{deck}");
-        let up = exchange(
+        let board_denied = exchange(
             address,
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"action\":\"up\"}",
+        );
+        assert!(board_denied.contains("401"), "{board_denied}");
+        let up = exchange(
+            address,
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{{\"action\":\"up\"}}"
+            ),
         );
         assert!(up.contains("400"), "{up}");
         let down = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"down\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{{\"action\":\"down\"}}"
+            ),
         );
         assert!(down.contains("200"), "{down}");
         let pause = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"action\":\"pause\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{{\"action\":\"pause\"}}"
+            ),
         );
         assert!(pause.contains("200"), "{pause}");
         let paused = exchange(
@@ -553,27 +761,37 @@ mod tests {
         assert!(paused.contains("\"paused\":true"), "{paused}");
         let resume = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"action\":\"resume\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{{\"action\":\"resume\"}}"
+            ),
         );
         assert!(resume.contains("200"), "{resume}");
         let exec = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"action\":\"exec\",\"command\":\"true\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{{\"action\":\"exec\",\"command\":\"true\"}}"
+            ),
         );
         assert!(exec.contains("400"), "{exec}");
         let serial = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 36\r\nConnection: close\r\n\r\n{\"action\":\"serial\",\"command\":\"id\\n\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 36\r\nConnection: close\r\n\r\n{{\"action\":\"serial\",\"command\":\"id\\n\"}}"
+            ),
         );
         assert!(serial.contains("400"), "{serial}");
         let resize = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 39\r\nConnection: close\r\n\r\n{\"action\":\"resize\",\"rows\":17,\"cols\":77}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 39\r\nConnection: close\r\n\r\n{{\"action\":\"resize\",\"rows\":17,\"cols\":77}}"
+            ),
         );
         assert!(resize.contains("400"), "{resize}");
         let other = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"nope\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{{\"action\":\"nope\"}}"
+            ),
         );
         assert!(other.contains("unknown"));
         let missing_asset = exchange(
@@ -661,9 +879,20 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         request_engine_stop_for_test();
         tokio::time::sleep(Duration::from_millis(40)).await;
+        let stopped_session = exchange(
+            address,
+            "GET /api/session HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let stopped_token = stopped_session
+            .split("\"token\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("");
         let stopped = exchange(
             address,
-            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"down\"}",
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {stopped_token}\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{{\"action\":\"down\"}}"
+            ),
         );
         assert!(stopped.contains("engine stopped"), "{stopped}");
         let page = exchange(

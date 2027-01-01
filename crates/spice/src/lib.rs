@@ -417,6 +417,10 @@ pub fn operating_point(
     }
     log_buf().lock().expect("spice log").clear();
     command(&loaded.api, "op")?;
+    let log = log_buf().lock().expect("spice log").clone();
+    if log_reports_failure(&log) {
+        return Err(SpiceError::Engine(format!("operating point failed\n{log}")));
+    }
 
     let mut values = HashMap::new();
     for probe in probes {
@@ -426,7 +430,20 @@ pub fn operating_point(
             values.insert(probe.clone(), value);
         }
     }
+    if !probes.is_empty() && values.is_empty() {
+        return Err(SpiceError::Engine(
+            "operating point produced no vectors (circuit not parsed or singular matrix)".into(),
+        ));
+    }
     Ok(values)
+}
+
+fn log_reports_failure(log: &str) -> bool {
+    let lower = log.to_ascii_lowercase();
+    lower.contains("circuit not parsed")
+        || lower.contains("singular matrix")
+        || lower.contains("error:")
+        || lower.contains("fatal")
 }
 
 #[cfg(test)]
@@ -587,20 +604,26 @@ mod tests {
         assert!(upper["V(node)"].is_finite());
 
         set_mode("vecnull");
-        let empty = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap();
-        assert!(empty.is_empty());
+        let empty = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap_err();
+        assert!(empty.to_string().contains("no vectors"), "{empty}");
         set_mode("vecnoreal");
-        assert!(
-            operating_point(&deck("first"), &external, &["v(node)".into()])
-                .unwrap()
-                .is_empty()
-        );
+        assert!(operating_point(&deck("first"), &external, &["v(node)".into()]).is_err());
         set_mode("veclen0");
+        assert!(operating_point(&deck("first"), &external, &["v(node)".into()]).is_err());
+        set_mode("logfail");
+        let logged = operating_point(&deck("first"), &external, &["v(node)".into()]).unwrap_err();
         assert!(
-            operating_point(&deck("first"), &external, &["v(node)".into()])
-                .unwrap()
-                .is_empty()
+            logged.to_string().contains("operating point failed"),
+            "{logged}"
         );
+        set_mode("ok");
+        let none = operating_point(&deck("first"), &external, &[]).unwrap();
+        assert!(none.is_empty());
+        assert!(log_reports_failure("Warning: singular matrix"));
+        assert!(log_reports_failure("circuit not parsed."));
+        assert!(log_reports_failure("Error: no circuit"));
+        assert!(log_reports_failure("Fatal error"));
+        assert!(!log_reports_failure("spice-ready"));
 
         set_mode("circ");
         let error = operating_point(&deck("second"), &external, &["v(node)".into()]).unwrap_err();

@@ -12,6 +12,7 @@ use crate::joints::{joint_index, JOINT_COUNT, JOINT_NAMES};
 pub const CAN_CHANNEL_NAMES: [&str; 4] = ["can0", "can1", "can2", "can3"];
 pub const MASTER_ID_OFFSET: u16 = 16;
 const CAN_ID_MAX: u16 = 0x7EF;
+const MASTER_ID_MAX: u16 = 0x7FF;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +82,7 @@ pub enum BoardSide {
 pub struct Converter {
     pub efficiency: f64,
     pub max_current_a: f64,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,6 +131,7 @@ pub struct Limits {
     pub throttle_temp_c: Option<f64>,
     #[serde(default)]
     pub shutdown_temp_c: Option<f64>,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,7 +281,24 @@ impl Board {
                         self.id, rail.id
                     )));
                 }
+                if converter.source.trim().is_empty() {
+                    return Err(Error::Config(format!(
+                        "board `{}` rail `{}` converter is missing source",
+                        self.id, rail.id
+                    )));
+                }
             }
+        }
+        if self.limits.source.trim().is_empty()
+            || !self.limits.power_idle_w.is_finite()
+            || !self.limits.power_peak_w.is_finite()
+            || self.limits.power_idle_w < 0.0
+            || self.limits.power_peak_w < 0.0
+        {
+            return Err(Error::Config(format!(
+                "board `{}` limits need a source and finite non-negative power",
+                self.id
+            )));
         }
         for port in &self.ports {
             if port.source.trim().is_empty() {
@@ -412,6 +432,7 @@ pub struct Link {
     pub to: LinkEnd,
     #[serde(default)]
     pub resistance_ohm: Option<f64>,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -618,6 +639,11 @@ impl MotorTable {
                     "motor `{name}` can_id must be in 1..={CAN_ID_MAX}"
                 )));
             }
+            if ids.master_id == 0 || ids.master_id > MASTER_ID_MAX {
+                return Err(Error::Config(format!(
+                    "motor `{name}` master_id must be in 1..={MASTER_ID_MAX}"
+                )));
+            }
             if ids.master_id != ids.can_id + MASTER_ID_OFFSET {
                 return Err(Error::Config(format!(
                     "motor `{name}` master_id must equal can_id + {MASTER_ID_OFFSET}"
@@ -693,6 +719,18 @@ pub fn bind_motors(channels: &[CanChannel], motors: &MotorTable) -> Result<Vec<M
                 return Err(Error::Config(format!(
                     "Master id {} is used by `{other}` and `{joint}` on {}",
                     ids.master_id, channel.name
+                )));
+            }
+            if can_ids.contains_key(&(channel_id, ids.master_id)) {
+                return Err(Error::Config(format!(
+                    "Master id {} on {} equals a CAN id on the same channel",
+                    ids.master_id, channel.name
+                )));
+            }
+            if master_ids.contains_key(&(channel_id, ids.can_id)) {
+                return Err(Error::Config(format!(
+                    "CAN id {} on {} equals a Master id on the same channel",
+                    ids.can_id, channel.name
                 )));
             }
             bindings.push(MotorBinding {
@@ -847,6 +885,7 @@ ports:
 limits:
   power_idle_w: 1.0
   power_peak_w: 2.0
+  source: test
 sources: [test]
 "#
     }
@@ -936,6 +975,7 @@ bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
             converter: Some(Converter {
                 efficiency: 0.9,
                 max_current_a: 1.0,
+                source: "test".into(),
             }),
             source: "test".into(),
         });
@@ -947,6 +987,24 @@ bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
         assert!(board.validate().is_err());
         board.rails[1].converter.as_mut().unwrap().efficiency = 1.0;
         board.validate().unwrap();
+        board.rails[1].converter.as_mut().unwrap().source.clear();
+        assert!(board.validate().is_err());
+        board.rails[1].converter.as_mut().unwrap().source = "test".into();
+        board.limits.source.clear();
+        assert!(board.validate().is_err());
+        board.limits.source = "test".into();
+        board.limits.power_idle_w = -1.0;
+        assert!(board.validate().is_err());
+        board.limits.power_idle_w = 1.0;
+        board.limits.power_peak_w = -1.0;
+        assert!(board.validate().is_err());
+        board.limits.power_peak_w = 2.0;
+        board.limits.power_idle_w = f64::NAN;
+        assert!(board.validate().is_err());
+        board.limits.power_idle_w = 1.0;
+        board.limits.power_peak_w = f64::NAN;
+        assert!(board.validate().is_err());
+        board.limits.power_peak_w = 2.0;
         board.ports[0].source.clear();
         assert!(board.validate().is_err());
         board = parse(board_yaml());
@@ -1345,6 +1403,13 @@ motion: motion.yaml
             .to_string()
             .contains("can_id"));
         motors = default.motion.motors.clone();
+        motors.joints.get_mut("left_knee_joint").unwrap().master_id = 0x800;
+        assert!(motors
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("master_id"));
+        motors = default.motion.motors.clone();
         let ids = motors.joints.remove("torso_joint").unwrap();
         motors.joints.insert("not_a_joint".into(), ids);
         assert!(motors
@@ -1394,6 +1459,27 @@ motion: motion.yaml
             .unwrap_err()
             .to_string()
             .contains("Master id"));
+        let mut collide = default.motion.motors.clone();
+        collide
+            .joints
+            .get_mut("left_thigh_roll_joint")
+            .unwrap()
+            .can_id = 17;
+        collide
+            .joints
+            .get_mut("left_thigh_roll_joint")
+            .unwrap()
+            .master_id = 33;
+        let error = bind_motors(map, &collide).unwrap_err().to_string();
+        assert!(error.contains("equals a Master id"), "{error}");
+        collide = default.motion.motors.clone();
+        collide
+            .joints
+            .get_mut("left_thigh_roll_joint")
+            .unwrap()
+            .master_id = 1;
+        let error = bind_motors(map, &collide).unwrap_err().to_string();
+        assert!(error.contains("equals a CAN id"), "{error}");
         let short = vec![CanChannel {
             name: "can0".into(),
             joints: vec!["left_thigh_yaw_joint".into()],

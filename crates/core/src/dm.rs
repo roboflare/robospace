@@ -12,6 +12,11 @@ pub const ERR_DISABLED: u8 = 0;
 pub const ERR_ENABLED: u8 = 1;
 pub const ERR_UNDERVOLTAGE: u8 = 9;
 
+/// Idle MOS / rotor temperatures reported when no thermal model is running.
+/// The RoboParty driver reads D6/D7 as °C; 35 is the placeholder those bytes carry.
+pub const IDLE_MOS_TEMP_C: u8 = 35;
+pub const IDLE_ROTOR_TEMP_C: u8 = 35;
+
 const POSITION_BITS_MAX: f32 = 65_535.0;
 const SMALL_BITS_MAX: f32 = 4_095.0;
 
@@ -177,6 +182,9 @@ pub fn encode_feedback(
         0.0,
         SMALL_BITS_MAX,
     ) as u16;
+    // Damiao D0 is ERR in the high nibble and a 4-bit motor id in the low
+    // nibble. RoboParty matches the reply by Master ID on the CAN header, so
+    // ids 17..23 stay distinct even though the low nibble aliases 1..7.
     [
         ((err & 0x0F) << 4) | ((can_id as u8) & 0x0F),
         (position >> 8) as u8,
@@ -184,8 +192,8 @@ pub fn encode_feedback(
         (velocity >> 4) as u8,
         (((velocity & 0x0F) << 4) | (torque >> 8)) as u8,
         torque as u8,
-        35,
-        35,
+        IDLE_MOS_TEMP_C,
+        IDLE_ROTOR_TEMP_C,
     ]
 }
 
@@ -241,6 +249,10 @@ mod tests {
             encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 23, ERR_ENABLED)[0],
             0x17
         );
+        let idle = encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 23, ERR_ENABLED);
+        assert_eq!(idle[6], IDLE_MOS_TEMP_C);
+        assert_eq!(idle[7], IDLE_ROTOR_TEMP_C);
+        assert_eq!(idle[0] & 0x0F, 7);
         assert_eq!(
             encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4, ERR_DISABLED)[0],
             0x04

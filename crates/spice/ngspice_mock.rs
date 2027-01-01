@@ -174,6 +174,15 @@ pub unsafe extern "C" fn ngSpice_Command(line: *mut c_char) -> c_int {
     let text = unsafe { CStr::from_ptr(line) }.to_string_lossy();
     if text == "op" {
         sample_sources();
+        if mode() == "logfail" {
+            let callbacks = CALLBACKS.lock().expect("callbacks");
+            if let Some(send) = callbacks.send_char {
+                let message = CString::new("Warning: singular matrix").unwrap();
+                unsafe {
+                    send(message.as_ptr() as *mut c_char, 0, std::ptr::null_mut());
+                }
+            }
+        }
     }
     if mode() == "cmd" {
         return 4;
@@ -194,6 +203,12 @@ pub unsafe extern "C" fn ngGet_Vec_Info(name: *mut c_char) -> *mut VectorInfo {
     let mode = mode();
     if mode == "vecnull" {
         return std::ptr::null_mut();
+    }
+    if mode == "vecsome" && !name.is_null() {
+        let text = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+        if !text.contains("bat48") {
+            return std::ptr::null_mut();
+        }
     }
     if !name.is_null() {
         let text = unsafe { CStr::from_ptr(name) }.to_string_lossy();

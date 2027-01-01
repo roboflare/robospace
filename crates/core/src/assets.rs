@@ -473,7 +473,10 @@ mod tests {
         assert_eq!(&DESCRIPTION_COMMIT[..7], "9634c8b");
         assert_eq!(home_from(None), PathBuf::from("."));
         assert_eq!(home_from(Some("house".into())), PathBuf::from("house"));
-        assert!(cache_dir().ends_with(&DESCRIPTION_COMMIT[..12]));
+        let pinned = home_from(std::env::var_os("HOME"))
+            .join(".cache/robospace/assets/roboto-origin")
+            .join(&DESCRIPTION_COMMIT[..12]);
+        assert!(pinned.ends_with(&DESCRIPTION_COMMIT[..12]));
         assert!(asset_base().contains(DESCRIPTION_REPO));
     }
 

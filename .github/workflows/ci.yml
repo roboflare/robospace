@@ -229,3 +229,29 @@ jobs:
 
       - name: cargo test (desktop)
         run: cargo test -p robospace-desktop
+
+  docker:
+    name: docker health (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build and start the compose image
+        run: docker compose up --build -d
+
+      - name: Wait for /api/health
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8770/api/health | grep -q '"ok":true'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+
+      - name: Stop compose
+        if: always()
+        run: docker compose down

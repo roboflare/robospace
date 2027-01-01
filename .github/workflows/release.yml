@@ -113,7 +113,12 @@ jobs:
           set -euo pipefail
           VERSION="${TAG_NAME#v}"
           ARCHIVE_NAME="robospace_${VERSION}_linux_x86_64.tar.gz"
-          tar -czf "$ARCHIVE_NAME" -C target/release "$BIN_NAME"
+          STAGE="robospace_${VERSION}_linux_x86_64"
+          mkdir -p "$STAGE/web"
+          cp "target/release/$BIN_NAME" "$STAGE/"
+          cp -a configs "$STAGE/"
+          cp -a web/dist "$STAGE/web/dist"
+          tar -czf "$ARCHIVE_NAME" "$STAGE"
           echo "ASSET_PATH=$ARCHIVE_NAME" >> "$GITHUB_ENV"
 
       - name: Upload release asset

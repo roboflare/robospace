@@ -40,7 +40,8 @@ const en = {
   velocity: "Velocity",
   torque: "Torque",
   owner: "Owner",
-  winding: "Winding",
+  winding: "Winding current (A)",
+  ssh: "SSH",
   emptyValue: "—",
   gamepad: "Gamepad",
   gamepadMissing:
@@ -83,7 +84,8 @@ const zh: { [K in keyof typeof en]: string } = {
   velocity: "速度",
   torque: "力矩",
   owner: "所有者",
-  winding: "绕组",
+  winding: "绕组电流 (A)",
+  ssh: "SSH",
   emptyValue: "—",
   gamepad: "手柄",
   gamepadMissing:

@@ -16,18 +16,22 @@ circuit:
       from: { module: battery, port: xt60 }
       to: { module: tri_one, port: xt60_in }
       resistance_ohm: 0.02
+      source: "lumped XT60 battery lead, 20 mOhm"
     - id: typec_5v
       kind: power
       from: { module: tri_one, port: usbc_5v }
       to: { module: rdk_x5, port: usbc_power }
       resistance_ohm: 0.02
+      source: "lumped USB Type-C 5 V lead, 20 mOhm"
     - id: rear_switch
       kind: power
       from: { module: tri_one, port: switch_tap }
       to: { module: tri_one, port: switch }
       resistance_ohm: 0.01
+      source: "tri-in-one rear switch contact, 10 mOhm"
     - id: usb_can
       kind: data
       from: { module: tri_one, port: usbc_can }
       to: { module: rdk_x5, port: usb3_1 }
+      source: "USB2CAN data lead from the tri-in-one board to RDK USB3 1"
 motion: robots/roboto_origin.yaml

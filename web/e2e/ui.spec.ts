@@ -1,3 +1,4 @@
+import net from "node:net";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const DEFAULT_URL = "http://127.0.0.1:8780";
@@ -23,6 +24,15 @@ async function apiText(page: Page, url: string): Promise<string> {
     const response = await fetch(target);
     return response.text();
   }, url);
+}
+
+async function sessionHeaders(
+  request: { get: (url: string) => Promise<{ json: () => Promise<{ token: string }> }> },
+  base: string,
+): Promise<{ "x-robospace-token": string }> {
+  const session = await request.get(`${base}/api/session`);
+  const body = await session.json();
+  return { "x-robospace-token": body.token };
 }
 
 test("default board shows the live plant, both views, and a refused power-on", async ({ page }) => {
@@ -97,6 +107,7 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuitStatus).toContainText("usb_can");
   await expect(circuitStatus).toContainText("battery_xt60");
   await expect(circuitStatus).toContainText("rear_switch");
+  await expect(circuitStatus.locator("[data-ssh]")).toContainText("ubuntu@127.0.0.1:2222");
   if (body.circuit_backend === "ngspice") {
     await expect(circuitStatus).toContainText("V");
     await expect(circuitStatus).toContainText("A");
@@ -133,6 +144,7 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(motion.locator("table")).toContainText("can1");
   await expect(motion.locator("table")).toContainText("hold");
   await expect(motion.locator("table thead")).toContainText("Position");
+  await expect(motion.locator("table thead")).toContainText("Winding current (A)");
   await expect(motion.locator("table thead")).toContainText("CAN ID");
   await expect(motion.locator("table thead")).toContainText("Master ID");
   await expect(motion.locator("table thead")).toContainText("Velocity");
@@ -216,7 +228,9 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(header.getByText("Language")).toHaveCount(0);
   await expect(panel(page, "Motion").locator(".toolbar strong")).toHaveText("Motion");
 
+  await expect(page.getByLabel("Language")).toHaveAttribute("aria-label", "Language");
   await page.getByLabel("Language").selectOption("zh");
+  await expect(page.getByLabel("语言")).toHaveAttribute("aria-label", "语言");
   await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
   await expect(header.getByRole("button", { name: "启动" })).toBeVisible();
   await expect(header.getByRole("button", { name: "暂停" })).toBeVisible();
@@ -225,6 +239,8 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(page.locator(".serial")).toContainText("串口尚无输出");
   await expect(page.locator(".circuit-status")).toContainText("轨与连线");
   await expect(page.locator(".motors thead")).toContainText("位置");
+  await expect(page.locator(".motors thead")).toContainText("绕组电流 (A)");
+  await expect(page.locator("[data-ssh]")).toContainText("SSH");
   await expect(page.locator(".gamepad")).toContainText("手柄");
   await expect(page.locator(".gamepad")).toContainText("X 使能/失能");
 
@@ -467,39 +483,52 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
   expect(deckText).toContain("typec_5v");
   expect(deckText).not.toContain("vfeed_rdk_x5");
 
+  const denied = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "nope" },
+  });
+  expect(denied.status()).toBe(401);
+  const headers = await sessionHeaders(request, DEFAULT_URL);
+
   const unknown = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "nope" },
   });
   expect(unknown.status()).toBe(400);
   expect(await unknown.text()).toContain("unknown");
 
   const serial = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "serial", command: "id\n" },
   });
   expect(serial.status()).toBe(400);
 
   const resize = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "resize", rows: 17, cols: 77 },
   });
   expect(resize.status()).toBe(400);
 
   const exec = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "exec", command: "true" },
   });
   expect(exec.status()).toBe(400);
 
   const up = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "up" },
   });
   expect(up.status()).toBe(400);
   expect(await up.text()).toContain("simulation board is missing");
 
   const down = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "down" },
   });
   expect(down.ok()).toBeTruthy();
 
   const pause = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "pause" },
   });
   expect(pause.ok()).toBeTruthy();
@@ -524,6 +553,7 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
   expect(stillPaused.t).toBe(pausedSnap.t);
 
   const resume = await request.post(`${DEFAULT_URL}/api/board`, {
+    headers,
     data: { action: "resume" },
   });
   expect(resume.ok()).toBeTruthy();
@@ -538,6 +568,7 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
     .toBe(true);
 
   const joy = await request.post(`${DEFAULT_URL}/api/joy`, {
+    headers,
     data: {
       buttons: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
       axes: [0, 0, -32767, 1200, 0, -32767],
@@ -559,6 +590,7 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
   expect(joySnap.joy.axes[3]).toBe(1200);
 
   const badJoy = await request.post(`${DEFAULT_URL}/api/joy`, {
+    headers,
     data: { buttons: [1], axes: [0] },
   });
   expect(badJoy.status()).toBe(400);
@@ -641,3 +673,127 @@ async function linkCount(page: Page, url: string): Promise<number> {
   }, url);
   return snap.links.length;
 }
+
+test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({ page }) => {
+  test.setTimeout(120_000);
+  const stubPad = () => {
+    const buttons = Array.from({ length: 17 }, (_, index) => ({
+      pressed: index === 2,
+      touched: index === 2,
+      value: index === 2 ? 1 : 0,
+    }));
+    const pad = {
+      id: "Xbox 360 Controller",
+      index: 0,
+      connected: true,
+      mapping: "standard" as const,
+      timestamp: 1,
+      axes: [0, 0, -1, 0.1, 0, -1],
+      buttons,
+      vibrationActuator: null,
+      hapticActuators: [],
+    };
+    const getGamepads = () => [pad as unknown as Gamepad];
+    Object.defineProperty(navigator, "getGamepads", {
+      configurable: true,
+      writable: true,
+      value: getGamepads,
+    });
+    Object.defineProperty(Navigator.prototype, "getGamepads", {
+      configurable: true,
+      writable: true,
+      value: getGamepads,
+    });
+  };
+  await page.addInitScript(stubPad);
+  await page.goto(DEFAULT_URL);
+  await page.evaluate(stubPad);
+  await expect(panel(page, "Motion")).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const snap = await apiJson<{ joy?: { source: string; buttons: number[] } }>(
+          page,
+          `${DEFAULT_URL}/api/snapshot`,
+        );
+        return snap.joy?.source === "page" && snap.joy.buttons[2] === 1;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  await expect(panel(page, "Motion").locator(".gamepad")).toContainText("Page is sending the pad.");
+
+  const scene = await apiJson<{ board_models?: string }>(page, `${DEFAULT_URL}/api/scene`);
+  const circuit = panel(page, "Circuit");
+  await circuit.getByRole("button", { name: "3D" }).click({ force: true });
+  const canvas = circuit.locator("canvas");
+  await expect(canvas).toBeVisible();
+  if (scene.board_models === "loaded") {
+    await expect
+      .poll(async () => canvas.getAttribute("data-board-models"))
+      .toMatch(/rdk_x5|tri_one/);
+  } else {
+    await expect(circuit.getByText("Outline only")).toBeVisible();
+  }
+
+  await circuit.getByRole("button", { name: "2D" }).click({ force: true });
+  const diagram = circuit.locator("svg");
+  const geometry = await diagram.evaluate((svg) => {
+    const boards = [...svg.querySelectorAll("rect")].map((rect) => {
+      const box = rect.getBBox();
+      return { x: box.x, y: box.y, w: box.width, h: box.height };
+    });
+    const wires = [...svg.querySelectorAll("polyline[data-wire]")].map((line) => {
+      const points = (line.getAttribute("points") ?? "")
+        .trim()
+        .split(/\s+/)
+        .map((pair) => pair.split(",").map(Number));
+      return points;
+    });
+    const labels = [...svg.querySelectorAll("text")].map((node) => {
+      const box = (node as SVGGraphicsElement).getBBox();
+      return { x: box.x, y: box.y, w: box.width, h: box.height, text: node.textContent ?? "" };
+    });
+    const inside = (x: number, y: number, box: { x: number; y: number; w: number; h: number }) =>
+      x > box.x + 1 && x < box.x + box.w - 1 && y > box.y + 1 && y < box.y + box.h - 1;
+    let crossings = 0;
+    for (const points of wires) {
+      for (let index = 1; index < points.length - 1; index += 1) {
+        const [x, y] = points[index];
+        if (boards.some((board) => board.w > 20 && inside(x, y, board))) crossings += 1;
+      }
+    }
+    let overlaps = 0;
+    for (let i = 0; i < labels.length; i += 1) {
+      for (let j = i + 1; j < labels.length; j += 1) {
+        const a = labels[i];
+        const b = labels[j];
+        if (a.w < 1 || b.w < 1) continue;
+        const hit = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        if (hit) overlaps += 1;
+      }
+    }
+    return { crossings, overlaps, wires: wires.length };
+  });
+  expect(geometry.wires).toBeGreaterThan(0);
+  expect(geometry.crossings).toBe(0);
+
+  const enable = Buffer.alloc(12);
+  enable[0] = 0;
+  enable[1] = 0;
+  enable.writeUInt16LE(1, 2);
+  enable.fill(0xff, 4, 11);
+  enable[11] = 0xfc;
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.connect(8872, "127.0.0.1", () => {
+      socket.write(enable);
+      socket.end();
+      resolve();
+    });
+    socket.on("error", reject);
+  });
+  const motion = panel(page, "Motion");
+  await expect
+    .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"))
+    .toContain("green");
+});

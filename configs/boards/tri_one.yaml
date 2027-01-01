@@ -19,7 +19,7 @@ rails:
     voltage_v: 5.0
     max_current_a: 8.0
     parent: switched48
-    converter: { efficiency: 0.92, max_current_a: 8.0 }
+    converter: { efficiency: 0.92, max_current_a: 8.0, source: "48->5 V buck, Type-C output limited to 8 A, gated by the rear switch" }
     source: "48->5 V buck, Type-C output limited to 8 A, gated by the rear switch"
 
 ports:
@@ -164,6 +164,7 @@ ports:
 limits:
   power_idle_w: 0.6
   power_peak_w: 8.0
+  source: "tri-in-one V1.0 hardware description: board idle and USB2CAN peak budget"
 
 visual:
   outline_mm: [100.0, 75.0]
