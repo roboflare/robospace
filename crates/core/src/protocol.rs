@@ -157,6 +157,7 @@ pub struct Snapshot {
     pub circuit_backend: String,
     pub can_path: String,
     pub guest: GuestPhase,
+    pub paused: bool,
     pub serial_tail: String,
     pub ssh: String,
     pub joints: Vec<JointState>,

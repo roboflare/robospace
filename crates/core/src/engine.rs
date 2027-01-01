@@ -35,6 +35,7 @@ pub struct Engine {
     warning: String,
     guest: Option<GuestProcess>,
     guest_ubuntu: bool,
+    paused: bool,
     _can_thread: Option<JoinHandle<()>>,
     imu: Arc<Mutex<([f32; 3], [f32; 3])>>,
     _imu_thread: Option<JoinHandle<()>>,
@@ -118,6 +119,7 @@ impl Engine {
             warning,
             guest: None,
             guest_ubuntu: false,
+            paused: false,
             _can_thread: can_thread,
             imu,
             _imu_thread: imu_thread,
@@ -167,20 +169,40 @@ impl Engine {
     }
 
     pub fn tick(&mut self) {
-        let rate = self.system.motion.rate_hz.max(1);
-        let physics = self.system.motion.physics_hz.max(rate);
-        let substeps = (physics / rate).max(1);
-        let dt = 1.0 / (physics as f32);
-        for _ in 0..substeps {
-            let torque = self.torques();
-            self.plant.step(&torque, dt);
-            self.t += f64::from(dt);
+        if !self.paused {
+            let rate = self.system.motion.rate_hz.max(1);
+            let physics = self.system.motion.physics_hz.max(rate);
+            let substeps = (physics / rate).max(1);
+            let dt = 1.0 / (physics as f32);
+            for _ in 0..substeps {
+                let torque = self.torques();
+                self.plant.step(&torque, dt);
+                self.t += f64::from(dt);
+            }
+            self.solve_circuit();
+            self.sync_motor_rail();
+            self.bridge.publish_feedback(
+                self.plant.positions(),
+                self.plant.velocities(),
+                self.plant.torques(),
+            );
+            let gyro = [
+                0.0,
+                self.plant.velocities().first().copied().unwrap_or(0.0),
+                0.0,
+            ];
+            *self.imu.lock().expect("imu") = (gyro, [0.0, 0.0, 9.81]);
         }
-        self.solve_circuit();
-        self.sync_motor_rail();
+        self.poll_guest();
+    }
+
+    fn poll_guest(&mut self) {
         if self.guest.as_mut().is_some_and(|guest| !guest.running()) {
             self.board_down();
         } else if let Some(guest) = self.guest.as_mut() {
+            if self.paused {
+                return;
+            }
             guest.poll_console();
             let serial = guest.serial_plain();
             let login = serial.contains("login:");
@@ -188,17 +210,6 @@ impl Engine {
             let systemd = serial.contains("systemd");
             self.guest_ubuntu |= login || ubuntu || systemd;
         }
-        self.bridge.publish_feedback(
-            self.plant.positions(),
-            self.plant.velocities(),
-            self.plant.torques(),
-        );
-        let gyro = [
-            0.0,
-            self.plant.velocities().first().copied().unwrap_or(0.0),
-            0.0,
-        ];
-        *self.imu.lock().expect("imu") = (gyro, [0.0, 0.0, 9.81]);
     }
 
     fn torques(&mut self) -> Vec<f32> {
@@ -378,6 +389,7 @@ impl Engine {
             circuit_backend: self.circuit_backend.clone(),
             can_path: self.elaborated.scene.can_path.clone(),
             guest,
+            paused: self.paused,
             serial_tail: serial,
             ssh,
             joints,
@@ -448,6 +460,12 @@ impl Engine {
             self.system.motion.bridge.joy_port,
         )?);
         self.guest_ubuntu = false;
+        if self.paused {
+            if let Err(error) = self.guest.as_mut().unwrap().pause() {
+                self.board_down();
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
@@ -456,6 +474,32 @@ impl Engine {
             guest.stop();
         }
         self.guest_ubuntu = false;
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        if self.paused {
+            return Ok(());
+        }
+        if let Some(guest) = self.guest.as_mut() {
+            if guest.running() {
+                guest.pause()?;
+            }
+        }
+        self.paused = true;
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        if !self.paused {
+            return Ok(());
+        }
+        if let Some(guest) = self.guest.as_mut() {
+            if guest.running() {
+                guest.resume()?;
+            }
+        }
+        self.paused = false;
+        Ok(())
     }
 
     pub fn board_exec(&self, command: &str) -> Result<()> {
@@ -685,6 +729,7 @@ mod tests {
             guest::set_board_root_for_test(None);
             guest::set_path_override_for_test(None);
             guest::set_firmware_override_for_test(None);
+            guest::set_kill_bin_for_test(None);
             robospace_spice::set_library_override(None);
         }
     }
@@ -1067,6 +1112,43 @@ mod tests {
         engine.board_down();
         assert!(engine.board_serial("id\n").is_err());
 
+        engine.pause().unwrap();
+        engine.pause().unwrap();
+        assert!(engine.snapshot().paused);
+        let frozen = engine.snapshot().t;
+        engine.tick();
+        assert_eq!(engine.snapshot().t, frozen);
+        engine.board_up().unwrap();
+        engine.tick();
+        assert_ne!(engine.snapshot().guest, GuestPhase::Off);
+        assert_eq!(engine.snapshot().t, frozen);
+        engine.resume().unwrap();
+        engine.resume().unwrap();
+        assert!(!engine.snapshot().paused);
+        engine.tick();
+        assert!(engine.snapshot().t > frozen);
+        engine.pause().unwrap();
+        engine.tick();
+        engine.resume().unwrap();
+        guest::set_kill_bin_for_test(Some(bin.join("missing-kill")));
+        assert!(engine.pause().is_err());
+        assert!(!engine.snapshot().paused);
+        engine.board_down();
+        engine.pause().unwrap();
+        guest::set_kill_bin_for_test(Some(bin.join("missing-kill")));
+        assert!(engine.board_up().is_err());
+        assert_eq!(engine.snapshot().guest, GuestPhase::Off);
+        guest::set_kill_bin_for_test(None);
+        engine.board_up().unwrap();
+        engine.resume().unwrap();
+        engine.pause().unwrap();
+        guest::set_kill_bin_for_test(Some(bin.join("missing-kill")));
+        assert!(engine.resume().is_err());
+        assert!(engine.snapshot().paused);
+        guest::set_kill_bin_for_test(None);
+        engine.resume().unwrap();
+        engine.board_down();
+
         for board in &mut engine.system.boards {
             board.guest = None;
         }
@@ -1124,7 +1206,18 @@ mod tests {
         engine.board_up().unwrap();
         engine.board_serial("id\n").ok();
         std::thread::sleep(Duration::from_millis(80));
+        engine.pause().unwrap();
+        engine.resume().unwrap();
         engine.tick();
         assert_eq!(engine.snapshot().guest, GuestPhase::Off);
+        engine.pause().unwrap();
+        engine.tick();
+        engine.resume().unwrap();
+        engine.board_up().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        engine.pause().unwrap();
+        engine.tick();
+        assert_eq!(engine.snapshot().guest, GuestPhase::Off);
+        engine.resume().unwrap();
     }
 }

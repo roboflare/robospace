@@ -205,7 +205,7 @@ sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-i
 
 ### 2. 网页
 
-网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可在 English 和中文之间切换，选择记在浏览器里。构建一次后由 `serve` 托管：
+网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可在 English 和中文之间切换，选择记在浏览器里。启动和关闭控制仿真板。暂停会停住电路时间、运动和客人机；继续从暂停处接着跑。构建一次后由 `serve` 托管：
 
 ```bash
 npm --prefix web install
@@ -362,10 +362,10 @@ axum 托管界面和这些路由：
 |---|---|
 | `GET /api/health` | 存活探针。 |
 | `GET /api/scene` | 板卡、接插件、机器人和 CAN 映射。 |
-| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段。 |
+| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段和暂停标志。 |
 | `GET /api/deck` | 展开后的 SPICE 网表。 |
 | `GET /api/stream` | WebSocket 快照流，约 30 Hz。 |
-| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口。 |
+| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口，以及植物模型和客人机的 `pause` / `resume`。 |
 | `POST /api/joy` | 页面 Gamepad API 上报的一帧 Xbox 手柄。 |
 | `GET /api/assets/{*path}` | 缓存中的网格、MJCF、URDF 和 PCB STEP。 |
 

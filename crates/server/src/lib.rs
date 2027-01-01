@@ -24,6 +24,8 @@ use robospace_core::{Engine, Scene, Snapshot};
 enum Job {
     Up(Sender<std::result::Result<(), String>>),
     Down(Sender<std::result::Result<(), String>>),
+    Pause(Sender<std::result::Result<(), String>>),
+    Resume(Sender<std::result::Result<(), String>>),
     Exec(String, Sender<std::result::Result<(), String>>),
     Serial(String, Sender<std::result::Result<(), String>>),
 }
@@ -151,38 +153,50 @@ fn engine_loop(
     scene: Arc<Mutex<Scene>>,
     period: Duration,
 ) {
+    let publish = |engine: &Engine| {
+        *snapshot.lock().expect("snapshot") = engine.snapshot();
+        *scene.lock().expect("scene") = engine.scene();
+    };
     loop {
         if ENGINE_STOP.load(Ordering::Relaxed) {
             break;
         }
         match jobs.recv_timeout(period) {
             Ok(Job::Up(reply)) => {
-                let _ = reply.send(engine.board_up().map_err(|error| error.to_string()));
+                let result = job_status(engine.board_up());
+                publish(&engine);
+                let _ = reply.send(result);
             }
             Ok(Job::Down(reply)) => {
                 engine.board_down();
+                publish(&engine);
                 let _ = reply.send(Ok(()));
             }
+            Ok(Job::Pause(reply)) => {
+                let result = job_status(engine.pause());
+                publish(&engine);
+                let _ = reply.send(result);
+            }
+            Ok(Job::Resume(reply)) => {
+                let result = job_status(engine.resume());
+                publish(&engine);
+                let _ = reply.send(result);
+            }
             Ok(Job::Exec(command, reply)) => {
-                let _ = reply.send(
-                    engine
-                        .board_exec(&command)
-                        .map_err(|error| error.to_string()),
-                );
+                let result = job_status(engine.board_exec(&command));
+                publish(&engine);
+                let _ = reply.send(result);
             }
             Ok(Job::Serial(data, reply)) => {
-                let _ = reply.send(
-                    engine
-                        .board_serial(&data)
-                        .map_err(|error| error.to_string()),
-                );
+                let result = job_status(engine.board_serial(&data));
+                publish(&engine);
+                let _ = reply.send(result);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         engine.tick();
-        *snapshot.lock().expect("snapshot") = engine.snapshot();
-        *scene.lock().expect("scene") = engine.scene();
+        publish(&engine);
     }
 }
 
@@ -232,6 +246,8 @@ async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> im
     let job = match body.action.as_str() {
         "up" => Job::Up(tx),
         "down" => Job::Down(tx),
+        "pause" => Job::Pause(tx),
+        "resume" => Job::Resume(tx),
         "exec" => Job::Exec(body.command, tx),
         "serial" => Job::Serial(body.command, tx),
         other => {
@@ -264,6 +280,10 @@ async fn joy(State(state): State<AppState>, Json(body): Json<JoyBody>) -> impl I
     };
     state.hub.joy.inject(frame);
     (StatusCode::OK, "ok".into())
+}
+
+fn job_status(result: robospace_core::Result<()>) -> std::result::Result<(), String> {
+    result.map_err(|error| error.to_string())
 }
 
 fn board_status(
@@ -487,6 +507,21 @@ mod tests {
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"down\"}",
         );
         assert!(down.contains("200"), "{down}");
+        let pause = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"action\":\"pause\"}",
+        );
+        assert!(pause.contains("200"), "{pause}");
+        let paused = exchange(
+            address,
+            "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(paused.contains("\"paused\":true"), "{paused}");
+        let resume = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"action\":\"resume\"}",
+        );
+        assert!(resume.contains("200"), "{resume}");
         let exec = exchange(
             address,
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"action\":\"exec\",\"command\":\"true\"}",

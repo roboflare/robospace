@@ -114,6 +114,7 @@ export interface Snapshot {
   circuit_backend: string;
   can_path: string;
   guest: "off" | "booting" | "ubuntu" | "motion";
+  paused?: boolean;
   serial_tail: string;
   ssh: string;
   joints: JointState[];

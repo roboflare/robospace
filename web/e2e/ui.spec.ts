@@ -156,12 +156,28 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(page.locator(".serial")).toContainText("No serial output yet");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Start" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect(header.getByRole("button", { name: "Stop" })).toHaveCount(0);
 
-  await header.getByRole("button", { name: "Start guest board" }).click({ force: true });
+  await header.getByRole("button", { name: "Start" }).click({ force: true });
   await expect(page.locator(".serial")).toContainText("simulation board is missing");
-  await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Start" })).toBeVisible();
+
+  await header.getByRole("button", { name: "Pause" }).click({ force: true });
+  await expect(header.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect
+    .poll(async () => (await apiJson<{ paused: boolean }>(page, `${DEFAULT_URL}/api/snapshot`)).paused)
+    .toBe(true);
+  const pausedAt = (await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t;
+  await page.waitForTimeout(200);
+  expect((await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t).toBe(pausedAt);
+
+  await header.getByRole("button", { name: "Resume" }).click({ force: true });
+  await expect(header.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect
+    .poll(async () => (await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t)
+    .toBeGreaterThan(pausedAt);
   expect(errors).toEqual([]);
 });
 
@@ -195,13 +211,15 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await page.goto(DEFAULT_URL);
   const header = page.locator("header");
   await expect(panel(page, "Circuit").locator(".toolbar strong")).toHaveText("Circuit");
-  await expect(header.getByRole("button", { name: "Start guest board" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Start" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect(header.getByText("Language")).toHaveCount(0);
   await expect(panel(page, "Motion").locator(".toolbar strong")).toHaveText("Motion");
 
   await page.getByLabel("Language").selectOption("zh");
   await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
-  await expect(header.getByRole("button", { name: "启动仿真板" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "启动" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "暂停" })).toBeVisible();
   await expect(header.getByText("语言")).toHaveCount(0);
   await expect(page.locator("section").nth(1).locator(".toolbar strong")).toHaveText("运动");
   await expect(page.locator(".serial")).toContainText("串口尚无输出");
@@ -475,6 +493,44 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
     data: { action: "down" },
   });
   expect(down.ok()).toBeTruthy();
+
+  const pause = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "pause" },
+  });
+  expect(pause.ok()).toBeTruthy();
+  await expect
+    .poll(async () => {
+      const snap = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+        paused: boolean;
+        t: number;
+      };
+      return snap.paused;
+    })
+    .toBe(true);
+  const pausedSnap = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+    t: number;
+  };
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const stillPaused = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+    t: number;
+    paused: boolean;
+  };
+  expect(stillPaused.paused).toBeTruthy();
+  expect(stillPaused.t).toBe(pausedSnap.t);
+
+  const resume = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "resume" },
+  });
+  expect(resume.ok()).toBeTruthy();
+  await expect
+    .poll(async () => {
+      const snap = (await (await request.get(`${DEFAULT_URL}/api/snapshot`)).json()) as {
+        paused: boolean;
+        t: number;
+      };
+      return !snap.paused && snap.t > pausedSnap.t;
+    })
+    .toBe(true);
 
   const joy = await request.post(`${DEFAULT_URL}/api/joy`, {
     data: {

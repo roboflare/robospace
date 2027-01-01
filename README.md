@@ -205,7 +205,7 @@ sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-i
 
 ### 2. Web UI
 
-The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace on the left, and a language menu switches between English and 中文. The browser keeps that choice. Build it once so `serve` can host it:
+The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace on the left, and a language menu switches between English and 中文. The browser keeps that choice. Start and Stop control the guest. Pause freezes circuit time, motion and the guest; Resume continues from that instant. Build it once so `serve` can host it:
 
 ```bash
 npm --prefix web install
@@ -362,10 +362,10 @@ axum serves the UI and these routes:
 |---|---|
 | `GET /api/health` | Liveness. |
 | `GET /api/scene` | Boards, connectors, robot and CAN map. |
-| `GET /api/snapshot` | Latest joints, rails, currents, guest phase. |
+| `GET /api/snapshot` | Latest joints, rails, currents, guest phase and pause flag. |
 | `GET /api/deck` | Elaborated SPICE deck. |
 | `GET /api/stream` | WebSocket snapshot stream, about 30 Hz. |
-| `POST /api/board` | Guest `up` / `down` / `exec` / serial. |
+| `POST /api/board` | Guest `up` / `down` / `exec` / serial, plus `pause` / `resume` for the plant and the guest. |
 | `POST /api/joy` | One Xbox pad frame from the page Gamepad API. |
 | `GET /api/assets/{*path}` | Cached meshes, MJCF, URDF and PCB STEP. |
 

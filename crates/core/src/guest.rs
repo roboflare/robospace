@@ -28,6 +28,7 @@ thread_local! {
     static PATH_OVERRIDE: RefCell<Option<OsString>> = const { RefCell::new(None) };
     static FIRMWARE_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static IMAGE_URL_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static KILL_OVERRIDE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 static PATH_GLOBAL: Mutex<Option<OsString>> = Mutex::new(None);
@@ -57,6 +58,29 @@ pub fn set_firmware_override_for_test(path: Option<PathBuf>) {
 
 pub fn set_image_url_for_test(url: Option<String>) {
     IMAGE_URL_OVERRIDE.with(|slot| *slot.borrow_mut() = url);
+}
+
+pub fn set_kill_bin_for_test(path: Option<PathBuf>) {
+    KILL_OVERRIDE.with(|slot| *slot.borrow_mut() = path);
+}
+
+fn kill_bin() -> PathBuf {
+    KILL_OVERRIDE
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| PathBuf::from("/bin/kill"))
+}
+
+fn signal_pid(pid: u32, stop: bool) -> Result<()> {
+    let flag = if stop { "-STOP" } else { "-CONT" };
+    let status = Command::new(kill_bin())
+        .args([flag, &pid.to_string()])
+        .status()
+        .map_err(|error| Error::Board(format!("guest signal: {error}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Board(format!("guest signal {flag} failed")))
+    }
 }
 
 pub fn home_from(home: Option<OsString>) -> PathBuf {
@@ -389,6 +413,14 @@ impl GuestProcess {
 
     pub fn running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        signal_pid(self.child.id(), true)
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        signal_pid(self.child.id(), false)
     }
 
     pub fn serial_tail(&self) -> String {
@@ -731,6 +763,7 @@ mod tests {
             set_path_override_global_for_test(None);
             set_firmware_override_for_test(None);
             set_image_url_for_test(None);
+            set_kill_bin_for_test(None);
         }
     }
 
@@ -1041,6 +1074,11 @@ mod tests {
         assert!(meta.contains("instance-id: rdk-x5-"));
         assert!(!meta.contains("instance-id: rdk-x5\n"));
         assert!(process.running());
+        process.pause().unwrap();
+        process.pause().unwrap();
+        assert!(process.running());
+        process.resume().unwrap();
+        process.resume().unwrap();
         thread::sleep(std::time::Duration::from_millis(100));
         let tail = process.serial_tail();
         assert!(tail.contains('x'), "serial length {}", tail.len());
@@ -1062,6 +1100,23 @@ mod tests {
         assert!(process.write_serial("x").is_err());
         assert!(!process.running());
         drop(process);
+
+        set_kill_bin_for_test(Some(bin.join("missing-kill")));
+        let mut paused = GuestProcess::spawn(&config, 8772, 8773, 8774).unwrap();
+        assert!(paused
+            .pause()
+            .unwrap_err()
+            .to_string()
+            .contains("guest signal"));
+        executable(&bin, "kill-fail", "#!/bin/sh\nexit 1\n");
+        set_kill_bin_for_test(Some(bin.join("kill-fail")));
+        assert!(paused
+            .resume()
+            .unwrap_err()
+            .to_string()
+            .contains("guest signal"));
+        set_kill_bin_for_test(None);
+        paused.stop();
 
         assert!(GuestProcess::spawn(&config, 1, 2, 3).is_ok());
         ssh_exec(&config, "true").unwrap();

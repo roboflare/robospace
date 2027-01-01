@@ -273,6 +273,7 @@ function chooseLocale(event: Event) {
 }
 
 const guestOn = computed(() => (snap.value?.guest ?? "off") !== "off");
+const paused = computed(() => snap.value?.paused === true);
 
 const serialLive = computed(
   () => !notice.value && (snap.value?.guest ?? "off") !== "off",
@@ -313,7 +314,7 @@ async function sendSerial(data: string) {
   });
 }
 
-async function board(action: "up" | "down") {
+async function board(action: "up" | "down" | "pause" | "resume") {
   const response = await fetch("/api/board", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -325,6 +326,10 @@ async function board(action: "up" | "down") {
 
 async function toggleBoard() {
   await board(guestOn.value ? "down" : "up");
+}
+
+async function togglePause() {
+  await board(paused.value ? "resume" : "pause");
 }
 
 function pressed(pad: Gamepad, index: number): number {
@@ -475,9 +480,14 @@ onUnmounted(() => {
         <option v-for="item in localeNames" :key="item.id" :value="item.id">{{ item.label }}</option>
       </select>
     </label>
-    <button :class="{ active: guestOn }" @click="toggleBoard">
-      {{ guestOn ? t("stopBoard") : t("startBoard") }}
-    </button>
+    <span class="controls">
+      <button :class="{ active: guestOn }" @click="toggleBoard">
+        {{ guestOn ? t("stopBoard") : t("startBoard") }}
+      </button>
+      <button :class="{ active: paused }" @click="togglePause">
+        {{ paused ? t("resumeBoard") : t("pauseBoard") }}
+      </button>
+    </span>
   </header>
   <main>
     <section>
