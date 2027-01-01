@@ -1,6 +1,6 @@
 # AGENTS.md
 
-工程入口。用户文档是 [README.md](README.md) 与 [README_cn.md](README_cn.md)，需求在 [requirements.md](requirements.md)，清单在 [task.md](task.md)，已交付能力在 [releasenotes.md](releasenotes.md) 与 [releasenotes_cn.md](releasenotes_cn.md)。架构图是 `arch.png` / `arch_cn.png`，数据流图是 `dataflow.png` / `dataflow_cn.png`。
+工程入口。用户文档是 [README.md](README.md) 与 [README_cn.md](README_cn.md)，需求在 [requirements.md](requirements.md)，清单在 [task.md](task.md)，已交付能力在 [releasenotes.md](releasenotes.md) 与 [releasenotes_cn.md](releasenotes_cn.md)。架构图是 `arch.png` / `arch_cn.png`，数据流图是 `dataflow.png` / `dataflow_cn.png`，网页截图在 `screenshots/`。
 
 ## 布局
 
@@ -19,6 +19,7 @@
 | `crates/app` | `robospace` 二进制：`run` / `serve` / `doctor` / `elaborate` / `assets fetch` / `board fetch\|up\|exec` |
 | `crates/desktop` | Tauri 桌面壳，`robospace-desktop`。窗口打开本机 axum |
 | `web/` | Vue 3 + Three.js。Playwright e2e 在 `web/e2e/` |
+| `screenshots/` | 网页界面截图 |
 | `Dockerfile` / `docker-compose.yml` | 多阶段镜像：Vue、`robospace serve`、libngspice、MuJoCo、QEMU 客人机。网格、STEP 和 Ubuntu 镜像留在缓存卷 |
 | `.github/workflows/ci.yml` | fmt、clippy、串行单测、行覆盖率 100%、Web 构建、Playwright e2e、Linux 桌面编译 |
 | `.github/workflows/release.yml` | CLI 归档、桌面安装包、DockerHub / GHCR / Quay linux/amd64 镜像 |

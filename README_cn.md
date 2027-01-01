@@ -22,6 +22,7 @@
 
 - [✨ 功能](#-功能)
 - [🏗️ 架构](#-架构)
+- [📸 截图](#-截图)
 - [🧩 模块](#-模块)
 - [🚀 快速开始](#-快速开始)
 
@@ -86,6 +87,29 @@
 ![robospace 数据流](./dataflow_cn.png)
 
 YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 📸 截图
+
+网页把实时电路、ROBOTO ORIGIN、轨电压、电机状态和 Ubuntu 控制台放在同一页：
+
+![robospace 网页 —— 默认总览](screenshots/01_Web_overview.png)
+
+<details>
+<summary><kbd>全部 5 个网页视图 · screenshots/</kbd></summary>
+
+| # | 视图 | PNG |
+| --- | --- | --- |
+| 01 | 默认总览：电路 2D、运动 3D、客人机控制台 | [PNG](screenshots/01_Web_overview.png) |
+| 02 | 电路 3D，官方 PCB 模型 | [PNG](screenshots/02_Web_circuit_3d.png) |
+| 03 | 运动 2D | [PNG](screenshots/03_Web_motion_2d.png) |
+| 04 | 中文界面 | [PNG](screenshots/04_Web_zh.png) |
+| 05 | 背面开关断开：5 V 和 XT30 为 0 V | [PNG](screenshots/05_Web_switch_open.png) |
+
+</details>
+
+所有截图位于 [`screenshots/`](screenshots/)，是 `robospace serve` 的 1440×900 Chromium 截图。01–04 使用默认网表，需先执行 `assets fetch roboto-origin`、`assets fetch boards` 和 `board up`。05 使用 [`configs/examples/tri_one_switch_open.yaml`](configs/examples/tri_one_switch_open.yaml)。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -387,6 +411,7 @@ axum 托管界面和这些路由：
 |---|---|
 | [`README.md`](./README.md) | 英文页。 |
 | [`README_cn.md`](./README_cn.md) | 简体中文页。 |
+| [`screenshots/`](./screenshots/) | 网页截图。 |
 | [`AGENTS.md`](./AGENTS.md) | 工程入口、布局与约定。 |
 | [`requirements.md`](./requirements.md) | 功能需求与验收。 |
 | [`task.md`](./task.md) | 实施清单。 |

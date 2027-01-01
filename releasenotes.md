@@ -89,6 +89,7 @@ Changes after `v0.2.0`, including the current tree:
 - Brand the header as RoboSpace. Toggle guest start and stop with one button.
 - Keep the serial log pinned to the latest boot output. After login, open an Ubuntu TTY on that console, with copy, paste, and ordinary shell commands.
 - Add architecture and data-flow diagrams.
+- Add web UI screenshots in `screenshots/`.
 - Ship a compose image for `serve`, ngspice, MuJoCo, and the QEMU guest.
 - Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and linux/amd64 images.
 - Publish Linux CLI archives and the Ubuntu `.deb` from the release workflow.

@@ -22,6 +22,7 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 
 - [✨ Features](#-features)
 - [🏗️ Architecture](#-architecture)
+- [📸 Screenshots](#-screenshots)
 - [🧩 Modules](#-modules)
 - [🚀 Quick start](#-quick-start)
 
@@ -86,6 +87,29 @@ A run starts from system YAML, elaborates the SPICE deck and CAN maps, then tick
 ![robospace data flow](./dataflow.png)
 
 YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, CAN0–CAN3, `/dev/ttyUSB0` and a virtual Xbox pad; ROS 2, ONNX, `joy_node` and inference stay there. Gamepad frames come from the page Gamepad API or from host `/dev/input/js*`, enter the host joy bridge on TCP 8774, and reach the guest pad. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame after enable and sets owner `board`. The 3D view shows each motor LED from the Damiao ERR nibble. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, emits HIPNUC HI81, and sends the current pad frame. The snapshot carries joints, rails, link currents, guest phase, serial tail, SSH and gamepad state, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table, the serial console and the pad status. CLI `run` prints a JSON summary after the requested duration. CAN0 is the left leg, CAN1 the right leg and waist, CAN2 the left arm, CAN3 the right arm. Master ID = CAN ID + 16.
+
+<p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
+
+## 📸 Screenshots
+
+The web UI shows the live circuit, ROBOTO ORIGIN, rail voltages, motor state and the Ubuntu console on one page:
+
+![robospace web UI — default overview](screenshots/01_Web_overview.png)
+
+<details>
+<summary><kbd>All 5 web views · screenshots/</kbd></summary>
+
+| # | View | PNG |
+| --- | --- | --- |
+| 01 | Default overview: circuit 2D, motion 3D, guest console | [PNG](screenshots/01_Web_overview.png) |
+| 02 | Circuit 3D with the official PCB models | [PNG](screenshots/02_Web_circuit_3d.png) |
+| 03 | Motion 2D | [PNG](screenshots/03_Web_motion_2d.png) |
+| 04 | Chinese UI | [PNG](screenshots/04_Web_zh.png) |
+| 05 | Rear switch open: 5 V and XT30 at 0 V | [PNG](screenshots/05_Web_switch_open.png) |
+
+</details>
+
+All captures live in [`screenshots/`](screenshots/). They are 1440×900 Chromium screenshots of `robospace serve`. Views 01–04 use the default deck after `assets fetch roboto-origin`, `assets fetch boards` and `board up`. View 05 uses [`configs/examples/tri_one_switch_open.yaml`](configs/examples/tri_one_switch_open.yaml).
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -387,6 +411,7 @@ axum serves the UI and these routes:
 |---|---|
 | [`README.md`](./README.md) | English page. |
 | [`README_cn.md`](./README_cn.md) | Simplified Chinese page. |
+| [`screenshots/`](./screenshots/) | Web UI captures. |
 | [`AGENTS.md`](./AGENTS.md) | Engineering entry, layout and conventions. |
 | [`requirements.md`](./requirements.md) | Functional requirements and acceptance. |
 | [`task.md`](./task.md) | Implementation checklist. |

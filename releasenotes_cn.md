@@ -89,6 +89,7 @@ docker compose up --build
 - 页头改为 RoboSpace。用一个按钮切换仿真板启动和关闭。
 - 串口日志跟随最新启动输出。登录后，该控制台进入 Ubuntu TTY，支持复制、粘贴和常规 shell 命令。
 - 增加架构图和数据流图。
+- 在 `screenshots/` 增加网页截图。
 - 提供 compose 镜像，用于 `serve`、ngspice、MuJoCo 和 QEMU 客人机。
 - 增加 CI：串行单测、行覆盖率 100% 门禁、Playwright e2e、桌面编译。增加发布流水线：CLI 归档、桌面安装包、linux/amd64 镜像。
 - 发布流水线发布 Linux CLI 归档和 Ubuntu `.deb`。

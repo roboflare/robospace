@@ -1,6 +1,6 @@
 # requirements.md
 
-robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X5 Ubuntu 上运行 ROBOTO ORIGIN 运动程序。用户文档是 [README.md](README.md) 与 [README_cn.md](README_cn.md)，清单在 [task.md](task.md)。
+robospace 需求。范围是电路仿真、MuJoCo 运动，以及在仿真 RDK X5 Ubuntu 上运行 ROBOTO ORIGIN 运动程序。用户文档是 [README.md](README.md) 与 [README_cn.md](README_cn.md)，清单在 [task.md](task.md)。网页截图在 [`screenshots/`](screenshots/)。
 
 ## 工程约定
 
