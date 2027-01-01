@@ -2,10 +2,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
+export type SerialSize = { cols: number; rows: number };
+
 export type SerialTerm = {
   apply(raw: string, live: boolean): void;
   focus(): void;
-  fit(): void;
+  fit(): SerialSize;
   dispose(): void;
 };
 
@@ -44,6 +46,7 @@ export function mountSerial(
   host: HTMLElement,
   send: (data: string) => void,
   live: () => boolean,
+  resized?: (size: SerialSize) => void,
 ): SerialTerm {
   const term = new Terminal({
     convertEol: true,
@@ -122,10 +125,16 @@ export function mountSerial(
   };
   host.addEventListener("contextmenu", onContextMenu);
 
-  const observer = new ResizeObserver(() => {
+  const reportSize = () => {
     fitAddon.fit();
+    resized?.({ cols: term.cols, rows: term.rows });
+  };
+
+  const observer = new ResizeObserver(() => {
+    reportSize();
   });
   observer.observe(host);
+  reportSize();
 
   return {
     apply(raw: string, isLive: boolean) {
@@ -152,6 +161,7 @@ export function mountSerial(
     },
     fit() {
       fitAddon.fit();
+      return { cols: term.cols, rows: term.rows };
     },
     dispose() {
       observer.disconnect();

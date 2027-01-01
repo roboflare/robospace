@@ -198,7 +198,7 @@ robospace board exec -- ./tools/start_robot.sh rpo default
 cargo run -p robospace-desktop
 ```
 
-> `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY。点一下该区域即可打字，Ctrl+V 或 Ctrl+Shift+V 粘贴，选中后 Ctrl+Shift+C 复制，并可运行 `ls`、`cd`、Tab 补全、方向键历史和 Ctrl+C 等常规命令。也可以在这个 shell 里启动运动程序。
+> `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY。点一下该区域即可打字，Ctrl+V 或 Ctrl+Shift+V 粘贴，选中后 Ctrl+Shift+C 复制，并可运行 `ls`、`cd`、Tab 补全、方向键历史和 Ctrl+C 等常规命令。页面把客人机串口 TTY 设成控制台的行列数，因此 `vi` 这类全屏编辑器会在可见区域里画出文件。也可以在这个 shell 里启动运动程序。
 >
 > 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。
 
@@ -374,7 +374,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。客人机关闭 unattended-upgrades，因此用 `apt` 装包的步骤与真 RDK X5 相同。客人机启动时写入 ROS 2 Humble 源，`ros-humble-joy` 这类软件包可以直接用 `apt` 安装。Start 会停掉仍占着云镜像的残留 QEMU，因此 `serve` 被杀掉之后，`qemu-img info` 仍能打开该 qcow2。
+客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。页面把该 TTY 设成控制台尺寸，因此 `vi` 会在可见区域里显示文件。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。客人机关闭 unattended-upgrades，因此用 `apt` 装包的步骤与真 RDK X5 相同。客人机启动时写入 ROS 2 Humble 源，`ros-humble-joy` 这类软件包可以直接用 `apt` 安装。Start 会停掉仍占着云镜像的残留 QEMU，因此 `serve` 被杀掉之后，`qemu-img info` 仍能打开该 qcow2。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -389,7 +389,7 @@ axum 托管界面和这些路由：
 | `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段和暂停标志。 |
 | `GET /api/deck` | 展开后的 SPICE 网表。 |
 | `GET /api/stream` | WebSocket 快照流，约 30 Hz。 |
-| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口，以及植物模型和客人机的 `pause` / `resume`。 |
+| `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口 / resize，以及植物模型和客人机的 `pause` / `resume`。 |
 | `POST /api/joy` | 页面 Gamepad API 上报的一帧 Xbox 手柄。 |
 | `GET /api/assets/{*path}` | 缓存中的网格、MJCF、URDF 和 PCB STEP。 |
 

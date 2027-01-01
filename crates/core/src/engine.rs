@@ -520,6 +520,22 @@ impl Engine {
         guest.write_serial(data)
     }
 
+    pub fn resize_target(&self) -> Result<crate::model::GuestConfig> {
+        if self.guest.is_none() {
+            return Err(Error::Board("guest Ubuntu is off".into()));
+        }
+        self.system
+            .boards
+            .iter()
+            .find_map(|board| board.guest.clone())
+            .ok_or_else(|| Error::Board("no board defines a guest Ubuntu".into()))
+    }
+
+    pub fn board_resize(&self, rows: u16, cols: u16) -> Result<()> {
+        let guest = self.resize_target()?;
+        guest::resize_serial(&guest, rows, cols)
+    }
+
     pub fn rate_hz(&self) -> u32 {
         self.system.motion.rate_hz
     }
@@ -1087,6 +1103,25 @@ mod tests {
             booted.serial_tail
         );
         engine.board_serial("pwd\n").unwrap();
+        engine.board_resize(17, 77).unwrap();
+        assert!(engine.board_resize(1, 77).is_err());
+        let saved_guests: Vec<_> = engine
+            .system
+            .boards
+            .iter()
+            .map(|board| board.guest.clone())
+            .collect();
+        for board in &mut engine.system.boards {
+            board.guest = None;
+        }
+        assert!(engine
+            .resize_target()
+            .unwrap_err()
+            .to_string()
+            .contains("no board"));
+        for (board, guest) in engine.system.boards.iter_mut().zip(saved_guests) {
+            board.guest = guest;
+        }
         std::thread::sleep(Duration::from_millis(80));
         engine.tick();
         assert!(
@@ -1108,9 +1143,12 @@ mod tests {
         engine.board_exec("true").unwrap();
         std::fs::write(bin.join("ssh-code"), b"1\n").unwrap();
         assert!(engine.board_exec("false").is_err());
+        assert!(engine.board_resize(17, 77).is_err());
         engine.board_down();
         engine.board_down();
         assert!(engine.board_serial("id\n").is_err());
+        assert!(engine.board_resize(17, 77).is_err());
+        assert!(engine.resize_target().is_err());
 
         engine.pause().unwrap();
         engine.pause().unwrap();
@@ -1154,6 +1192,7 @@ mod tests {
         }
         assert!(engine.board_up().is_err());
         assert!(engine.board_exec("true").is_err());
+        assert!(engine.resize_target().is_err());
     }
 
     #[test]

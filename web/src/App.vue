@@ -26,6 +26,9 @@ let serialTerm: SerialTerm | null = null;
 let frame = 0;
 let joyTimer = 0;
 let padWasPresent = false;
+let serialSizeTimer = 0;
+let serialSizeSent = "";
+let serialSizePending = "";
 
 async function loadScene() {
   const response = await fetch("/api/scene");
@@ -301,9 +304,22 @@ watch(
     if (phase === "ubuntu" || phase === "motion") {
       await nextTick();
       serialTerm?.focus();
+      const size = serialTerm?.fit();
+      if (size) queueSerialSize(size.cols, size.rows);
     }
   },
 );
+
+watch(serialLive, (live) => {
+  if (!live) {
+    serialSizeSent = "";
+    serialSizePending = "";
+    window.clearTimeout(serialSizeTimer);
+    return;
+  }
+  const size = serialTerm?.fit();
+  if (size) queueSerialSize(size.cols, size.rows);
+});
 
 async function sendSerial(data: string) {
   if (!serialLive.value || !data) return;
@@ -312,6 +328,35 @@ async function sendSerial(data: string) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "serial", command: data }),
   });
+}
+
+function queueSerialSize(cols: number, rows: number) {
+  if (!serialLive.value || cols < 2 || rows < 2) return;
+  const key = `${cols}x${rows}`;
+  if (key === serialSizeSent) return;
+  serialSizePending = key;
+  window.clearTimeout(serialSizeTimer);
+  serialSizeTimer = window.setTimeout(() => {
+    void sendSerialSize(cols, rows, key);
+  }, 200);
+}
+
+async function sendSerialSize(cols: number, rows: number, key: string) {
+  if (!serialLive.value || serialSizePending !== key) return;
+  const response = await fetch("/api/board", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "resize", rows, cols }),
+  });
+  if (response.ok) {
+    serialSizeSent = key;
+    return;
+  }
+  if (serialLive.value && serialSizePending === key) {
+    serialSizeTimer = window.setTimeout(() => {
+      void sendSerialSize(cols, rows, key);
+    }, 2000);
+  }
 }
 
 async function board(action: "up" | "down" | "pause" | "resume") {
@@ -444,6 +489,9 @@ onMounted(async () => {
         void sendSerial(data);
       },
       () => serialLive.value,
+      (size) => {
+        queueSerialSize(size.cols, size.rows);
+      },
     );
     syncSerial();
   }
@@ -457,6 +505,7 @@ onUnmounted(() => {
   cancelAnimationFrame(frame);
   window.clearInterval(joyTimer);
   window.clearTimeout(reconnect);
+  window.clearTimeout(serialSizeTimer);
   if (socket) {
     socket.onclose = null;
     socket.close();

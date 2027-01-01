@@ -751,6 +751,20 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Match the guest serial TTY to the page console so full-screen tools such as
+/// `vi` draw inside the visible rows and columns.
+pub fn resize_serial(guest: &GuestConfig, rows: u16, cols: u16) -> Result<()> {
+    if !(2..=240).contains(&rows) || !(2..=240).contains(&cols) {
+        return Err(Error::Board(
+            "serial size needs 2 to 240 rows and columns".into(),
+        ));
+    }
+    ssh_exec(
+        guest,
+        &format!("stty -F /dev/ttyAMA0 rows {rows} cols {cols}"),
+    )
+}
+
 pub fn ssh_exec(guest: &GuestConfig, command: &str) -> Result<()> {
     let ssh = tool("ssh")?;
     let status = Command::new(&ssh)
@@ -944,6 +958,7 @@ mod tests {
         let script = include_str!("../../../configs/guest/bootstrap.sh");
         assert!(script.contains("stty -F"));
         assert!(script.contains("rows 32 cols 120"));
+        assert!(script.contains("Leave a size the page already applied"));
         assert!(script.contains("http.version HTTP/1.1"));
         assert!(script.contains("/etc/gitconfig"));
         assert!(script.contains("TMPDIR=/dev/shm"));
@@ -1216,8 +1231,21 @@ mod tests {
 
         assert!(GuestProcess::spawn(&config, 1, 2, 3).is_ok());
         ssh_exec(&config, "true").unwrap();
+        fs::write(bin.join("ssh-code"), b"0\n").unwrap();
+        resize_serial(&config, 17, 77).unwrap();
+        assert!(resize_serial(&config, 1, 77)
+            .unwrap_err()
+            .to_string()
+            .contains("serial size"));
+        assert!(resize_serial(&config, 17, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("serial size"));
+        assert!(resize_serial(&config, 241, 77).is_err());
+        assert!(resize_serial(&config, 17, 241).is_err());
         fs::write(bin.join("ssh-code"), b"1\n").unwrap();
         assert!(ssh_exec(&config, "false").is_err());
+        assert!(resize_serial(&config, 17, 77).is_err());
 
         let ssh = bin.join("ssh");
         fs::write(&ssh, b"not a program").unwrap();

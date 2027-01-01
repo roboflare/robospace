@@ -478,6 +478,11 @@ test("HTTP APIs expose the deck, snapshot, scene, and refused board commands", a
   });
   expect(serial.status()).toBe(400);
 
+  const resize = await request.post(`${DEFAULT_URL}/api/board`, {
+    data: { action: "resize", rows: 17, cols: 77 },
+  });
+  expect(resize.status()).toBe(400);
+
   const exec = await request.post(`${DEFAULT_URL}/api/board`, {
     data: { action: "exec", command: "true" },
   });

@@ -28,6 +28,7 @@ enum Job {
     Resume(Sender<std::result::Result<(), String>>),
     Exec(String, Sender<std::result::Result<(), String>>),
     Serial(String, Sender<std::result::Result<(), String>>),
+    Resize(u16, u16, Sender<std::result::Result<(), String>>),
 }
 
 struct Hub {
@@ -192,6 +193,13 @@ fn engine_loop(
                 publish(&engine);
                 let _ = reply.send(result);
             }
+            Ok(Job::Resize(rows, cols, reply)) => {
+                // SSH can take seconds; keep the plant clock off that wait.
+                let target = engine.resize_target().map_err(|error| error.to_string());
+                thread::spawn(move || {
+                    let _ = reply.send(resize_reply(target, rows, cols));
+                });
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -239,6 +247,10 @@ struct BoardBody {
     action: String,
     #[serde(default)]
     command: String,
+    #[serde(default)]
+    rows: u16,
+    #[serde(default)]
+    cols: u16,
 }
 
 async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> impl IntoResponse {
@@ -250,6 +262,7 @@ async fn board(State(state): State<AppState>, Json(body): Json<BoardBody>) -> im
         "resume" => Job::Resume(tx),
         "exec" => Job::Exec(body.command, tx),
         "serial" => Job::Serial(body.command, tx),
+        "resize" => Job::Resize(body.rows, body.cols, tx),
         other => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -284,6 +297,17 @@ async fn joy(State(state): State<AppState>, Json(body): Json<JoyBody>) -> impl I
 
 fn job_status(result: robospace_core::Result<()>) -> std::result::Result<(), String> {
     result.map_err(|error| error.to_string())
+}
+
+fn resize_reply(
+    target: std::result::Result<robospace_core::model::GuestConfig, String>,
+    rows: u16,
+    cols: u16,
+) -> std::result::Result<(), String> {
+    match target {
+        Ok(guest) => job_status(robospace_core::guest::resize_serial(&guest, rows, cols)),
+        Err(error) => Err(error),
+    }
 }
 
 fn board_status(
@@ -397,6 +421,16 @@ mod tests {
         assert_eq!(board_status(Ok(Ok(()))).1, "ok");
         assert_eq!(board_status(Ok(Err("bad".into()))).1, "bad");
         assert_eq!(board_status(Err(mpsc::RecvError)).1, "no reply");
+        assert_eq!(resize_reply(Err("off".into()), 17, 77).unwrap_err(), "off");
+        let guest = robospace_core::model::load_system(&config())
+            .unwrap()
+            .boards
+            .iter()
+            .find_map(|board| board.guest.clone())
+            .expect("default system has a guest");
+        assert!(resize_reply(Ok(guest), 1, 77)
+            .unwrap_err()
+            .contains("serial size"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -532,6 +566,11 @@ mod tests {
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 36\r\nConnection: close\r\n\r\n{\"action\":\"serial\",\"command\":\"id\\n\"}",
         );
         assert!(serial.contains("400"), "{serial}");
+        let resize = exchange(
+            address,
+            "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 39\r\nConnection: close\r\n\r\n{\"action\":\"resize\",\"rows\":17,\"cols\":77}",
+        );
+        assert!(resize.contains("400"), "{resize}");
         let other = exchange(
             address,
             "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"action\":\"nope\"}",

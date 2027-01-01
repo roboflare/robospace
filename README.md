@@ -198,7 +198,7 @@ robospace board exec -- ./tools/start_robot.sh rpo default
 cargo run -p robospace-desktop
 ```
 
-> `board exec` SSHes into the guest. After the guest kernel reaches the serial login prompt, the page signs in as `ubuntu` and the circuit panel console is an Ubuntu TTY. Click that pane to type, paste with Ctrl+V or Ctrl+Shift+V, copy a selection with Ctrl+Shift+C, and run ordinary commands such as `ls`, `cd`, Tab completion, arrow-key history, and Ctrl+C. The same shell can start the motion program.
+> `board exec` SSHes into the guest. After the guest kernel reaches the serial login prompt, the page signs in as `ubuntu` and the circuit panel console is an Ubuntu TTY. Click that pane to type, paste with Ctrl+V or Ctrl+Shift+V, copy a selection with Ctrl+Shift+C, and run ordinary commands such as `ls`, `cd`, Tab completion, arrow-key history, and Ctrl+C. The page sets the guest serial TTY to the console rows and columns, so a full-screen editor such as `vi` draws the file in the visible pane. The same shell can start the motion program.
 >
 > `serve --host` stays on loopback for the CLI. The container image passes `0.0.0.0`.
 
@@ -374,7 +374,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console is an Ubuntu TTY: it accepts ordinary commands, Tab completion, arrow keys, Ctrl+C, copy, and paste. Ubuntu cloud images ship a 2.2 GiB disk; `board up` grows that qcow2 to 16 GiB and the guest expands `/`, so ROS 2 Humble and `roboparty_deploy` fit. Guest git uses HTTP/1.1, so `git clone https://gitee.com/bangeek/roboparty_deploy.git` follows the same steps as a real RDK X5. Gitee returns 400 when the client advertises HTTP/2. The guest turns off unattended-upgrades, so installing packages with `apt` follows the same commands as a real RDK X5. Boot adds the ROS 2 Humble apt source, so packages such as `ros-humble-joy` install with `apt`. Start stops a leftover QEMU that still holds the cloud image, so a killed `serve` does not leave `qemu-img info` unable to open the qcow2.
+The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console is an Ubuntu TTY: it accepts ordinary commands, Tab completion, arrow keys, Ctrl+C, copy, and paste. The page sets that TTY to the console size, so `vi` shows the file in the visible pane. Ubuntu cloud images ship a 2.2 GiB disk; `board up` grows that qcow2 to 16 GiB and the guest expands `/`, so ROS 2 Humble and `roboparty_deploy` fit. Guest git uses HTTP/1.1, so `git clone https://gitee.com/bangeek/roboparty_deploy.git` follows the same steps as a real RDK X5. Gitee returns 400 when the client advertises HTTP/2. The guest turns off unattended-upgrades, so installing packages with `apt` follows the same commands as a real RDK X5. Boot adds the ROS 2 Humble apt source, so packages such as `ros-humble-joy` install with `apt`. Start stops a leftover QEMU that still holds the cloud image, so a killed `serve` does not leave `qemu-img info` unable to open the qcow2.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -389,7 +389,7 @@ axum serves the UI and these routes:
 | `GET /api/snapshot` | Latest joints, rails, currents, guest phase and pause flag. |
 | `GET /api/deck` | Elaborated SPICE deck. |
 | `GET /api/stream` | WebSocket snapshot stream, about 30 Hz. |
-| `POST /api/board` | Guest `up` / `down` / `exec` / serial, plus `pause` / `resume` for the plant and the guest. |
+| `POST /api/board` | Guest `up` / `down` / `exec` / serial / resize, plus `pause` / `resume` for the plant and the guest. |
 | `POST /api/joy` | One Xbox pad frame from the page Gamepad API. |
 | `GET /api/assets/{*path}` | Cached meshes, MJCF, URDF and PCB STEP. |
 

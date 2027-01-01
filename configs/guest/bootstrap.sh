@@ -27,9 +27,16 @@ EOF
 }
 disable_auto_upgrades
 # Serial login is a real TTY. Give it a usable size so `ls`, editors and
-# full-screen tools wrap like a normal Ubuntu console.
+# full-screen tools wrap like a normal Ubuntu console. After the page opens,
+# the host sets `/dev/ttyAMA0` to the visible console rows and columns.
+# Leave a size the page already applied; cloud-init can finish after login.
 for dev in /dev/ttyAMA0 /dev/console; do
-  stty -F "$dev" rows 32 cols 120 2>/dev/null || true
+  size=$(stty -F "$dev" size 2>/dev/null || true)
+  rows=${size%% *}
+  cols=${size##* }
+  if [ -z "$rows" ] || [ "$rows" = "0" ] || [ -z "$cols" ] || [ "$cols" = "0" ]; then
+    stty -F "$dev" rows 32 cols 120 2>/dev/null || true
+  fi
 done
 # Gitee returns HTTP 400 (`reject by [gitee]`) when libcurl advertises HTTP/2.
 # Keep git on HTTP/1.1 so `git clone https://gitee.com/bangeek/roboparty_deploy.git`
