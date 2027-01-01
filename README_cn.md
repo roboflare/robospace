@@ -267,8 +267,7 @@ Ubuntu 需要 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev` 和 `patchelf`。
 两种等价构建共用镜像名 `roboflare/robospace`。构建参数可以来自 shell，也可以来自本地 `.env`：
 
 ```bash
-# 镜像构建可选代理和镜像源
-export BUILD_PROXY=http://127.0.0.1:7897
+# 镜像构建可选镜像源
 export CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/
 docker compose up --build
 ```
@@ -283,7 +282,7 @@ docker compose up
 
 | 构建参数 | 默认值 | 作用 |
 |---|---|---|
-| `BUILD_PROXY` | 空 | 构建期间 apt、cargo、git 和 npm 使用的 HTTP(S) 代理。compose 使用 `network: host`，因此能访问宿主机回环上的代理。 |
+| `BUILD_PROXY` | 空 | 构建期间 apt、cargo、git 和 npm 使用的 HTTP(S) 代理。宿主机回环上的代理需要 `docker build --network=host`。Compose 5.7+ 可为这条路径设置 `BUILD_NETWORK=host`。 |
 | `CARGO_MIRROR` | 空 | crates.io 稀疏索引镜像。为空时走 `index.crates.io`。 |
 | `APT_MIRROR` | `mirrors.aliyun.com` | apt 归档主机。 |
 | `NPM_REGISTRY` | `https://registry.npmmirror.com` | 网页构建使用的 npm registry。为空时走 `registry.npmjs.org`。 |

@@ -26,15 +26,15 @@
 #        docker compose up
 #
 #   2) One-shot compose build + run:
-#        export BUILD_PROXY=http://127.0.0.1:7897   # optional; empty = direct
 #        export CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/
 #        docker compose up --build
 #
 # Build-time args (all optional, with defaults baked into the Dockerfile):
 #   * BUILD_PROXY  HTTP(S) proxy for apt/cargo/git/npm during the build. Empty
-#                 => a direct internet connection. Use `--network=host` (or the
-#                 compose `build.network: host`) so the container's 127.0.0.1
-#                 reaches the host-side proxy (e.g. Clash on 127.0.0.1:7897).
+#                 => a direct internet connection. Use `docker build
+#                 --network=host` so the container's 127.0.0.1 reaches a
+#                 host-side proxy (e.g. Clash on 127.0.0.1:7897). Compose
+#                 5.7+ can set BUILD_NETWORK=host for the same path.
 #   * CARGO_MIRROR  Sparse crates.io index mirror, baked into the builder's
 #                 cargo config as a `[source.crates-io] replace-with`. Empty
 #                 (default) keeps index.crates.io. Set it where cargo's *bulk*

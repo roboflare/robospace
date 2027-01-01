@@ -91,6 +91,7 @@ docker compose up --build
 - Start 时停掉残留的客人机 QEMU，避免 `serve` 被杀掉之后 `qemu-img info` 打不开云镜像。
 - 暂停和继续会停住并恢复植物模型和客人机。页头启动按钮改为「启动」。
 - 在 `screenshots/` 增加网页截图。
+- compose 镜像改走引擎默认网络，使 Compose 5.1 搭配要求 `network.host` 授权的 Buildx 时，`docker compose up --build` 仍能完成。宿主机回环代理仍走 `docker build --network=host`。
 
 ### v0.5.0 — 2026-12-25
 

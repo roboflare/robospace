@@ -238,6 +238,9 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Build and start the compose image
+        # Compose 5.1 on ubuntu-latest cannot grant Bake's network.host
+        # entitlement. The compose file leaves the build on the engine
+        # default network so this step does not request that privilege.
         run: docker compose up --build -d
 
       - name: Wait for /api/health

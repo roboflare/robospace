@@ -91,6 +91,7 @@ Changes after `v0.5.0`, including the current tree:
 - Stop a leftover guest QEMU on Start so `qemu-img info` can open the cloud image after `serve` is killed.
 - Pause and Resume freeze and continue the plant and the guest. The header start button says Start.
 - Add web UI screenshots in `screenshots/`.
+- Build the compose image on the engine default network so `docker compose up --build` works on Compose 5.1 with Buildx that requires the `network.host` entitlement. A host loopback proxy still uses `docker build --network=host`.
 
 ### v0.5.0 — 2026-12-25
 

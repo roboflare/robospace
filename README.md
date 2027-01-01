@@ -267,8 +267,7 @@ The image builds the Vue UI and `robospace`, then ships a runtime that can serve
 Two equivalent builds share the image name `roboflare/robospace`. Build args may come from the shell or a local `.env` file:
 
 ```bash
-# optional proxy and mirrors for the image build
-export BUILD_PROXY=http://127.0.0.1:7897
+# optional mirrors for the image build
 export CARGO_MIRROR=sparse+https://mirrors.ustc.edu.cn/crates.io-index/
 docker compose up --build
 ```
@@ -283,7 +282,7 @@ docker compose up
 
 | Build arg | Default | Role |
 |---|---|---|
-| `BUILD_PROXY` | empty | HTTP(S) proxy for apt, cargo, git and npm during the build. Compose uses `network: host` so a host loopback proxy is reachable. |
+| `BUILD_PROXY` | empty | HTTP(S) proxy for apt, cargo, git and npm during the build. A host loopback proxy needs `docker build --network=host`. Compose 5.7+ can set `BUILD_NETWORK=host` for that path. |
 | `CARGO_MIRROR` | empty | Sparse crates.io index mirror. Empty keeps `index.crates.io`. |
 | `APT_MIRROR` | `mirrors.aliyun.com` | apt archive host. |
 | `NPM_REGISTRY` | `https://registry.npmmirror.com` | npm registry for the web build. Empty uses `registry.npmjs.org`. |
