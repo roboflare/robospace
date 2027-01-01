@@ -12,7 +12,7 @@
 | `configs/examples/tri_one_switch_open.yaml` | 三合一板背面开关断开，5 V 和 XT30 为 0 V |
 | `configs/boards/` | 板卡模块 |
 | `configs/robots/roboto_origin.yaml` | 模型指针、PD 保持、CAN/IMU/手柄端口、每台电机的 CAN ID 与 Master ID |
-| `configs/guest/` | 客人机里的 vcan、串口中继与虚拟 Xbox 手柄 |
+| `configs/guest/` | 客人机里的 CAN、串口中继与虚拟 Xbox 手柄 |
 | `crates/spice` | libngspice，唯一允许 unsafe 的 crate |
 | `crates/core` | YAML、网表、MuJoCo/运动学、CAN、手柄、QEMU 计划 |
 | `crates/server` | axum：`/api/health`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/joy`、`/api/assets/{*path}`、`/api/stream` |

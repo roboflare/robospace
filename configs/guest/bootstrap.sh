@@ -1,10 +1,12 @@
 #!/bin/bash
-# Bring up vcan, the IMU pty, and a virtual Xbox pad inside the simulated RDK X5.
+# Bring up the Kvaser PCI CAN links, the IMU pty, and a virtual Xbox pad
+# inside the simulated RDK X5.
 set -u
 HOST="${1:-10.0.2.2}"
 CAN_PORT="${2:-8772}"
 IMU_PORT="${3:-8773}"
 JOY_PORT="${4:-8774}"
+CAN_BITRATE="${5:-1000000}"
 export DEBIAN_FRONTEND=noninteractive
 # Ubuntu cloud images start unattended-upgrades after boot and hold
 # /var/lib/dpkg/lock-frontend. Interactive `apt` then prints
@@ -67,10 +69,11 @@ if [ ! -f "$stamp" ]; then
   apt-get -o DPkg::Lock::Timeout=1800 update
   apt-get -o DPkg::Lock::Timeout=1800 install -y python3 socat can-utils iproute2 kmod || true
   # Jammy cloud images ship linux-modules, which has SocketCAN core but not
-  # vcan.ko. That driver lives in linux-modules-extra for the running kernel.
-  if ! modinfo vcan >/dev/null 2>&1; then
+  # kvaser_pci.ko. That driver lives in linux-modules-extra for the running kernel.
+  if ! modinfo kvaser_pci >/dev/null 2>&1; then
     # Extra modules trigger a kernel postinst that rebuilds initramfs.
-    # vcan is loaded after boot, so skip that rebuild and keep first boot short.
+    # The PCI CAN driver is loaded after boot, so skip that rebuild and keep
+    # first boot short.
     conf=/etc/initramfs-tools/update-initramfs.conf
     backup=
     if [ -f "$conf" ]; then
@@ -87,7 +90,7 @@ if [ ! -f "$stamp" ]; then
       mv "$backup" "$conf"
     fi
   fi
-  if modinfo vcan >/dev/null 2>&1; then
+  if modinfo kvaser_pci >/dev/null 2>&1; then
     touch "$stamp"
   fi
 fi
@@ -138,16 +141,33 @@ setup_ros_apt() {
     return 1
   fi
 }
-setup_ros_apt || true
 modprobe can || true
 modprobe can-dev || true
-modprobe vcan || true
+modprobe sja1000 || true
+modprobe kvaser_pci || true
 modprobe uinput || true
 modprobe joydev || true
 chmod 666 /dev/uinput 2>/dev/null || true
+# `ip link show type can` matches rtnl kind `can`. A leftover vcan named
+# can0 would hide the PCI controller and leave that listing empty.
 for index in 0 1 2 3; do
-  ip link show "can${index}" >/dev/null 2>&1 || ip link add "can${index}" type vcan || true
-  ip link set "can${index}" up || true
+  name="can${index}"
+  if [ -e "/sys/class/net/${name}" ] && [ ! -e "/sys/class/net/${name}/device" ]; then
+    ip link delete "$name" || true
+  fi
+done
+for index in 0 1 2 3; do
+  name="can${index}"
+  waited=0
+  while [ ! -e "/sys/class/net/${name}/device" ] && [ "$waited" -lt 50 ]; do
+    waited=$((waited + 1))
+    sleep 0.1
+  done
+  ip link set "$name" down || true
+  ip link set "$name" type can bitrate "$CAN_BITRATE" || true
+  # The SJA1000 default qlen of 10 drops a burst of Damiao feedback.
+  ip link set "$name" txqueuelen 1000 || true
+  ip link set "$name" up || true
 done
 start_relay() {
   name=$1
@@ -165,9 +185,11 @@ if command -v socat >/dev/null; then
   start_relay imu socat TCP:"${HOST}:${IMU_PORT}",forever,interval=2,reuseaddr \
     PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666
 fi
+# ROS apt can take a long time on first boot. Bring CAN up first so
+# `ip -details link show type can` already lists can0-can3.
+setup_ros_apt || true
 unit=/etc/systemd/system/robospace-guest.service
-if [ ! -f "$unit" ]; then
-  cat >"$unit" <<EOF
+cat >"$unit" <<EOF
 [Unit]
 Description=robospace guest CAN, IMU and gamepad bridges
 After=network-online.target
@@ -176,12 +198,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT}
+ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT} ${CAN_BITRATE}
 
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl daemon-reload || true
-  systemctl enable robospace-guest.service || true
-fi
+systemctl daemon-reload || true
+systemctl enable robospace-guest.service || true
 echo "robospace guest bridge ready"

@@ -2,7 +2,8 @@
 //!
 //! The guest is not the vendor 6.1.83 image. It is an aarch64 Ubuntu 22.04
 //! cloud image. Programs see `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox
-//! pad because the cloud-init script inside the image bridges them to the host.
+//! pad because QEMU attaches Kvaser PCI CAN controllers and the cloud-init
+//! script inside the image bridges those SocketCAN links to the host.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -154,6 +155,20 @@ pub fn qemu_argv(request: &QemuRequest<'_>) -> Vec<String> {
         format!("user,id=net0,hostfwd=tcp::{}-:22", request.guest.ssh_port),
         "-device".into(),
         "virtio-net-device,netdev=net0".into(),
+    ]);
+    // Four Kvaser PCI CAN controllers so the guest sees `can0`–`can3` as
+    // kind `can`. `ip link show type can` ignores the vcan links this
+    // guest used before. Each controller sits on its own QEMU CAN bus.
+    // Frames still reach the plant through the guest SocketCAN relay.
+    for index in 0..4 {
+        argv.push("-object".into());
+        argv.push(format!("can-bus,id=canbus{index}"));
+    }
+    for index in 0..4 {
+        argv.push("-device".into());
+        argv.push(format!("kvaser_pci,canbus=canbus{index}"));
+    }
+    argv.extend([
         "-display".into(),
         "none".into(),
         "-serial".into(),
@@ -453,7 +468,7 @@ impl GuestProcess {
         reclaim_stale_guest(&image);
         ensure_guest_disk(&image)?;
         let firmware = firmware_path().expect("checked");
-        let seed = write_seed(can_port, imu_port, joy_port)?;
+        let seed = write_seed(can_port, imu_port, joy_port, guest.can_bitrate)?;
         let qemu = match tool("qemu-system-aarch64") {
             Ok(path) => path,
             Err(error) => return Err(error),
@@ -639,7 +654,7 @@ fn sanitize_serial(raw: &str) -> String {
 }
 
 #[allow(clippy::question_mark)]
-fn write_seed(can_port: u16, imu_port: u16, joy_port: u16) -> Result<PathBuf> {
+fn write_seed(can_port: u16, imu_port: u16, joy_port: u16, can_bitrate: u32) -> Result<PathBuf> {
     let directory = board_cache();
     if let Err(error) = crate::error::adapt_io(fs::create_dir_all(&directory), &directory) {
         return Err(error);
@@ -664,7 +679,7 @@ fn write_seed(can_port: u16, imu_port: u16, joy_port: u16) -> Result<PathBuf> {
     )
     .map_err(|error| Error::io(&meta_data, error))?;
     let user = format!(
-        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\"]\n",
+        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\"]\n",
         public = public.trim(),
         script_b64 = base64(script.as_bytes()),
         relay_b64 = base64(relay.as_bytes()),
@@ -672,6 +687,7 @@ fn write_seed(can_port: u16, imu_port: u16, joy_port: u16) -> Result<PathBuf> {
         can_port = can_port,
         imu_port = imu_port,
         joy_port = joy_port,
+        can_bitrate = can_bitrate,
     );
     if let Err(error) = crate::error::adapt_io(fs::write(&user_data, user), &user_data) {
         return Err(error);
@@ -830,6 +846,10 @@ mod tests {
         assert!(joined.contains("-cpu cortex-a55"));
         assert!(joined.contains("hostfwd=tcp::2222-:22"));
         assert!(joined.contains("-accel tcg"));
+        assert!(joined.contains("can-bus,id=canbus0"));
+        assert!(joined.contains("can-bus,id=canbus3"));
+        assert!(joined.contains("kvaser_pci,canbus=canbus0"));
+        assert!(joined.contains("kvaser_pci,canbus=canbus3"));
         let kvm = qemu_argv(&QemuRequest {
             guest: &guest,
             image: Path::new("disk.img"),
@@ -963,6 +983,10 @@ mod tests {
         assert!(script.contains("/etc/gitconfig"));
         assert!(script.contains("TMPDIR=/dev/shm"));
         assert!(script.contains("linux-modules-extra-"));
+        assert!(script.contains("kvaser_pci"));
+        assert!(script.contains("type can bitrate"));
+        assert!(script.contains("txqueuelen 1000"));
+        assert!(!script.contains("type vcan"));
         assert!(script.contains("update_initramfs=no"));
         assert!(script.contains("robospace-guest.service"));
         assert!(script.contains("99robospace-apt"));
@@ -977,6 +1001,7 @@ mod tests {
         assert!(joy.contains("@llHHi"));
         let can = include_str!("../../../configs/guest/can_relay.py");
         assert!(can.contains("sock.bind((name,))"));
+        assert!(can.contains("except OSError"));
         let wide = Mutex::new(String::new());
         // 32_000 + '€' + 63_998 = 96_001 bytes, so the drain index lands inside '€'.
         push_serial(
@@ -1283,14 +1308,14 @@ mod tests {
 
         fs::remove_file(key_path().with_extension("pub")).unwrap();
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
-        let error = write_seed(1, 2, 3).unwrap_err();
+        let error = write_seed(1, 2, 3, 1_000_000).unwrap_err();
         assert!(error.to_string().contains("pub"));
 
         let meta = board_cache().join("meta-data");
         let _ = fs::remove_file(&meta);
         fs::create_dir_all(&meta).unwrap();
         fs::write(key_path().with_extension("pub"), b"ssh-ed25519 test\n").unwrap();
-        assert!(write_seed(1, 2, 3).is_err());
+        assert!(write_seed(1, 2, 3, 1_000_000).is_err());
 
         let blocked = temp("key-parent");
         let file = blocked.join("file");
@@ -1307,7 +1332,7 @@ mod tests {
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
         executable(&bin, "ssh-keygen", "#!/bin/sh\nexit 3\n");
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
-        assert!(write_seed(1, 2, 3)
+        assert!(write_seed(1, 2, 3, 1_000_000)
             .unwrap_err()
             .to_string()
             .contains("ssh-keygen"));
@@ -1331,10 +1356,10 @@ mod tests {
         set_path_override_for_test(Some(bin.into()));
         set_board_root_for_test(Some(root.clone()));
         fs::create_dir_all(board_cache().join("user-data")).unwrap();
-        assert!(write_seed(1, 2, 3).is_err());
+        assert!(write_seed(1, 2, 3, 1_000_000).is_err());
         let _ = fs::remove_dir(board_cache().join("user-data"));
         skip_tool_once("cloud-localds");
-        assert!(write_seed(1, 2, 3)
+        assert!(write_seed(1, 2, 3, 1_000_000)
             .unwrap_err()
             .to_string()
             .contains("cloud-localds"));
@@ -1343,7 +1368,7 @@ mod tests {
         let file = blocked.join("file");
         fs::write(&file, b"x").unwrap();
         set_board_root_for_test(Some(file.join("child")));
-        assert!(write_seed(1, 2, 3).is_err());
+        assert!(write_seed(1, 2, 3, 1_000_000).is_err());
 
         set_board_root_for_test(Some(root.clone()));
         set_firmware_override_for_test(Some(plain(&root, "AAVMF_CODE.fd")));

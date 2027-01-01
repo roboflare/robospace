@@ -121,7 +121,7 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 | **`configs/examples/rdk_x5_tri_one.yaml`** | 电池、三合一板、RDK X5 的电源和 USB-CAN 互连。 |
 | **`configs/boards/`** | 板卡 YAML 模块。 |
 | **`configs/robots/roboto_origin.yaml`** | 模型指针、PD 保持、CAN/IMU/手柄端口、每台电机的 CAN ID 与 Master ID。 |
-| **`configs/guest/`** | 客人机里的 vcan、串口中继与虚拟 Xbox 手柄。 |
+| **`configs/guest/`** | 客人机里的 CAN、串口中继与虚拟 Xbox 手柄。 |
 | **`crates/spice`** | libngspice。唯一允许 `unsafe` 的 crate。 |
 | **`crates/core`** | YAML、网表、MuJoCo/运动学、CAN、手柄、QEMU 计划。 |
 | **`crates/server`** | axum HTTP、WebSocket 快照流和静态网页。 |
@@ -366,7 +366,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 �
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `vcan` 驱动，然后创建 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后按 YAML 的 `can_bitrate` 拉起 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch

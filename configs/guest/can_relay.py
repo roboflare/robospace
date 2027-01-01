@@ -33,6 +33,16 @@ def connect_host():
             time.sleep(1)
 
 
+def send_can(sock, packed):
+    # PCI CAN has a short TX queue. A full queue must not kill the relay.
+    while True:
+        try:
+            sock.send(packed)
+            return
+        except OSError:
+            time.sleep(0.01)
+
+
 def main():
     channels = [(index, open_can(f"can{index}")) for index in range(4)]
     host = connect_host()
@@ -40,7 +50,11 @@ def main():
 
     def can_to_host(index, can):
         while True:
-            raw = can.recv(16)
+            try:
+                raw = can.recv(16)
+            except OSError:
+                time.sleep(0.1)
+                continue
             if len(raw) < 16:
                 continue
             can_id, _dlc, data = FRAME.unpack(raw)
@@ -62,7 +76,7 @@ def main():
                 data = frame[4:12]
                 if index >= len(channels):
                     continue
-                channels[index][1].send(FRAME.pack(can_id, 8, data))
+                send_can(channels[index][1], FRAME.pack(can_id, 8, data))
 
     for index, can in channels:
         threading.Thread(target=can_to_host, args=(index, can), daemon=True).start()

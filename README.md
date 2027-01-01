@@ -121,7 +121,7 @@ All captures live in [`screenshots/`](screenshots/). They are 1440×900 Chromium
 | **`configs/examples/rdk_x5_tri_one.yaml`** | Battery, tri-in-one board and RDK X5 power plus USB-CAN interconnect. |
 | **`configs/boards/`** | Board YAML modules. |
 | **`configs/robots/roboto_origin.yaml`** | Model pointer, PD hold, CAN/IMU/gamepad ports, and each motor's CAN ID and Master ID. |
-| **`configs/guest/`** | vcan, serial relay and virtual Xbox pad inside the guest. |
+| **`configs/guest/`** | CAN, serial relay and virtual Xbox pad inside the guest. |
 | **`crates/spice`** | libngspice. The only crate allowed to use `unsafe`. |
 | **`crates/core`** | YAML, netlist, MuJoCo/kinematics, CAN, gamepad, QEMU plan. |
 | **`crates/server`** | axum HTTP, WebSocket snapshot stream, and static web UI. |
@@ -366,7 +366,7 @@ Motors power up disabled (ERR 0, red LED). Enable (`0xFC`) sets ERR 1 and the gr
 
 ## 🐋 Guest board
 
-The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed installs `linux-modules-extra` for the running kernel, because the cloud image `linux-modules` package has no `vcan` driver, then creates the CAN0–CAN3 interfaces `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. Guest git uses HTTP/1.1 so `roboparty_deploy` can be cloned from Gitee. The guest turns off unattended-upgrades and the apt daily timers, so `sudo apt update` and `sudo apt install` in the guest do not wait on `/var/lib/dpkg/lock-frontend`. cloud-init adds the ROS 2 Humble apt source, so `sudo apt install -y ros-humble-joy` finds the package. After a guest reboot, `robospace-guest.service` brings those interfaces back. The HIPNUC YAML baud is 921600. The host emits one HI81 frame every 20 ms. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
+The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. QEMU attaches four Kvaser PCI CAN controllers. The cloud-init seed installs `linux-modules-extra` for the running kernel, because the cloud image `linux-modules` package has no `kvaser_pci` driver, then brings up the CAN0–CAN3 interfaces `can0`–`can3` at the YAML `can_bitrate`, plus `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. Those interfaces are kind `can`, so `ip -details link show type can` and `ip -details -statistics link show type can` list them. Guest git uses HTTP/1.1 so `roboparty_deploy` can be cloned from Gitee. The guest turns off unattended-upgrades and the apt daily timers, so `sudo apt update` and `sudo apt install` in the guest do not wait on `/var/lib/dpkg/lock-frontend`. cloud-init adds the ROS 2 Humble apt source, so `sudo apt install -y ros-humble-joy` finds the package. After a guest reboot, `robospace-guest.service` brings those interfaces back. The HIPNUC YAML baud is 921600. The host emits one HI81 frame every 20 ms. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
 
 ```bash
 robospace board fetch
