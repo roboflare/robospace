@@ -18,7 +18,7 @@
 
 **运动。** ROBOTO ORIGIN 为固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。文件按 SHA-256 校验，不进 git。缓存齐全时三维视图绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。三合一板开关后 48 V 电压已知且接近 0 V 时，电机报欠压。
 
-**客人机。** `board fetch` 下载 aarch64 Ubuntu 22.04 云镜像。`board up` 先把该 qcow2 扩到 16 GiB，再启动 QEMU `virt`。客人机撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。配置里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。cloud-init 安装当前内核的 `linux-modules-extra`，建好 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机重启后 `robospace-guest.service` 再次拉起这些接口。串口出现登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。串口区域跟随最新输出。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作。
+**客人机。** `board fetch` 下载 aarch64 Ubuntu 22.04 云镜像。`board up` 先把该 qcow2 扩到 16 GiB，再启动 QEMU `virt`。客人机撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。配置里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。cloud-init 安装当前内核的 `linux-modules-extra`，建好 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 可以完成。客人机重启后 `robospace-guest.service` 再次拉起这些接口。串口出现登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。串口区域跟随最新输出。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作。
 
 **网页与桌面。** 页面打开时是英文。页头是 RoboFlare 标志和 RoboSpace；语言菜单可换成中文，选择记在浏览器里。页头用一个按钮启动或关闭仿真板。电路二维是板面俯视，三维是工作室光。两种视图用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线沿折线绕过板框，各走各的通道，图上不标注导线。接插件名称紧邻各自插座，间距均匀。`assets fetch boards` 之后，三维画出官方 PCB 模型。电路面板列出轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。`robospace-desktop` 在本机 axum 上打开同一套界面。
 
@@ -95,6 +95,7 @@ docker compose up --build
 - CI 在 Linux 上编译桌面壳。
 - 把 XInput 手柄桥进客人机，做成虚拟 Xbox 手柄，让 `joy_node` 和 `start_robot.sh` 能操作 ROBOTO ORIGIN。
 - 客人机启动时安装 `linux-modules-extra` 并创建 `can0`–`can3`。手柄中继按本机 `input_event` 长度写入 uinput。重启后由 `robospace-guest.service` 再次拉起桥接。
+- 客人机 git 使用 HTTP/1.1，避免 Gitee 因 HTTP/2 声明返回 400，从而可以克隆 `roboparty_deploy`。
 
 ### v0.2.0 — 2026-12-17
 

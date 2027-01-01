@@ -11,6 +11,16 @@ export DEBIAN_FRONTEND=noninteractive
 for dev in /dev/ttyAMA0 /dev/console; do
   stty -F "$dev" rows 32 cols 120 2>/dev/null || true
 done
+# Gitee returns HTTP 400 (`reject by [gitee]`) when libcurl advertises HTTP/2.
+# Keep git on HTTP/1.1 so `git clone https://gitee.com/bangeek/roboparty_deploy.git`
+# works in this guest. Write `/etc/gitconfig` even before git is installed.
+if ! grep -qs 'version = HTTP/1.1' /etc/gitconfig 2>/dev/null; then
+  if command -v git >/dev/null 2>&1; then
+    git config --system http.version HTTP/1.1 || true
+  else
+    printf '\n[http]\n\tversion = HTTP/1.1\n' >>/etc/gitconfig
+  fi
+fi
 # The host enlarges the cloud-image qcow2 before boot. Grow `/` so ROS 2 and
 # `roboparty_deploy` have room; a full 2 GiB root cannot even create a clone.
 # growpart writes a temp dir, so keep that off a full root filesystem.

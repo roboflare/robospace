@@ -826,6 +826,8 @@ mod tests {
         let script = include_str!("../../../configs/guest/bootstrap.sh");
         assert!(script.contains("stty -F"));
         assert!(script.contains("rows 32 cols 120"));
+        assert!(script.contains("http.version HTTP/1.1"));
+        assert!(script.contains("/etc/gitconfig"));
         assert!(script.contains("TMPDIR=/dev/shm"));
         assert!(script.contains("linux-modules-extra-"));
         assert!(script.contains("update_initramfs=no"));
