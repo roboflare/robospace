@@ -78,7 +78,7 @@ Three front-ends share one engine: the `robospace` CLI, the Vue web UI, and `rob
 
 ![robospace architecture](./arch.png)
 
-The diagram shows the CLI, web UI and desktop over axum and `robospace-core`. The engine drives ngspice (`crates/spice`), the MuJoCo plant, the CAN/IMU/gamepad bridge and the QEMU guest. The default system is the 48 V pack, tri-in-one board, Type-C 5 V into the RDK X5, USB2CAN, ROBOTO ORIGIN, and PD hold until board CAN. Physics runs at 500 Hz, control at 250 Hz, snapshots at about 30 Hz. ROS 2 and ONNX stay in the guest. The guest also sees a virtual Xbox pad on `/dev/input/js0`.
+The diagram shows the CLI, web UI and desktop over axum and `robospace-core`. The engine drives ngspice (`crates/spice`), the MuJoCo plant, the CAN/IMU/gamepad bridge and the QEMU guest. The default system is the 48 V pack, tri-in-one board, Type-C 5 V into the RDK X5, USB2CAN, ROBOTO ORIGIN, and PD hold until board CAN. The engine clock runs at 500 Hz, control at 250 Hz, snapshots at about 30 Hz. The pinned MJCF timestep is 0.005 s. ROS 2 and ONNX stay in the guest. The guest also sees a virtual Xbox pad on `/dev/input/js0`.
 
 ### Data flow
 
@@ -86,7 +86,7 @@ A run starts from system YAML, elaborates the SPICE deck and CAN maps, then tick
 
 ![robospace data flow](./dataflow.png)
 
-YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, CAN0–CAN3, `/dev/ttyUSB0` and a virtual Xbox pad; ROS 2, ONNX, `joy_node` and inference stay there. Gamepad frames come from the page Gamepad API or from host `/dev/input/js*`, enter the host joy bridge on TCP 8774, and reach the guest pad. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame after enable and sets owner `board`. The 3D view shows each motor LED from the Damiao ERR nibble. The engine tick applies hold or MIT torque, steps MuJoCo at 500 Hz, reads ngspice rails, returns feedback on Master ID, emits HIPNUC HI81, and sends the current pad frame. The snapshot carries joints, rails, link currents, guest phase, serial tail, SSH and gamepad state, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table, the serial console and the pad status. CLI `run` prints a JSON summary after the requested duration. CAN0 is the left leg, CAN1 the right leg and waist, CAN2 the left arm, CAN3 the right arm. Master ID = CAN ID + 16.
+YAML lists boards, the 48 V feed, power and data links, and 23 motors with CAN ID and Master ID. Elaborate checks power rules, builds the SPICE deck and scene connectors, and requires the two board CAN maps to match. The engine opens in the default pose with owner `hold`. The QEMU guest sees Ubuntu, CAN0–CAN3, `/dev/ttyUSB0` and a virtual Xbox pad; ROS 2, ONNX, `joy_node` and inference stay there. Gamepad frames come from the page Gamepad API or from host `/dev/input/js*`, enter the host joy bridge on TCP 8774, and reach the guest pad. The CAN bridge matches `(channel, can_id)` on a Damiao MIT frame after enable and sets owner `board`. The 3D view shows each motor LED from the Damiao ERR nibble. The engine tick applies hold or MIT torque at the 500 Hz engine clock, reads ngspice rails, returns feedback on Master ID, emits HIPNUC HI81, and sends the current pad frame. The snapshot carries joints, rails, link currents, guest phase, serial tail, SSH and gamepad state, and `/api/stream` pushes it at about 30 Hz. The web/desktop UI shows circuit rails, the motor table, the serial console and the pad status. CLI `run` prints a JSON summary after the requested duration. CAN0 is the left leg, CAN1 the right leg and waist, CAN2 the left arm, CAN3 the right arm. Master ID = CAN ID + 16.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -229,7 +229,7 @@ sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-i
 
 ### 2. Web UI
 
-The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace on the left, and a language menu switches between English and 中文. The browser keeps that choice. Start and Stop control the guest. Pause freezes circuit time, motion and the guest; Resume continues from that instant. Build it once so `serve` can host it:
+The web UI is `web/`. It opens in English. The header shows the RoboFlare mark and RoboSpace on the left, and a language menu switches between English and 中文. The browser keeps that choice. One header button toggles guest Start and Stop. Pause freezes circuit time, motion and the guest; Resume continues from that instant. Build it once so `serve` can host it:
 
 ```bash
 npm --prefix web install
@@ -366,7 +366,7 @@ Motors power up disabled (ERR 0, red LED). Enable (`0xFC`) sets ERR 1 and the gr
 
 ## 🐋 Guest board
 
-The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed installs `linux-modules-extra` for the running kernel, because the cloud image `linux-modules` package has no `vcan` driver, then creates the CAN0–CAN3 interfaces `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. Guest git uses HTTP/1.1 so `roboparty_deploy` can be cloned from Gitee. After a guest reboot, `robospace-guest.service` brings those interfaces back. HIPNUC frames run at 921600. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
+The motion program runs in a QEMU `virt` aarch64 Ubuntu 22.04 guest. The cloud-init seed installs `linux-modules-extra` for the running kernel, because the cloud image `linux-modules` package has no `vcan` driver, then creates the CAN0–CAN3 interfaces `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. Guest git uses HTTP/1.1 so `roboparty_deploy` can be cloned from Gitee. After a guest reboot, `robospace-guest.service` brings those interfaces back. The HIPNUC YAML baud is 921600. The host emits one HI81 frame every 20 ms. After `./tools/start_robot.sh`, use an XInput pad on the operator computer: X enable/disable, A reset, B inference, Y switch cmd_vel, LB switch policy, RB switch motion, right stick move, LT/RT turn.
 
 ```bash
 robospace board fetch
@@ -398,7 +398,7 @@ axum serves the UI and these routes:
 ## 🛡️ Limits
 
 - Not the D-Robotics 6.1.83 realtime kernel and not a BPU model. The guest is generic aarch64 Ubuntu.
-- Averaged circuit: resistors, capacitors are optional, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
+- Averaged circuit: resistors, inductors on windings, ideal sources. No switched MOSFET netlist and no PCB copper.
 - Motor windings are optional YAML. When a winding is bound to a joint, MuJoCo torque is `N · Kt · I` from ngspice. The default decks do not include windings, so joint torque comes from the CAN command or the hold PD.
 - With the description bundle cached, the 3D view draws the pinned STL meshes on the MJCF body frames. If that bundle is missing, the view is an approximate skeleton and says that `robospace assets fetch roboto-origin` is needed. Each motor carries a status LED: red disabled, green enabled, blinking red on undervoltage.
 - `robospace assets fetch boards` stores the official RDK X5 and tri-in-one PCB models. The circuit 2D view is a board top view; the 3D view uses studio lighting. With the cache, 3D draws those models. RDK sockets that are already in the STEP are not covered by a second box; HDMI, the four USB 3 ports, and the tri-in-one connectors still get stand-in bodies because that STEP does not contain them. Without the cache the board body stays a box, the connectors stay in place, and the page says that `robospace assets fetch boards` is needed. The battery stays a box. Those coordinates are view placement, not a fabrication drawing. Wires between the RDK X5 and the tri-in-one board leave each connector and follow a polyline around the board outlines. Each wire keeps its own lane. The diagram does not caption wire names or currents; link current stays in the status area. Connector names sit next to their connectors with an even gap, aligned with that connector. When two names would overlap, the view staggers them vertically, and a long name can wrap onto two lines.
@@ -412,6 +412,12 @@ axum serves the UI and these routes:
 | [`README.md`](./README.md) | English page. |
 | [`README_cn.md`](./README_cn.md) | Simplified Chinese page. |
 | [`screenshots/`](./screenshots/) | Web UI captures. |
+| [`releasenotes.md`](./releasenotes.md) | Delivered capabilities and known limits. |
+| [`releasenotes_cn.md`](./releasenotes_cn.md) | Simplified Chinese release notes. |
+| [`arch.png`](./arch.png) | English architecture diagram. |
+| [`arch_cn.png`](./arch_cn.png) | Chinese architecture diagram. |
+| [`dataflow.png`](./dataflow.png) | English data-flow diagram. |
+| [`dataflow_cn.png`](./dataflow_cn.png) | Chinese data-flow diagram. |
 | [`AGENTS.md`](./AGENTS.md) | Engineering entry, layout and conventions. |
 | [`requirements.md`](./requirements.md) | Functional requirements and acceptance. |
 | [`task.md`](./task.md) | Implementation checklist. |
@@ -436,6 +442,11 @@ This repository follows the Harness Engineering philosophy: the repository is th
 - [`AGENTS.md`](./AGENTS.md) — agent engineering context entry and directory index
 - [`requirements.md`](./requirements.md) — requirements spec (feature boundaries / exceptions / acceptance criteria), human-review-gated before implementation
 - [`task.md`](./task.md) — implementation task checklist
+- The host does not embed ROS or ONNX.
+- Meshes and the Ubuntu image stay out of git.
+- Circuit values carry a `source`. Schematic coordinates are not fabrication dimensions.
+- After a motor is enabled and a board MIT command arrives, the built-in PD no longer contends for that joint.
+- Joint maps for `can0`–`can3` are written in the RDK X5 `guest.can` and the tri-in-one board `can`. Commands enter a joint by `(channel, can_id)`. Feedback returns on that motor channel's Master ID.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

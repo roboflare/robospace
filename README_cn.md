@@ -5,7 +5,7 @@
 
 **RoboParty ROBOTO ORIGIN 的电路仿真与 MuJoCo 运动仿真。**
 
-主机进程跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 CAN0–CAN3、HIPNUC 串口和虚拟 Xbox 手柄。CAN 为总线协议标准缩写，全称 Controller Area Network（控制器局域网）。主机不链接 ROS，也不跑 ONNX。它们留在客人机里，真板上也在那里运行。
+主机进程跑 ngspice 网表和 MuJoCo 植物模型。运动程序跑在仿真 RDK X5 里：QEMU `virt` 上的 Ubuntu 22.04，带 CAN0–CAN3、HIPNUC 串口和虚拟 Xbox 手柄。CAN 为总线协议标准缩写，全称 Controller Area Network。主机不链接 ROS，也不跑 ONNX。它们留在客人机里，真板上也在那里运行。
 
 [English](./README.md) · **简体中文**
 
@@ -78,7 +78,7 @@
 
 ![robospace 架构](./arch_cn.png)
 
-图中是命令行、网页和桌面，下面是 axum 与 `robospace-core`。引擎驱动 ngspice（`crates/spice`）、MuJoCo 植物模型、CAN/IMU/手柄桥和 QEMU 客人机。默认系统是 48 V 电池、三合一板、Type-C 5 V 进 RDK X5、USB2CAN、ROBOTO ORIGIN，以及板端 CAN 到达前的 PD 保持。物理 500 Hz，控制 250 Hz，快照约 30 Hz。ROS 2 与 ONNX 留在客人机。客人机还能看到 `/dev/input/js0` 上的虚拟 Xbox 手柄。
+图中是命令行、网页和桌面，下面是 axum 与 `robospace-core`。引擎驱动 ngspice（`crates/spice`）、MuJoCo 植物模型、CAN/IMU/手柄桥和 QEMU 客人机。默认系统是 48 V 电池、三合一板、Type-C 5 V 进 RDK X5、USB2CAN、ROBOTO ORIGIN，以及板端 CAN 到达前的 PD 保持。引擎时钟 500 Hz，控制 250 Hz，快照约 30 Hz。钉住的 MJCF 步长是 0.005 s。ROS 2 与 ONNX 留在客人机。客人机还能看到 `/dev/input/js0` 上的虚拟 Xbox 手柄。
 
 ### 数据流
 
@@ -86,7 +86,7 @@
 
 ![robospace 数据流](./dataflow_cn.png)
 
-YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 施加保持或 MIT 力矩，以 500 Hz 推进 MuJoCo，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 以 500 Hz 引擎时钟施加保持或 MIT 力矩，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路轨、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -109,7 +109,7 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 
 </details>
 
-所有截图位于 [`screenshots/`](screenshots/)，是 `robospace serve` 的 1440×900 Chromium 截图。01–04 使用默认网表，需先执行 `assets fetch roboto-origin`、`assets fetch boards` 和 `board up`。05 使用 [`configs/examples/tri_one_switch_open.yaml`](configs/examples/tri_one_switch_open.yaml)。
+所有截图位于 [`screenshots/`](screenshots/)，是 `robospace serve` 的 1440×900 Chromium 截图。视图 01–04 在执行 `assets fetch roboto-origin`、`assets fetch boards` 和 `board up` 之后使用默认网表。视图 05 使用 [`configs/examples/tri_one_switch_open.yaml`](configs/examples/tri_one_switch_open.yaml)。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -229,7 +229,7 @@ sudo apt install libngspice0 qemu-system-arm qemu-utils qemu-efi-aarch64 cloud-i
 
 ### 2. 网页
 
-网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可在 English 和中文之间切换，选择记在浏览器里。启动和关闭控制仿真板。暂停会停住电路时间、运动和客人机；继续从暂停处接着跑。构建一次后由 `serve` 托管：
+网页在 `web/`。打开时是英文。页头左侧是 RoboFlare 标志和 RoboSpace，语言菜单可在 English 和中文之间切换，选择记在浏览器里。页头一个按钮切换客人机启动和关闭。暂停会停住电路时间、运动和客人机；继续从暂停处接着跑。构建一次后由 `serve` 托管：
 
 ```bash
 npm --prefix web install
@@ -349,7 +349,7 @@ docker compose up
 
 ## 🧠 CAN 与关节接管
 
-CAN 为总线协议标准缩写，全称 Controller Area Network（控制器局域网）。CAN0–CAN3 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。客人机里的 Linux 接口名是 `can0`–`can3`。命令按 `(channel, can_id)` 进关节。反馈回到该电机通道，帧 ID 为 Master ID。
+CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。客人机里的 Linux 接口名是 `can0`–`can3`。命令按 `(channel, can_id)` 进关节。反馈回到该电机通道，帧 ID 为 Master ID。
 
 | 总线 | 关节 |
 |---|---|
@@ -366,7 +366,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network（控制器局�
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `vcan` 驱动，然后创建 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC 帧速率为 921600。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `vcan` 驱动，然后创建 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch
@@ -374,7 +374,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-客人机是通用 aarch64 Ubuntu。它不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此可以按官方步骤执行 `git clone https://gitee.com/bangeek/roboparty_deploy.git`。Gitee 在客户端声明 HTTP/2 时会返回 400。
+客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -397,8 +397,8 @@ axum 托管界面和这些路由：
 
 ## 🛡️ 限制
 
-- 不是地瓜派 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
-- 电路是集总平均模型：电阻、电容可选、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
+- 不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
+- 电路是集总平均模型：电阻、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
 - 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并说明需要 `robospace assets fetch roboto-origin`。每台电机带状态指示灯：失能红灯、使能绿灯、欠压红灯闪烁。
 - `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路二维是板面俯视，三维是工作室光。有缓存时三维画出这些模型。RDK 的 STEP 里已有的插座不再叠盒子；HDMI、四个 USB 3 和三合一板上的接插件在该 STEP 里没有实体，仍画简易体。没有缓存时板体仍是盒子，接插件位置不变，并说明需要 `robospace assets fetch boards`。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。RDK X5 与三合一板之间的连线从接插件引出后，沿折线绕过板框。各条连线各走各的通道。图上不标注导线名称和电流，电流留在状态区。接插件名称紧邻各自接插件，并与该接插件对齐，间距均匀；两段文字会重叠时上下错开，长名称可以折成两行。
@@ -412,6 +412,12 @@ axum 托管界面和这些路由：
 | [`README.md`](./README.md) | 英文页。 |
 | [`README_cn.md`](./README_cn.md) | 简体中文页。 |
 | [`screenshots/`](./screenshots/) | 网页截图。 |
+| [`releasenotes.md`](./releasenotes.md) | 已交付能力与已知限制。 |
+| [`releasenotes_cn.md`](./releasenotes_cn.md) | 简体中文交付说明。 |
+| [`arch.png`](./arch.png) | 英文架构图。 |
+| [`arch_cn.png`](./arch_cn.png) | 中文架构图。 |
+| [`dataflow.png`](./dataflow.png) | 英文数据流图。 |
+| [`dataflow_cn.png`](./dataflow_cn.png) | 中文数据流图。 |
 | [`AGENTS.md`](./AGENTS.md) | 工程入口、布局与约定。 |
 | [`requirements.md`](./requirements.md) | 功能需求与验收。 |
 | [`task.md`](./task.md) | 实施清单。 |
@@ -436,6 +442,11 @@ MIT，详见 [LICENSE](./LICENSE)。
 - [`AGENTS.md`](./AGENTS.md)：Agent 工程上下文入口与目录索引
 - [`requirements.md`](./requirements.md)：需求规格（功能边界 / 异常 / 验收，人审后编码）
 - [`task.md`](./task.md)：实施清单
+- 主机不嵌入 ROS 或 ONNX。
+- 网格和 Ubuntu 镜像不进 git。
+- 电路数值要带 `source`。示意坐标不是制造尺寸。
+- 电机使能后，板端 MIT 命令到达，内置 PD 不再抢该关节。
+- `can0`–`can3` 的关节映射写在 RDK X5 的 `guest.can` 和三合一板的 `can`。命令按 `(channel, can_id)` 进关节，反馈回到该电机通道的 Master ID。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 

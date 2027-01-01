@@ -20,7 +20,7 @@ This note describes the simulator's delivered capabilities and current limits.
 
 **Guest.** `board fetch` downloads the aarch64 Ubuntu 22.04 cloud image. `board up` grows that qcow2 to 16 GiB, then boots QEMU `virt`. The guest expands `/` so ROS 2 Humble and `roboparty_deploy` fit. The configured CPU is `cortex-a55`; when the installed QEMU lacks that model the command uses `cortex-a72`. cloud-init installs `linux-modules-extra` for the running kernel, then creates `can0`–`can3`, `/dev/ttyUSB0` and a virtual Xbox pad, and bridges them to the host. Guest git uses HTTP/1.1, so `git clone https://gitee.com/bangeek/roboparty_deploy.git` succeeds. After a guest reboot, `robospace-guest.service` brings those interfaces back. After the serial login prompt, the page signs in as `ubuntu` and the circuit console is an Ubuntu TTY. It accepts ordinary commands, Tab completion, arrow keys, Ctrl+C, copy, and paste. The serial pane stays pinned to the latest output. After `./tools/start_robot.sh`, an XInput pad on the operator computer uses the official button map.
 
-**Web and desktop.** The page opens in English. The header shows the RoboFlare mark and RoboSpace; a language menu switches to 中文 and the browser keeps that choice. The header Start and Stop buttons control the guest. Pause and Resume freeze and continue the plant and the guest. Circuit 2D is a board top view; circuit 3D uses studio lighting. Both views place connectors from the same board coordinates. Wires between the RDK X5 and the tri-in-one board follow polylines around the outlines, keep their own lanes, and carry no captions. Connector names sit next to their sockets with an even gap. With `assets fetch boards`, 3D draws the official PCB models. The circuit panel lists rail voltages and link currents. The motion panel lists every motor with bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. It also shows gamepad connection, source and the official button map. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault. `robospace-desktop` opens that same UI on a local axum server.
+**Web and desktop.** The page opens in English. The header shows the RoboFlare mark and RoboSpace; a language menu switches to 中文 and the browser keeps that choice. One header button toggles guest Start and Stop. Pause and Resume freeze and continue the plant and the guest. Circuit 2D is a board top view; circuit 3D uses studio lighting. Both views place connectors from the same board coordinates. Wires between the RDK X5 and the tri-in-one board follow polylines around the outlines, keep their own lanes, and carry no captions. Connector names sit next to their sockets with an even gap. With `assets fetch boards`, 3D draws the official PCB models. The circuit panel lists rail voltages and link currents. The motion panel lists every motor with bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. It also shows gamepad connection, source and the official button map. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault. `robospace-desktop` opens that same UI on a local axum server.
 
 **CLI and HTTP.** `run`, `serve`, `doctor`, `elaborate`, `assets fetch`, and `board fetch|up|exec`. `serve` listens on `127.0.0.1:8770` by default. The server exposes `/api/health`, `/api/scene`, `/api/snapshot`, `/api/deck`, `/api/board`, `/api/joy`, `/api/assets/{*path}`, and a WebSocket `/api/stream`.
 
@@ -79,25 +79,37 @@ Host packages: `libngspice0`, `qemu-system-arm`, `qemu-utils`, `qemu-efi-aarch64
 
 ### Unreleased
 
-Changes after `v0.2.0`, including the current tree:
+Changes after `v0.5.0`, including the current tree:
+
+- Grow the Ubuntu cloud qcow2 to 16 GiB so ROS 2 Humble and `roboparty_deploy` fit. The guest then expands `/`.
+- After login, keep the serial console as an Ubuntu TTY with copy, paste, Tab completion, arrow keys, and Ctrl+C.
+- Install `linux-modules-extra` in the guest and create `can0`–`can3`. The pad relay writes native `input_event` records to uinput. `robospace-guest.service` restores the bridges after a reboot.
+- Keep guest git on HTTP/1.1 so Gitee does not reject `roboparty_deploy` clones with HTTP 400 after an HTTP/2 advertisement.
+- Pause and Resume freeze and continue the plant and the guest. The header start button says Start.
+- Add web UI screenshots in `screenshots/`.
+
+### v0.5.0 — 2026-12-25
+
+- Drop the linux arm64 CLI archive from release. CLI archives stay linux x86_64.
+- Publish the container image for linux/amd64.
+
+### v0.4.0 — 2026-12-25
+
+- Show each ROBOTO ORIGIN motor LED in the 3D view: red when disabled, green when enabled, blinking red on a fault.
+- Bridge an XInput pad into the guest as a virtual Xbox controller so `joy_node` and `start_robot.sh` can drive ROBOTO ORIGIN.
+- Drop Windows and macOS from CI and release. Publish Linux CLI archives and the Ubuntu `.deb`. Compile the desktop shell on Linux in CI.
+
+### v0.3.0 — 2026-12-25
 
 - Place every RDK X5 and tri-in-one connector on the board. Draw both boards as a top view and a studio 3D scene.
 - Bind `can0`–`can3` to every ROBOTO ORIGIN motor, with CAN ID and Master ID on each joint.
 - Show live rail voltages, link currents, and motor state while the plant runs.
-- Drive Damiao enable, disable and undervoltage, and show each ROBOTO ORIGIN motor LED in the 3D view.
 - Route board wires around outlines. Keep connector labels next to their sockets, aligned, with an even gap.
 - Brand the header as RoboSpace. Toggle guest start and stop with one button.
-- Keep the serial log pinned to the latest boot output. After login, open an Ubuntu TTY on that console, with copy, paste, and ordinary shell commands.
+- Keep the serial log pinned to the latest boot output. After login, open an Ubuntu shell on that console.
 - Add architecture and data-flow diagrams.
-- Add web UI screenshots in `screenshots/`.
 - Ship a compose image for `serve`, ngspice, MuJoCo, and the QEMU guest.
-- Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and linux/amd64 images.
-- Publish Linux CLI archives and the Ubuntu `.deb` from the release workflow.
-- Compile the desktop shell on Linux in CI.
-- Bridge an XInput pad into the guest as a virtual Xbox controller so `joy_node` and `start_robot.sh` can drive ROBOTO ORIGIN.
-- Install `linux-modules-extra` in the guest and create `can0`–`can3`. The pad relay writes native `input_event` records to uinput. `robospace-guest.service` restores the bridges after a reboot.
-- Keep guest git on HTTP/1.1 so Gitee does not reject `roboparty_deploy` clones with HTTP 400 after an HTTP/2 advertisement.
-- Shorten the header start button to Start. Pause and Resume freeze and continue the plant and the guest.
+- Add CI for serial unit tests, a 100% line-coverage gate, Playwright e2e, and desktop compiles. Add a release workflow for CLI archives, desktop installers, and multi-arch images.
 
 ### v0.2.0 — 2026-12-17
 
