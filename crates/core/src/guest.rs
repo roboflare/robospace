@@ -235,26 +235,36 @@ fn proc_root() -> PathBuf {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    Command::new(kill_bin())
-        .args(["-0", &pid.to_string()])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    // `kill -0` still succeeds for a zombie, so read `/proc/<pid>/stat`.
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_owned))
+        })
+        .is_some_and(|state| state != "Z")
 }
 
-fn stop_pid(pid: u32) {
-    let _ = Command::new(kill_bin())
-        .args(["-TERM", &pid.to_string()])
-        .status();
+fn wait_until_dead(pid: u32) {
     for _ in 0..20 {
         if !pid_alive(pid) {
             return;
         }
         thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+fn stop_pid(pid: u32) {
     let _ = Command::new(kill_bin())
-        .args(["-KILL", &pid.to_string()])
+        .args(["-TERM", &pid.to_string()])
         .status();
+    wait_until_dead(pid);
+    if pid_alive(pid) {
+        let _ = Command::new(kill_bin())
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        wait_until_dead(pid);
+    }
 }
 
 fn stale_guest_pids(image: &Path) -> Vec<u32> {
@@ -1526,7 +1536,7 @@ mod tests {
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
         reclaim_stale_guest(&image);
-        assert!(polite.try_wait().unwrap().is_some());
+        assert!(wait_child(&mut polite));
 
         executable(
             &bin,
@@ -1539,7 +1549,7 @@ mod tests {
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
         reclaim_stale_guest(&image);
-        assert!(stubborn.try_wait().unwrap().is_some());
+        assert!(wait_child(&mut stubborn));
 
         let mut leftover = Command::new(bin.join("qemu-system-aarch64"))
             .arg(format!("file={}", image.display()))
@@ -1563,7 +1573,35 @@ mod tests {
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
         let mut process = GuestProcess::spawn(&guest(), 8772, 8773, 8774).unwrap();
-        assert!(stale.try_wait().unwrap().is_some());
+        assert!(wait_child(&mut stale));
         process.stop();
+
+        let mut zombie = Command::new("sleep").arg("30").spawn().unwrap();
+        let _ = zombie.kill();
+        for _ in 0..20 {
+            if !pid_alive(zombie.id()) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!pid_alive(zombie.id()));
+        let _ = zombie.wait();
+        assert!(!pid_alive(zombie.id()));
+        assert!(!pid_alive(u32::MAX));
+
+        let mut still_running = Command::new("sleep").arg("30").spawn().unwrap();
+        assert!(!wait_child(&mut still_running));
+        let _ = still_running.kill();
+        let _ = still_running.wait();
+    }
+
+    fn wait_child(child: &mut std::process::Child) -> bool {
+        for _ in 0..50 {
+            if child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
     }
 }
