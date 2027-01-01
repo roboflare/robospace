@@ -6,6 +6,26 @@ CAN_PORT="${2:-8772}"
 IMU_PORT="${3:-8773}"
 JOY_PORT="${4:-8774}"
 export DEBIAN_FRONTEND=noninteractive
+# Ubuntu cloud images start unattended-upgrades after boot and hold
+# /var/lib/dpkg/lock-frontend. Interactive `apt` then prints
+# "Waiting for cache lock" and can fail. This guest is a lab board, so
+# turn automatic upgrades off and let apt wait if dpkg is still busy.
+disable_auto_upgrades() {
+  mkdir -p /etc/apt/apt.conf.d
+  cat >/etc/apt/apt.conf.d/99robospace-apt <<'EOF'
+APT::Periodic::Enable "0";
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Download-Upgradeable-Packages "0";
+APT::Periodic::Unattended-Upgrade "0";
+DPkg::Lock::Timeout "1800";
+EOF
+  systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+  systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+  systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true
+  systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true
+  systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true
+}
+disable_auto_upgrades
 # Serial login is a real TTY. Give it a usable size so `ls`, editors and
 # full-screen tools wrap like a normal Ubuntu console.
 for dev in /dev/ttyAMA0 /dev/console; do
@@ -37,8 +57,8 @@ esac
 stamp=/var/lib/robospace/packages.stamp
 kernel=$(uname -r)
 if [ ! -f "$stamp" ]; then
-  apt-get update
-  apt-get install -y python3 socat can-utils iproute2 kmod || true
+  apt-get -o DPkg::Lock::Timeout=1800 update
+  apt-get -o DPkg::Lock::Timeout=1800 install -y python3 socat can-utils iproute2 kmod || true
   # Jammy cloud images ship linux-modules, which has SocketCAN core but not
   # vcan.ko. That driver lives in linux-modules-extra for the running kernel.
   if ! modinfo vcan >/dev/null 2>&1; then
@@ -55,7 +75,7 @@ if [ ! -f "$stamp" ]; then
         echo 'update_initramfs=no' >>"$conf"
       fi
     fi
-    apt-get install -y "linux-modules-extra-${kernel}" || true
+    apt-get -o DPkg::Lock::Timeout=1800 install -y "linux-modules-extra-${kernel}" || true
     if [ -n "$backup" ]; then
       mv "$backup" "$conf"
     fi
