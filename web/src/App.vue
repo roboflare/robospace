@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { applyLocale, guestKey, locale, localeNames, t, type Locale } from "./i18n";
 import { mountSerial, type SerialTerm } from "./serialTerm";
-import type { Scene, SceneWire, SlotView, Snapshot } from "./types";
+import type { DepthFrame, Scene, SceneWire, SlotView, Snapshot } from "./types";
 import { mountCircuit, mountMotion } from "./view3d";
 
 const scene = ref<Scene | null>(null);
@@ -13,6 +13,8 @@ const notice = ref("");
 const circuitCanvas = ref<HTMLCanvasElement | null>(null);
 const circuitSvg = ref<SVGSVGElement | null>(null);
 const motionCanvas = ref<HTMLCanvasElement | null>(null);
+const depthCanvas = ref<HTMLCanvasElement | null>(null);
+const depthStatus = ref("");
 const serialPane = ref<HTMLElement | null>(null);
 const serialTermHost = ref<HTMLElement | null>(null);
 const view = ref<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -229,6 +231,18 @@ function imuUsbStatus(): string {
   return status === "unpowered" ? t("imuUnpowered") : t("imuConnected");
 }
 
+function cameraUsbStatus(): string {
+  const status = snap.value?.camera?.status ?? "disconnected";
+  if (status === "unpowered") return t("cameraUnpowered");
+  if (status === "unavailable") return t("cameraUnavailable");
+  if (status === "disconnected") return t("cameraDisconnected");
+  return t("cameraOnline");
+}
+
+function cameraPanelStatus(): string {
+  return cameraUsbStatus();
+}
+
 function slotLines(module: string, slot: SlotView): string[] {
   const lines = slot.label_lines?.length ? [...slot.label_lines] : [slot.label];
   const volts = voltage(module, slot);
@@ -239,6 +253,10 @@ function slotLines(module: string, slot: SlotView): string[] {
   if (snap.value?.imu && slot.port_id === snap.value.imu.usb) {
     const last = lines.length - 1;
     lines[last] = `${lines[last].trimEnd()} ${imuUsbStatus()}`;
+  }
+  if (snap.value?.camera && slot.port_id === snap.value.camera.usb) {
+    const last = lines.length - 1;
+    lines[last] = `${lines[last].trimEnd()} ${cameraUsbStatus()}`;
   }
   return lines;
 }
@@ -281,6 +299,26 @@ function projectMotion(point: [number, number, number]): { x: number; y: number 
     y: 360 - point[2] * 170,
   };
 }
+
+const headMark = computed(() => {
+  const bodies = snap.value?.bodies ?? [];
+  const torso = bodies.find((body) => body.name === "torso_link" || body.name === "torso");
+  const head = bodies.find((body) => body.name === "head_link");
+  if (!torso || !head) return null;
+  return { from: projectMotion(torso.position), to: projectMotion(head.position) };
+});
+
+const cameraMark = computed(() => {
+  const camera = snap.value?.camera;
+  if (!camera) return null;
+  const origin = projectMotion(camera.position);
+  const tip: [number, number, number] = [
+    camera.position[0] + (camera.rotation[0] ?? 0) * 0.08,
+    camera.position[1] + (camera.rotation[3] ?? 0) * 0.08,
+    camera.position[2] + (camera.rotation[6] ?? 0) * 0.08,
+  ];
+  return { origin, tip: projectMotion(tip) };
+});
 
 const imuMark = computed(() => {
   const imu = snap.value?.imu;
@@ -412,6 +450,9 @@ async function board(action: "up" | "down" | "pause" | "resume") {
   });
   const text = await response.text();
   notice.value = response.ok ? "" : text;
+  if (response.ok && snap.value && (action === "pause" || action === "resume")) {
+    snap.value = { ...snap.value, paused: action === "pause" };
+  }
   if (response.ok) await refreshSnapshot();
 }
 
@@ -471,24 +512,28 @@ function idleFrame() {
 }
 
 async function pollGamepad() {
-  const pads = navigator.getGamepads?.() ?? [];
-  const pad = [...pads].find((item) => item && item.connected);
-  if (pad) {
-    padWasPresent = true;
-    await fetch("/api/joy", {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify(padFrame(pad)),
-    });
+  try {
+    const pads = navigator.getGamepads?.() ?? [];
+    const pad = [...pads].find((item) => item && item.connected);
+    if (pad) {
+      padWasPresent = true;
+      await fetch("/api/joy", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify(padFrame(pad)),
+      });
+      return;
+    }
+    if (padWasPresent) {
+      padWasPresent = false;
+      await fetch("/api/joy", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify(idleFrame()),
+      });
+    }
+  } catch {
     return;
-  }
-  if (padWasPresent) {
-    padWasPresent = false;
-    await fetch("/api/joy", {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify(idleFrame()),
-    });
   }
 }
 
@@ -500,6 +545,47 @@ const gamepadStatus = computed(() => {
 });
 
 let lastJoyPoll = 0;
+let lastDepthPoll = 0;
+let depthBusy = false;
+
+async function pollDepth() {
+  if (depthBusy) return;
+  depthBusy = true;
+  try {
+    const response = await fetch("/api/depth");
+    if (!response.ok) return;
+    const frame = (await response.json()) as DepthFrame;
+    depthStatus.value = frame.status;
+    const canvas = depthCanvas.value;
+    if (!canvas) return;
+    canvas.dataset.depthStatus = frame.status;
+    const width = frame.width || 480;
+    const height = frame.height || 270;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    if (!frame.millimetres.length) {
+      ctx.fillStyle = "#0b0e13";
+      ctx.fillRect(0, 0, width, height);
+      return;
+    }
+    const image = ctx.createImageData(width, height);
+    for (let index = 0; index < frame.millimetres.length; index += 1) {
+      const mm = frame.millimetres[index] ?? 0;
+      const shade = mm === 0 ? 0 : Math.max(16, 255 - Math.min(255, Math.floor(mm / 16)));
+      image.data[index * 4] = shade;
+      image.data[index * 4 + 1] = shade;
+      image.data[index * 4 + 2] = shade;
+      image.data[index * 4 + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+  } catch {
+    return;
+  } finally {
+    depthBusy = false;
+  }
+}
 
 function loop() {
   draw();
@@ -507,6 +593,10 @@ function loop() {
   if (now - lastJoyPoll >= 20) {
     lastJoyPoll = now;
     void pollGamepad();
+  }
+  if (now - lastDepthPoll >= 120) {
+    lastDepthPoll = now;
+    void pollDepth();
   }
   frame = requestAnimationFrame(loop);
 }
@@ -724,6 +814,33 @@ onUnmounted(() => {
             stroke-width="3"
             stroke-linecap="round"
           />
+          <g v-if="headMark" data-head>
+            <polyline
+              :points="`${headMark.from.x},${headMark.from.y} ${headMark.to.x},${headMark.to.y}`"
+              fill="none"
+              stroke="#d5dbe6"
+              stroke-width="3"
+              stroke-linecap="round"
+            />
+          </g>
+          <g v-if="cameraMark" data-camera>
+            <rect
+              :x="cameraMark.origin.x - 5"
+              :y="cameraMark.origin.y - 3"
+              width="10"
+              height="6"
+              fill="#7eb6ff"
+            />
+            <polyline
+              :points="`${cameraMark.origin.x},${cameraMark.origin.y} ${cameraMark.tip.x},${cameraMark.tip.y}`"
+              fill="none"
+              stroke="#7eb6ff"
+              stroke-width="2"
+            />
+            <text :x="cameraMark.origin.x + 7" :y="cameraMark.origin.y + 12" fill="#7eb6ff" font-size="11">
+              {{ t("camera") }}
+            </text>
+          </g>
           <g v-if="imuMark" data-imu>
             <circle :cx="imuMark.origin.x" :cy="imuMark.origin.y" r="4.5" fill="#f0c14a" />
             <polyline
@@ -758,6 +875,12 @@ onUnmounted(() => {
         <strong>{{ t("gamepad") }}</strong>
         <p>{{ gamepadStatus }}</p>
         <p>{{ t("gamepadHelp") }}</p>
+      </div>
+      <div class="depth" data-depth-panel>
+        <strong>{{ t("depth") }}</strong>
+        <p>{{ cameraPanelStatus() }} {{ depthStatus }}</p>
+        <canvas ref="depthCanvas" data-depth />
+        <p v-if="depthStatus && depthStatus !== 'online'">{{ t("depthEmpty") }}</p>
       </div>
       <div class="imu" data-imu-panel>
         <strong>{{ t("imu") }}</strong>

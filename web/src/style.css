@@ -191,6 +191,22 @@ section {
   font-size: 0.85rem;
 }
 .imu p { margin: 0.15rem 0; }
+.depth {
+  margin-top: 0.5rem;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.depth strong {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.85rem;
+}
+.depth canvas {
+  width: 240px;
+  height: 135px;
+  background: #0b0e13;
+  image-rendering: pixelated;
+}
 
 .ssh {
   margin-top: 0.5rem;

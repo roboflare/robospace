@@ -1,0 +1,59 @@
+# Visual and structural overlay for the headless ROBOTO ORIGIN description.
+# The pinned rpo.xml stays unchanged. These bodies hang on torso_link.
+# Appearance STLs and V2.0 STEP files are print/assembly millimetres, so the
+# viewer scales them by 0.001. Poses place those meshes on the torso top.
+# Schematic coordinates are not fabrication sizes.
+source: "Roboparty/rpo_appearance V1.0 head shells at 4bf61434f4925fbd9076a82d3639b0d6e7133f60; Roboparty/rpo_hardware V2.0 A2_3D_print head STEP at e60f6745b27b2331dff28c01284c1fe6cee74d42; torso_link.STL top z=0.2417 m; product height 1.25 m"
+bodies:
+  - name: neck_link
+    parent: torso_link
+    pos: [-0.215480, 0.011167, 0.241676]
+    quat: [0.70710678, 0.0, 0.0, -0.70710678]
+    mesh: appearance/neck.STL
+    scale: 0.001
+    kind: stl
+    source: "rpo_appearance V1.0 3-脖子 黑.stl, millimetres, yawed so the neck width follows robot Y"
+  - name: head_front_link
+    parent: torso_link
+    pos: [-2.491626, -2.657608, 0.343220]
+    quat: [1.0, 0.0, 0.0, 0.0]
+    mesh: appearance/head_front.STL
+    scale: 0.001
+    kind: stl
+    source: "rpo_appearance V1.0 1-头前.stl, millimetres, stacked on the neck"
+  - name: head_back_link
+    parent: torso_link
+    pos: [3.736764, -2.767034, 0.343220]
+    quat: [1.0, 0.0, 0.0, 0.0]
+    mesh: appearance/head_back.STL
+    scale: 0.001
+    kind: stl
+    source: "rpo_appearance V1.0 2-头后.stl, millimetres, stacked on the neck"
+  - name: head_bottom_link
+    parent: torso_link
+    pos: [-4.782478, 6.415931, -0.866824]
+    quat: [1.0, 0.0, 0.0, 0.0]
+    mesh: hardware/head_bottom.STEP
+    scale: 0.001
+    kind: step
+    source: "rpo_hardware V2.0 A2_3D_print/头下仅板材增高.STEP, assembly millimetres recentred on the torso top"
+  - name: head_top_link
+    parent: torso_link
+    pos: [-4.782478, 6.404571, -0.800856]
+    quat: [1.0, 0.0, 0.0, 0.0]
+    mesh: hardware/head_top.STEP
+    scale: 0.001
+    kind: step
+    source: "rpo_hardware V2.0 A2_3D_print/头上.STEP, assembly millimetres recentred on the head stack"
+  - name: head_link
+    parent: torso_link
+    pos: [0.0, 0.0, 0.390000]
+    quat: [1.0, 0.0, 0.0, 0.0]
+    source: "stick tip at the stacked head centre; torso top 0.242 m plus neck and half the head shell"
+  - name: d435i_link
+    parent: torso_link
+    pos: [0.0875, 0.01, 0.20568]
+    # Official parkour offset is Isaac Lab OffsetCfg xyzw (0, 0.5, 0, 0.866).
+    # Stored here as MJCF/MuJoCo wxyz. Convention world: camera +X forward, +Z up.
+    quat: [0.866, 0.0, 0.5, 0.0]
+    source: "Roboparty/robolab rpo_parkour_env_cfg.py camera on torso_link, pos (0.0875, 0.01, 0.20568), rot xyzw (0, 0.5, 0, 0.866), convention world"

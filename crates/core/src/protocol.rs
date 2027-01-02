@@ -105,6 +105,38 @@ pub struct ImuState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraState {
+    pub usb: String,
+    pub status: String,
+    pub position: [f32; 3],
+    pub rotation: [f32; 9],
+    pub width: u16,
+    pub height: u16,
+    pub size_mm: [f32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DepthFrame {
+    pub status: String,
+    pub width: u16,
+    pub height: u16,
+    pub seq: u32,
+    pub millimetres: Vec<u16>,
+}
+
+impl DepthFrame {
+    pub fn unavailable(status: &str) -> Self {
+        Self {
+            status: status.into(),
+            width: 0,
+            height: 0,
+            seq: 0,
+            millimetres: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModuleView {
     pub id: String,
     pub name: String,
@@ -138,6 +170,18 @@ pub struct SceneWire {
 pub struct MeshView {
     pub body: String,
     pub url: String,
+    #[serde(default = "mesh_scale")]
+    pub scale: f32,
+    #[serde(default = "mesh_kind")]
+    pub kind: String,
+}
+
+fn mesh_scale() -> f32 {
+    1.0
+}
+
+fn mesh_kind() -> String {
+    "stl".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +227,7 @@ pub struct Snapshot {
     pub wires: Vec<WireState>,
     pub joy: crate::joy::JoyState,
     pub imu: ImuState,
+    pub camera: CameraState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,5 +250,19 @@ mod tests {
         assert_eq!(GuestPhase::Booting.as_str(), "booting");
         assert_eq!(GuestPhase::Ubuntu.as_str(), "ubuntu");
         assert_eq!(GuestPhase::Motion.as_str(), "motion");
+        let frame = DepthFrame::unavailable("unavailable");
+        assert_eq!(frame.status, "unavailable");
+        assert_eq!(mesh_scale(), 1.0);
+        assert_eq!(mesh_kind(), "stl");
+        let camera = CameraState {
+            usb: "usb3_3".into(),
+            status: "online".into(),
+            position: [0.0, 0.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            width: 480,
+            height: 270,
+            size_mm: [90.0, 25.0, 25.0],
+        };
+        assert_eq!(camera.size_mm[0], 90.0);
     }
 }

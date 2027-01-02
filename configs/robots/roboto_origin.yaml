@@ -38,12 +38,22 @@ bridge:
   can_port: 8772
   imu_port: 8773
   joy_port: 8774
+  depth_port: 8775
 imu:
   usb: usb3_2
   baud: 921600
   rate_hz: 500
   device: "/dev/ttyUSB0"
   source: "RoboParty wiring: HiPNUC IMU USB to RDK X5; IMU on the hip carrier below the waist motor, axes aligned with the robot front. robots/rpo/robot.yaml extrinsic_R is identity, so IMU axes match base_link. https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-wiring-instructions"
+camera:
+  usb: usb3_3
+  width: 480
+  height: 270
+  rate_hz: 60
+  size_mm: [90.0, 25.0, 25.0]
+  hfov_deg: 87.0
+  vfov_deg: 58.0
+  source: "Intel RealSense D400 series datasheet: D435i 90 x 25 x 25 mm, USB powered, depth FOV 87 x 58 deg. Official deploy stream 480x270x60 Z16 on /camera/camera/depth/image_rect_raw. USB3 1 stays USB2CAN and USB3 2 stays the IMU, so the optional camera uses USB3 3. https://www.intelrealsense.com/depth-camera-d435i/"
 motors:
   source: "RoboParty wiring: left leg 0x01-0x06, right leg 0x07-0x0C, waist 0x0D, left arm 0x0E-0x12, right arm 0x13-0x17. Damiao Master ID = Slave ID + 0x10. https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-wiring-instructions https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-daomiao-electric-motor-step-by-step-debugging-process-document"
   joints:

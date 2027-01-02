@@ -3,7 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { guestKey, t } from "./i18n";
 import { fitBoard, readBoard } from "./step";
-import type { BodyPose, ModuleView, Scene, Snapshot } from "./types";
+import type { BodyPose, MeshView, ModuleView, Scene, Snapshot } from "./types";
 
 interface View {
   update(scene: Scene, snap: Snapshot): void;
@@ -142,6 +142,7 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
   let built = "";
   let guestText = "";
   let imuUsbText = "";
+  let cameraUsbText = "";
   let generation = 0;
 
   const update = (scene: Scene, snap: Snapshot) => {
@@ -223,6 +224,9 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
     placeImuUsbLabel(root, scene, snap, () => imuUsbText, (text) => {
       imuUsbText = text;
     }, canvas);
+    placeCameraUsbLabel(root, scene, snap, () => cameraUsbText, (text) => {
+      cameraUsbText = text;
+    }, canvas);
     snap.wires.forEach((wire) => {
       const line = root.getObjectByName(`wire:${wire.id}`) as THREE.Line | undefined;
       if (!line || line.userData.kind === "data") return;
@@ -263,6 +267,50 @@ function imuUsbCaption(snap: Snapshot): string {
   const status = snap.imu?.status === "unpowered" ? t("imuUnpowered") : t("imuConnected");
   const port = snap.imu?.usb ?? "usb3_2";
   return `${port.replace("_", " ").toUpperCase()} ${status}`;
+}
+
+function cameraUsbCaption(snap: Snapshot): string {
+  const status = snap.camera?.status ?? "disconnected";
+  const label =
+    status === "unpowered"
+      ? t("cameraUnpowered")
+      : status === "unavailable"
+        ? t("cameraUnavailable")
+        : status === "disconnected"
+          ? t("cameraDisconnected")
+          : t("cameraOnline");
+  const port = snap.camera?.usb ?? "usb3_3";
+  return `${port.replace("_", " ").toUpperCase()} ${label}`;
+}
+
+function placeCameraUsbLabel(
+  root: THREE.Group,
+  scene: Scene,
+  snap: Snapshot,
+  current: () => string,
+  setCurrent: (text: string) => void,
+  canvas: HTMLCanvasElement,
+) {
+  const usb = snap.camera?.usb ?? "usb3_3";
+  const board = scene.modules.find((item) => item.slots.some((slot) => slot.port_id === usb));
+  const slot = board?.slots.find((item) => item.port_id === usb);
+  const text = cameraUsbCaption(snap);
+  canvas.dataset.cameraUsb = snap.camera?.status ?? "disconnected";
+  if (!board || !slot) return;
+  if (text === current() && root.getObjectByName("camera-usb-label")) return;
+  setCurrent(text);
+  const previous = root.getObjectByName("camera-usb-label");
+  if (previous) root.remove(previous);
+  const sprite = portSprite(text, "camera-usb-label");
+  const material = sprite.material;
+  material.depthTest = false;
+  sprite.renderOrder = 4;
+  sprite.position.set(
+    board.origin_m[0] + (slot.x_mm - board.origin_mm[0]) / 1000 + 0.09,
+    board.origin_m[1] + (slot.y_mm - board.origin_mm[1]) / 1000 + 0.018,
+    slot.z_mm / 1000 + 0.004,
+  );
+  root.add(sprite);
 }
 
 function placeImuUsbLabel(
@@ -372,7 +420,9 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
   const leds = new THREE.Group();
   const imu = new THREE.Group();
   imu.name = "imu-mark";
-  scene3.add(sticks, meshes, leds, imu);
+  const cameraMark = new THREE.Group();
+  cameraMark.name = "camera-mark";
+  scene3.add(sticks, meshes, leds, imu, cameraMark);
   const loader = new STLLoader();
   let meshKey = "";
   let meshReady = false;
@@ -402,6 +452,23 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
     meshes.clear();
     let pending = scene.meshes.length;
     scene.meshes.forEach((item) => {
+      const done = () => {
+        pending -= 1;
+        if (pending === 0 && meshes.children.length > 0) meshReady = true;
+      };
+      if ((item.kind ?? "stl") === "step") {
+        void fetch(item.url)
+          .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(response.status)))
+          .then((buffer) => readBoard(buffer))
+          .then((group) => {
+            if (!group || key !== meshKey) return;
+            placeOverlay(group, item);
+            meshes.add(group);
+            done();
+          })
+          .catch(done);
+        return;
+      }
       loader.load(
         item.url,
         (geometry) => {
@@ -411,6 +478,8 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
           }
           geometry.rotateX(-Math.PI / 2);
           geometry.computeVertexNormals();
+          const scale = item.scale ?? 1;
+          if (scale !== 1) geometry.scale(scale, scale, scale);
           const part = new THREE.Mesh(
             geometry,
             new THREE.MeshStandardMaterial({ color: 0xc5c9ce, metalness: 0.15, roughness: 0.55 }),
@@ -418,14 +487,10 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
           part.name = item.body;
           part.matrixAutoUpdate = false;
           meshes.add(part);
-          pending -= 1;
-          if (pending === 0) meshReady = true;
+          done();
         },
         undefined,
-        () => {
-          pending -= 1;
-          if (pending === 0 && meshes.children.length > 0) meshReady = true;
-        },
+        done,
       );
     });
   };
@@ -507,6 +572,8 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
     if (useMeshes && !meshReady) drawSticks(snap);
     drawLeds(scene, snap);
     drawImu(imu, snap, canvas);
+    drawCamera(cameraMark, snap, canvas);
+    canvas.dataset.head = snap.bodies.some((body) => body.name === "head_link") ? "1" : "0";
     fit(gl, camera);
     controls.update();
     gl.render(scene3, camera);
@@ -536,9 +603,63 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
         if (Array.isArray(material)) material.forEach((item) => item.dispose());
         else material?.dispose();
       });
+      cameraMark.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const material = mesh.material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material?.dispose();
+      });
       gl.dispose();
     },
   };
+}
+
+function placeOverlay(group: THREE.Group, item: MeshView) {
+  group.name = item.body;
+  const scale = item.scale ?? 1;
+  group.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry.rotateX(-Math.PI / 2);
+    if (scale !== 1) mesh.geometry.scale(scale, scale, scale);
+  });
+  group.matrixAutoUpdate = false;
+}
+
+function drawCamera(group: THREE.Group, snap: Snapshot, canvas: HTMLCanvasElement) {
+  const sample = snap.camera;
+  canvas.dataset.cameraMark = sample ? "1" : "0";
+  if (!sample) {
+    group.clear();
+    return;
+  }
+  if (group.children.length === 0) {
+    const size = sample.size_mm ?? [90, 25, 25];
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(size[0] / 1000, size[2] / 1000, size[1] / 1000),
+      new THREE.MeshStandardMaterial({ color: 0x2b4c7e, metalness: 0.2, roughness: 0.4 }),
+    );
+    box.name = "d435i-body";
+    group.add(box);
+    const frustum = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -0.08)]),
+      new THREE.LineBasicMaterial({ color: 0x7eb6ff }),
+    );
+    frustum.name = "d435i-frustum";
+    group.add(frustum);
+  }
+  const pose = snap.bodies.find((body) => body.name === "d435i_link");
+  const matrix = pose
+    ? bodyMatrix(pose)
+    : bodyMatrix({
+        name: "d435i_link",
+        position: sample.position,
+        rotation: sample.rotation,
+      });
+  group.matrix.copy(matrix);
+  group.matrixAutoUpdate = false;
+  group.matrixWorldNeedsUpdate = true;
 }
 
 function drawImu(group: THREE.Group, snap: Snapshot, canvas: HTMLCanvasElement) {

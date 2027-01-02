@@ -86,7 +86,7 @@
 
 ![robospace 数据流](./dataflow_cn.png)
 
-YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 以 500 Hz 引擎时钟施加保持或 MIT 力矩，读取 ngspice 轨电压，按 Master ID 回传反馈，按 500 Hz 从植物模型 IMU 发出 HIPNUC HI91，并下发当前手柄帧。IMU 的 USB 记在 RDK `usb3_2`。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH、手柄状态和 IMU 状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路视图、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 以 500 Hz 引擎时钟施加保持或 MIT 力矩，读取 ngspice 轨电压，按 Master ID 回传反馈，按 500 Hz 从植物模型 IMU 发出 HIPNUC HI91，并下发当前手柄帧。IMU 的 USB 记在 RDK `usb3_2`。可选 D435i 的 USB 记在 RDK `usb3_3`。主机按官方躯干相机位姿射线出 480×270 Z16 深度。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH、手柄状态、IMU 状态和相机状态，`/api/stream` 约 30 Hz 推送。`GET /api/depth` 返回最新深度帧。网页/桌面显示电路视图、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -120,8 +120,9 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 | **`configs/default.yaml`** | RDK X5 与三合一板一起展示，运动指向 ROBOTO ORIGIN。 |
 | **`configs/examples/rdk_x5_tri_one.yaml`** | 电池、三合一板、RDK X5 的电源和 USB-CAN 互连。 |
 | **`configs/boards/`** | 板卡 YAML 模块。 |
-| **`configs/robots/roboto_origin.yaml`** | 模型指针、PD 保持、CAN/IMU/手柄端口、IMU 接到 RDK `usb3_2`、每台电机的 CAN ID 与 Master ID。 |
-| **`configs/guest/`** | 客人机里的 CAN、串口中继与虚拟 Xbox 手柄。 |
+| **`configs/robots/roboto_origin.yaml`** | 模型指针、PD 保持、CAN/IMU/手柄端口、IMU 接到 RDK `usb3_2`、D435i 接到 RDK `usb3_3`、每台电机的 CAN ID 与 Master ID。 |
+| **`configs/robots/roboto_origin_visual.yaml`** | 躯干上的头壳、V2.0 头部 STEP 和官方 D435i 安装位。钉住的 `rpo.xml` 保持不变。 |
+| **`configs/guest/`** | 客人机里的 CAN、串口中继、虚拟 Xbox 手柄与深度中继。 |
 | **`crates/spice`** | libngspice。唯一允许 `unsafe` 的 crate。 |
 | **`crates/core`** | YAML、网表、MuJoCo/运动学、CAN、手柄、QEMU 计划。 |
 | **`crates/server`** | axum HTTP、WebSocket 快照流和静态网页。 |
@@ -200,7 +201,7 @@ cargo run -p robospace-desktop
 
 > `board exec` 通过 SSH 进客人机。客人机内核走到串口登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY。点一下该区域即可打字，Ctrl+V 或 Ctrl+Shift+V 粘贴，选中后 Ctrl+Shift+C 复制，并可运行 `ls`、`cd`、Tab 补全、方向键历史和 Ctrl+C 等常规命令。页面把客人机串口 TTY 设成控制台的行列数，因此 `vi` 这类全屏编辑器会在可见区域里画出文件。也可以在这个 shell 里启动运动程序。
 >
-> 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。CAN、IMU 和手柄桥留在 `--bridge-host`，默认 `127.0.0.1`。
+> 命令行的 `serve --host` 留在回环。容器镜像传入 `0.0.0.0`。CAN、IMU、手柄和深度桥留在 `--bridge-host`，默认 `127.0.0.1`。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -365,7 +366,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 �
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后拉起 CAN0–CAN3 接口 `can0`–`can3`，比特率取 YAML 的 `can_bitrate`，并创建 `/dev/ttyUSB0` 和虚拟 Xbox 手柄，再桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。IMU 的 USB 接到 RDK `usb3_2`。主机每 2 ms 从植物模型 IMU 发出一帧 HI91。RDK `vin5v` 可读且为 0 V 时停发。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后拉起 CAN0–CAN3 接口 `can0`–`can3`，比特率取 YAML 的 `can_bitrate`，并创建 `/dev/ttyUSB0` 和虚拟 Xbox 手柄，再桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。IMU 的 USB 接到 RDK `usb3_2`。主机每 2 ms 从植物模型 IMU 发出一帧 HI91。RDK `vin5v` 可读且为 0 V 时停发。可选 D435i 记在 RDK `usb3_3`。主机不把 USB 透传进客人机。TCP 8775 桥接 480×270 Z16 帧。客人机已安装 ROS 2 时发布 `/camera/camera/depth/image_rect_raw`。未改过的 `start_camera.sh` 仍会等真实 RealSense。仿真时应跳过 RealSense，对已有深度话题启动 `depth_node`（`depth.launch.py start_camera:=false`）。`vin5v` 为 0 V 时相机掉电并停止出图。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch
@@ -391,6 +392,7 @@ axum 托管界面和这些路由：
 | `GET /api/stream` | WebSocket 快照流，约 30 Hz。串口文本在变化时才发送。 |
 | `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口 / resize，以及 `pause` / `resume`。需要 `X-Robospace-Token`。 |
 | `POST /api/joy` | 页面 Gamepad API 上报的一帧 Xbox 手柄。需要 `X-Robospace-Token`。 |
+| `GET /api/depth` | 最新 480×270 Z16 深度帧。快照 JSON 不含整帧。 |
 | `GET /api/assets/{*path}` | 缓存中的网格、MJCF、URDF 和 PCB STEP。 |
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
@@ -400,7 +402,7 @@ axum 托管界面和这些路由：
 - 不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。客人机是通用 aarch64 Ubuntu。
 - 电路是集总平均模型：电阻、绕组上的电感、理想源。没有开关级 MOSFET，也没有 PCB 铜箔。
 - 电机绕组是可选 YAML。绕组绑到关节后，MuJoCo 力矩为 ngspice 算出的 `N · Kt · I`。默认网表不含绕组，关节力矩来自 CAN 命令或保持 PD。
-- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。缺失时仍是近似骨架，并说明需要 `robospace assets fetch roboto-origin`。每台电机带状态指示灯：失能红灯、使能绿灯、欠压红灯闪烁。
+- 描述包在缓存里时，三维视图按 MJCF 体坐标系绘制钉住的 STL 网格。`assets fetch roboto-origin` 同时拉取外观头壳 STL 和 V2.0 头部 STEP。这些叠加网格不进 git。缺件时退回部分网格或近似骨架，并说明需要 `robospace assets fetch roboto-origin`。每台电机带状态指示灯：失能红灯、使能绿灯、欠压红灯闪烁。电路 2D/3D 仍是现有三块模块，只在 RDK `USB3 3` 标识 D435i 状态。
 - `robospace assets fetch boards` 保存官方 RDK X5 和三合一板 PCB 模型。电路二维是板面俯视，三维是工作室光。有缓存时三维画出这些模型。RDK 的 STEP 里已有的插座不再叠盒子；HDMI、四个 USB 3 和三合一板上的接插件在该 STEP 里没有实体，仍画简易体。没有缓存时板体仍是盒子，接插件位置不变，并说明需要 `robospace assets fetch boards`。电池继续用盒子。这些坐标是视图布置，不是制造尺寸。RDK X5 与三合一板之间的连线从接插件引出后，沿折线绕过板框。各条连线各走各的通道。图上不标注导线名称和电流。接插件名称紧邻各自接插件，并与该接插件对齐，间距均匀；两段文字会重叠时上下错开，长名称可以折成两行。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>

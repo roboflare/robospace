@@ -13,6 +13,10 @@ use crate::error::{Error, Result};
 
 pub const DESCRIPTION_COMMIT: &str = "9634c8b357255fac0e9f9ba5f0486ccb04cc7019";
 pub const DESCRIPTION_REPO: &str = "Roboparty/rpo_description";
+pub const APPEARANCE_COMMIT: &str = "4bf61434f4925fbd9076a82d3639b0d6e7133f60";
+pub const APPEARANCE_REPO: &str = "Roboparty/rpo_appearance";
+pub const HARDWARE_COMMIT: &str = "e60f6745b27b2331dff28c01284c1fe6cee74d42";
+pub const HARDWARE_REPO: &str = "Roboparty/rpo_hardware";
 
 struct Pin {
     path: &'static str,
@@ -152,6 +156,40 @@ struct BoardFile {
     sha256: &'static str,
 }
 
+struct OverlayFile {
+    path: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+}
+
+const OVERLAY_FILES: &[OverlayFile] = &[
+    OverlayFile {
+        path: "appearance/head_front.STL",
+        url: "https://raw.githubusercontent.com/Roboparty/rpo_appearance/4bf61434f4925fbd9076a82d3639b0d6e7133f60/V1.0/1-%E5%A4%B4%E5%89%8D.stl",
+        sha256: "67502e23410660f0ac89ec5032512639cfe7c847f962750289ca98c605f6532e",
+    },
+    OverlayFile {
+        path: "appearance/head_back.STL",
+        url: "https://raw.githubusercontent.com/Roboparty/rpo_appearance/4bf61434f4925fbd9076a82d3639b0d6e7133f60/V1.0/2-%E5%A4%B4%E5%90%8E.stl",
+        sha256: "2f1179fd2187a36db4434b30c2dcfe99fccbcd88cba9dab7b5ff01984e436c39",
+    },
+    OverlayFile {
+        path: "appearance/neck.STL",
+        url: "https://raw.githubusercontent.com/Roboparty/rpo_appearance/4bf61434f4925fbd9076a82d3639b0d6e7133f60/V1.0/3-%E8%84%96%E5%AD%90%20%E9%BB%91.stl",
+        sha256: "eba4327e2bc3f05f16c42ce004565c78d433fed6324e2aa775a9d95d35cda23a",
+    },
+    OverlayFile {
+        path: "hardware/head_top.STEP",
+        url: "https://raw.githubusercontent.com/Roboparty/rpo_hardware/e60f6745b27b2331dff28c01284c1fe6cee74d42/V2.0/roboto_origin_mechanic/02_Manufacturing/3D_Printing/A2_3D_print/%E5%A4%B4%E4%B8%8A.STEP",
+        sha256: "d6fe0adb2a82fced69b106a911e33af4c609d595ff9a1932b4e693b1608621d4",
+    },
+    OverlayFile {
+        path: "hardware/head_bottom.STEP",
+        url: "https://raw.githubusercontent.com/Roboparty/rpo_hardware/e60f6745b27b2331dff28c01284c1fe6cee74d42/V2.0/roboto_origin_mechanic/02_Manufacturing/3D_Printing/A2_3D_print/%E5%A4%B4%E4%B8%8B%E4%BB%85%E6%9D%BF%E6%9D%90%E5%A2%9E%E9%AB%98.STEP",
+        sha256: "e1adb06a160131b9c25012d63c8eb2484ec23fe44b480cafe173d010099cd217",
+    },
+];
+
 const BOARD_FILES: &[BoardFile] = &[
     BoardFile {
         name: "rdk_x5.stp",
@@ -171,6 +209,7 @@ thread_local! {
     static PIN_OVERRIDE: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
     static BOARD_CACHE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static BOARD_PINS: RefCell<Option<Vec<(String, String, String)>>> = const { RefCell::new(None) };
+    static OVERLAY_PINS: RefCell<Option<Vec<(String, String, String)>>> = const { RefCell::new(None) };
 }
 
 static CACHE_GLOBAL: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -203,6 +242,10 @@ pub fn set_board_cache_root_global_for_test(path: Option<PathBuf>) {
 
 pub fn set_board_pins_for_test(pins: Option<Vec<(String, String, String)>>) {
     BOARD_PINS.with(|slot| *slot.borrow_mut() = pins);
+}
+
+pub fn set_overlay_pins_for_test(pins: Option<Vec<(String, String, String)>>) {
+    OVERLAY_PINS.with(|slot| *slot.borrow_mut() = pins);
 }
 
 fn home_from(home: Option<OsString>) -> PathBuf {
@@ -241,6 +284,20 @@ pub fn cache_dir() -> PathBuf {
         .join(&DESCRIPTION_COMMIT[..12])
 }
 
+fn cache_overridden() -> bool {
+    CACHE_ROOT.with(|slot| slot.borrow().is_some())
+        || CACHE_GLOBAL.lock().expect("cache root").is_some()
+}
+
+/// Appearance STLs and V2.0 head STEP files. Tests keep them inside the
+/// overridden description cache so a temp root stays self-contained.
+pub fn overlay_dir() -> PathBuf {
+    if cache_overridden() {
+        return cache_dir();
+    }
+    home_from(std::env::var_os("HOME")).join(".cache/robospace/assets/roboto-origin")
+}
+
 pub fn mjcf_path() -> PathBuf {
     cache_dir().join("mjcf/rpo.xml")
 }
@@ -256,12 +313,19 @@ pub fn board_cache_dir() -> PathBuf {
 }
 
 pub fn resolve(relative: &str) -> Option<PathBuf> {
+    if relative.contains("..") || relative.contains('\\') {
+        return None;
+    }
     if FILES.iter().any(|pin| pin.path == relative) {
         let path = cache_dir().join(relative);
         return path.is_file().then_some(path);
     }
+    if overlay_pins().iter().any(|pin| pin.0 == relative) {
+        let path = overlay_dir().join(relative);
+        return path.is_file().then_some(path);
+    }
     let name = relative.strip_prefix("boards/")?;
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
+    if name.contains('/') {
         return None;
     }
     board_file(name)
@@ -292,11 +356,18 @@ pub fn missing_boards() -> Vec<String> {
 }
 
 pub fn missing() -> Vec<&'static str> {
-    FILES
+    let mut missing: Vec<&'static str> = FILES
         .iter()
         .filter(|pin| !cache_dir().join(pin.path).is_file())
         .map(|pin| pin.path)
-        .collect()
+        .collect();
+    missing.extend(
+        OVERLAY_FILES
+            .iter()
+            .filter(|pin| !overlay_dir().join(pin.path).is_file())
+            .map(|pin| pin.path),
+    );
+    missing
 }
 
 thread_local! {
@@ -311,7 +382,15 @@ pub fn verify_present() -> Result<()> {
     if FAIL_VERIFY.with(|slot| slot.replace(false)) {
         return Err(Error::Config("cached asset hash changed".into()));
     }
-    verify_files(&cache_dir(), &pins())
+    verify_files(&cache_dir(), &pins())?;
+    if PIN_OVERRIDE.with(|slot| slot.borrow().is_none()) {
+        let overlay: Vec<(String, String)> = overlay_pins()
+            .into_iter()
+            .map(|pin| (pin.0, pin.2))
+            .collect();
+        verify_files(&overlay_dir(), &overlay)?;
+    }
+    Ok(())
 }
 
 pub fn verify_files(root: &Path, pins: &[(String, String)]) -> Result<()> {
@@ -333,7 +412,34 @@ pub fn verify_files(root: &Path, pins: &[(String, String)]) -> Result<()> {
 }
 
 pub fn fetch() -> Result<()> {
-    fetch_into(&cache_dir(), &pins(), &asset_base())
+    fetch_into(&cache_dir(), &pins(), &asset_base())?;
+    fetch_overlay()
+}
+
+pub fn fetch_overlay() -> Result<()> {
+    let root = overlay_dir();
+    fs::create_dir_all(&root).map_err(|error| Error::io(&root, error))?;
+    for (relative, url, sha256) in overlay_pins() {
+        download_verified(&url, &root.join(&relative), &sha256)?;
+    }
+    Ok(())
+}
+
+fn overlay_pins() -> Vec<(String, String, String)> {
+    OVERLAY_PINS
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| {
+            OVERLAY_FILES
+                .iter()
+                .map(|pin| {
+                    (
+                        pin.path.to_string(),
+                        pin.url.to_string(),
+                        pin.sha256.to_string(),
+                    )
+                })
+                .collect()
+        })
 }
 
 pub fn fetch_boards() -> Result<()> {
@@ -427,6 +533,7 @@ mod tests {
             set_board_cache_root_for_test(None);
             set_board_cache_root_global_for_test(None);
             set_board_pins_for_test(None);
+            set_overlay_pins_for_test(None);
         }
     }
 
@@ -478,6 +585,13 @@ mod tests {
             .join(&DESCRIPTION_COMMIT[..12]);
         assert!(pinned.ends_with(&DESCRIPTION_COMMIT[..12]));
         assert!(asset_base().contains(DESCRIPTION_REPO));
+        assert_eq!(&APPEARANCE_COMMIT[..7], "4bf6143");
+        assert_eq!(&HARDWARE_COMMIT[..7], "e60f674");
+        assert!(OVERLAY_FILES.iter().all(|pin| pin.sha256.len() == 64));
+        assert!(OVERLAY_FILES
+            .iter()
+            .any(|pin| pin.path == "appearance/head_front.STL"));
+        assert!(overlay_dir().ends_with("assets/roboto-origin") || cache_overridden());
     }
 
     #[test]
@@ -486,13 +600,21 @@ mod tests {
         let root = temp("resolve");
         set_cache_root_for_test(Some(root.clone()));
         assert!(resolve("../secret").is_none());
+        assert!(resolve("appearance/../secret").is_none());
         assert!(resolve("mjcf/rpo.xml").is_none());
+        assert!(resolve("appearance/head_front.STL").is_none());
         let xml = root.join("mjcf/rpo.xml");
         fs::create_dir_all(xml.parent().unwrap()).unwrap();
         fs::write(&xml, b"hi").unwrap();
         assert_eq!(resolve("mjcf/rpo.xml"), Some(xml.clone()));
         assert!(missing().contains(&"LICENSE"));
+        assert!(missing().contains(&"appearance/head_front.STL"));
         assert!(!missing().contains(&"mjcf/rpo.xml"));
+        let overlay = root.join("appearance/head_front.STL");
+        fs::create_dir_all(overlay.parent().unwrap()).unwrap();
+        fs::write(&overlay, b"stl").unwrap();
+        assert_eq!(resolve("appearance/head_front.STL"), Some(overlay));
+        assert!(!missing().contains(&"appearance/head_front.STL"));
 
         let pins = vec![("a.txt".into(), hex_sha256(b"hi"))];
         fs::write(root.join("a.txt"), b"hi").unwrap();
@@ -503,6 +625,7 @@ mod tests {
         assert!(verify_present().is_err());
         set_pins_for_test(None);
         fs::remove_file(&xml).unwrap();
+        fs::remove_file(root.join("appearance/head_front.STL")).unwrap();
         assert!(verify_present().is_ok());
 
         let hidden = root.join("hidden.txt");
@@ -557,10 +680,19 @@ mod tests {
 
         let root = temp("wrapper-ok");
         set_cache_root_for_test(Some(root));
-        set_asset_base_for_test(Some(base));
+        set_asset_base_for_test(Some(base.clone()));
         set_pins_for_test(Some(vec![("a.txt".into(), hex_sha256(b"hi"))]));
+        set_overlay_pins_for_test(Some(vec![(
+            "appearance/head_front.STL".into(),
+            format!("{base}/head_front.STL"),
+            hex_sha256(b"hi"),
+        )]));
         fetch().unwrap();
         verify_present().unwrap();
+        assert_eq!(
+            fs::read(overlay_dir().join("appearance/head_front.STL")).unwrap(),
+            b"hi"
+        );
     }
 
     #[test]
@@ -576,6 +708,7 @@ mod tests {
         set_board_cache_root_for_test(Some(root.clone()));
         assert!(resolve("boards/rdk_x5.stp").is_none());
         assert!(resolve("boards/../secret").is_none());
+        assert!(resolve("boards/rdk_x5/extra.stp").is_none());
         assert_eq!(missing_boards().len(), 2);
         fs::write(root.join("rdk_x5.stp"), b"step").unwrap();
         assert_eq!(resolve("boards/rdk_x5.stp"), Some(root.join("rdk_x5.stp")));
@@ -616,6 +749,49 @@ mod tests {
         )
         .unwrap_err();
         assert!(!error.to_string().is_empty());
+    }
+
+    #[test]
+    fn overlay_models_fetch_and_resolve_beside_the_description() {
+        let _reset = Reset;
+        let root = temp("overlay");
+        set_cache_root_for_test(Some(root.clone()));
+        assert_eq!(overlay_dir(), root);
+        assert!(resolve("hardware/head_top.STEP").is_none());
+        let address = serve(b"head");
+        set_overlay_pins_for_test(Some(vec![
+            (
+                "appearance/head_front.STL".into(),
+                format!("http://{address}/head_front.STL"),
+                hex_sha256(b"head"),
+            ),
+            (
+                "hardware/head_top.STEP".into(),
+                format!("http://{address}/head_top.STEP"),
+                hex_sha256(b"head"),
+            ),
+        ]));
+        fetch_overlay().unwrap();
+        assert_eq!(
+            fs::read(root.join("appearance/head_front.STL")).unwrap(),
+            b"head"
+        );
+        assert_eq!(
+            resolve("hardware/head_top.STEP"),
+            Some(root.join("hardware/head_top.STEP"))
+        );
+        fetch_overlay().unwrap();
+        let blocked = temp("overlay-blocked");
+        let file = blocked.join("file");
+        fs::write(&file, b"x").unwrap();
+        set_cache_root_for_test(Some(file));
+        assert!(fetch_overlay().is_err());
+        set_cache_root_for_test(None);
+        set_cache_root_global_for_test(None);
+        let production = overlay_dir();
+        assert!(production.ends_with("assets/roboto-origin"));
+        let _ = APPEARANCE_REPO;
+        let _ = HARDWARE_REPO;
     }
 
     #[test]

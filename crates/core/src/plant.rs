@@ -74,6 +74,22 @@ impl Plant {
         &self.tau
     }
 
+    pub fn prepare_rays(&mut self) {
+        #[cfg(feature = "mujoco")]
+        if let Some(mujoco) = &mut self.mujoco {
+            mujoco.data.forward();
+        }
+    }
+
+    pub fn ray(&mut self, origin: [f64; 3], direction: [f64; 3]) -> Option<f64> {
+        #[cfg(feature = "mujoco")]
+        if let Some(mujoco) = &mut self.mujoco {
+            return mujoco.ray(origin, direction);
+        }
+        let _ = (origin, direction);
+        None
+    }
+
     pub fn imu(&self) -> ImuSample {
         #[cfg(feature = "mujoco")]
         if let Some(mujoco) = &self.mujoco {
@@ -176,6 +192,15 @@ impl MujocoPlant {
             quat,
             fixed_base,
         })
+    }
+
+    fn ray(&mut self, origin: [f64; 3], direction: [f64; 3]) -> Option<f64> {
+        let (_, distance) = self.data.ray(&origin, &direction, None, true, None, None);
+        if distance >= 0.0 {
+            Some(distance)
+        } else {
+            None
+        }
     }
 
     fn imu(&self) -> ImuSample {
@@ -331,6 +356,8 @@ mod tests {
         assert!(plant.positions()[0].abs() > 0.0);
         assert_eq!(plant.kind(), "kinematic");
         assert_eq!(plant.imu(), ImuSample::rest());
+        plant.prepare_rays();
+        assert!(plant.ray([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]).is_none());
     }
 
     #[cfg(feature = "mujoco")]
@@ -364,6 +391,10 @@ mod tests {
             "mujoco hinge did not move: {}",
             plant.positions()[3]
         );
+        plant.prepare_rays();
+        let hit = plant.ray([0.0, 0.0, 2.0], [0.0, 0.0, -1.0]);
+        assert!(hit.is_some(), "downward ray should hit the stacked spheres");
+        assert!(plant.ray([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -466,6 +497,10 @@ mod tests {
         plant.set_pose(&[0.1; JOINT_COUNT]);
         assert!((plant.positions()[0] - 0.1).abs() < 1e-5);
         assert!(plant.velocities()[0].abs() < 1e-5);
+        plant.prepare_rays();
+        let hit = plant.ray([0.0, 0.0, 1.2], [0.0, 0.0, -1.0]);
+        assert!(hit.is_some(), "downward ray should hit a hinge sphere");
+        assert!(plant.ray([0.0, 0.0, 1.2], [0.0, 0.0, 0.0]).is_none());
         plant.step(&[0.0; JOINT_COUNT], 0.002);
 
         let hinge = hinged(&dir, false, true);

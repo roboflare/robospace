@@ -7,6 +7,7 @@
 
 pub mod assets;
 pub mod can;
+pub mod depth;
 pub mod dm;
 pub mod elaborate;
 pub mod engine;
@@ -20,6 +21,7 @@ pub mod joy;
 pub mod model;
 pub mod plant;
 pub mod protocol;
+pub mod visual;
 
 pub fn spice_available() -> bool {
     robospace_spice::available()

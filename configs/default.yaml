@@ -34,4 +34,6 @@ circuit:
       from: { module: tri_one, port: usbc_can }
       to: { module: rdk_x5, port: usb3_1 }
       source: "USB2CAN data lead from the tri-in-one board to RDK USB3 1"
+# Optional Intel RealSense D435i is recorded on RDK usb3_3 in the robot YAML.
+# Circuit 2D/3D mark that USB connector; they do not add a camera module.
 motion: robots/roboto_origin.yaml

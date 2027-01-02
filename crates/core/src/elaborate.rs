@@ -552,6 +552,8 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
         })
         .collect();
     reserve_imu_usb_labels(boards, &mut modules);
+    reserve_camera_usb_labels(boards, &mut modules);
+    clear_outer_wires_of_usb_labels(&modules, &mut wires);
     layout_scene_labels(&mut modules, &mut wires);
     align_can_row_labels(&mut modules);
 
@@ -987,6 +989,45 @@ fn label_row_step(slot: &SlotView) -> f32 {
     }
 }
 
+fn clear_outer_wires_of_usb_labels(modules: &[ModuleView], wires: &mut [SceneWire]) {
+    let mut need = f32::NEG_INFINITY;
+    let mut board_right = f32::NEG_INFINITY;
+    for module in modules {
+        for slot in &module.slots {
+            if !slot.layout_suffix.contains("D435i") {
+                continue;
+            }
+            let width = slot_display_lines(slot)
+                .iter()
+                .map(|line| line_width(line))
+                .fold(0.0_f32, f32::max);
+            need = need.max(slot.x_mm + slot.size_mm[0] / 2.0 + LABEL_GAP_MM + width);
+            board_right = module.origin_mm[0] + module.size_mm[0] / 2.0;
+        }
+    }
+    if !need.is_finite() {
+        return;
+    }
+    let clear = need + LABEL_GAP_MM;
+    let outer = board_right + 10.0;
+    for wire in wires.iter_mut() {
+        let mut changed = false;
+        for (mm, metres) in wire.path_mm.iter_mut().zip(wire.path_m.iter_mut()) {
+            if mm[0] > outer + 0.5 && mm[0] < clear {
+                mm[0] = clear;
+                metres[0] = clear / 1000.0;
+                changed = true;
+            }
+        }
+        if changed {
+            let (label_at, label_anchor) = wire_label_pose(&wire.path_mm, modules);
+            wire.label_x_mm = label_at[0];
+            wire.label_y_mm = label_at[1];
+            wire.label_anchor = label_anchor;
+        }
+    }
+}
+
 fn slot_display_lines(slot: &SlotView) -> Vec<String> {
     let mut lines = if slot.label_lines.is_empty() {
         vec![slot.label.clone()]
@@ -1002,6 +1043,40 @@ fn slot_display_lines(slot: &SlotView) -> Vec<String> {
             .map(|last| last.push_str(&slot.layout_suffix));
     }
     lines
+}
+
+/// Widen a USB connector label after the first layout pass.
+pub fn mark_usb_suffix(scene: &mut crate::protocol::Scene, usb: &str, suffix: &str) {
+    let mut found = false;
+    for module in &mut scene.modules {
+        if let Some(slot) = module.slots.iter_mut().find(|slot| slot.port_id == usb) {
+            slot.layout_suffix = suffix.into();
+            found = true;
+        }
+    }
+    if found {
+        clear_outer_wires_of_usb_labels(&scene.modules, &mut scene.wires);
+        layout_scene_labels(&mut scene.modules, &mut scene.wires);
+        align_can_row_labels(&mut scene.modules);
+    }
+}
+
+fn reserve_camera_usb_labels(boards: &[Board], modules: &mut [ModuleView]) {
+    for board in boards {
+        if board.guest.is_none() {
+            continue;
+        }
+        let Some(module) = modules.iter_mut().find(|module| module.id == board.id) else {
+            continue;
+        };
+        if let Some(slot) = module
+            .slots
+            .iter_mut()
+            .find(|slot| slot.port_id == "usb3_3")
+        {
+            slot.layout_suffix = " D435i no model".into();
+        }
+    }
 }
 
 fn reserve_imu_usb_labels(boards: &[Board], modules: &mut [ModuleView]) {
@@ -2287,7 +2362,7 @@ mod tests {
             .unwrap()
             .slots
             .iter()
-            .all(|slot| slot.layout_suffix.is_empty()));
+            .all(|slot| slot.port_id == "usb3_3" || slot.layout_suffix.is_empty()));
 
         let mut modules = elaborated.scene.modules.clone();
         let mut orphan = system.boards[0].clone();
@@ -2299,6 +2374,38 @@ mod tests {
             .unwrap()
             .guest
             .clone();
-        reserve_imu_usb_labels(&[orphan], &mut modules);
+        reserve_imu_usb_labels(std::slice::from_ref(&orphan), &mut modules);
+        reserve_camera_usb_labels(std::slice::from_ref(&orphan), &mut modules);
+        let mut no_usb3_modules = elaborated.scene.modules.clone();
+        for module in &mut no_usb3_modules {
+            module.slots.retain(|slot| slot.port_id != "usb3_3");
+        }
+        reserve_camera_usb_labels(&system.boards, &mut no_usb3_modules);
+
+        let mut unmarked = elaborated.scene.clone();
+        for module in &mut unmarked.modules {
+            for slot in &mut module.slots {
+                slot.layout_suffix.clear();
+            }
+        }
+        let before = unmarked.wires.clone();
+        clear_outer_wires_of_usb_labels(&unmarked.modules, &mut unmarked.wires);
+        assert_eq!(unmarked.wires[0].path_mm, before[0].path_mm);
+        mark_usb_suffix(&mut unmarked, "missing", " D435i no model");
+        assert!(unmarked.modules.iter().all(|module| module
+            .slots
+            .iter()
+            .all(|slot| slot.layout_suffix.is_empty())));
+        mark_usb_suffix(&mut unmarked, "usb3_4", " D435i no model");
+        assert!(unmarked.modules.iter().any(|module| module
+            .slots
+            .iter()
+            .any(|slot| slot.port_id == "usb3_4" && slot.layout_suffix.contains("D435i"))));
+        let usb_can = unmarked
+            .wires
+            .iter()
+            .find(|wire| wire.id == "usb_can")
+            .unwrap();
+        assert!(usb_can.path_mm.iter().any(|point| point[0] > 330.0));
     }
 }

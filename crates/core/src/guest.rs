@@ -518,7 +518,13 @@ pub struct GuestProcess {
 
 impl GuestProcess {
     #[allow(clippy::question_mark)]
-    pub fn spawn(guest: &GuestConfig, can_port: u16, imu_port: u16, joy_port: u16) -> Result<Self> {
+    pub fn spawn(
+        guest: &GuestConfig,
+        can_port: u16,
+        imu_port: u16,
+        joy_port: u16,
+        depth_port: u16,
+    ) -> Result<Self> {
         let missing = missing_tools();
         if !missing.is_empty() {
             return Err(Error::Board(format!(
@@ -536,6 +542,7 @@ impl GuestProcess {
             can_port,
             imu_port,
             joy_port,
+            depth_port,
             guest.can_bitrate,
             guest.imu.baud,
         )?;
@@ -733,6 +740,7 @@ fn write_seed(
     can_port: u16,
     imu_port: u16,
     joy_port: u16,
+    depth_port: u16,
     can_bitrate: u32,
     imu_baud: u32,
 ) -> Result<PathBuf> {
@@ -751,25 +759,28 @@ fn write_seed(
     let script = include_str!("../../../configs/guest/bootstrap.sh");
     let relay = include_str!("../../../configs/guest/can_relay.py");
     let joy = include_str!("../../../configs/guest/joy_relay.py");
+    let depth = include_str!("../../../configs/guest/depth_relay.py");
     fs::write(
         &meta_data,
         format!(
             "instance-id: {}\nlocal-hostname: rdk-x5\n",
-            instance_id(script, relay, joy)
+            instance_id(script, relay, joy, depth)
         ),
     )
     .map_err(|error| Error::io(&meta_data, error))?;
     let user = format!(
-        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\n  - [sh, -c, \"sed -i 's/^LABEL=UEFI/# LABEL=UEFI/' /etc/fstab || true; mkdir -p /etc/systemd/system.conf.d; printf '%s\\\\n' '[Manager]' 'DefaultTimeoutStartSec=300s' 'DefaultDeviceTimeoutSec=300s' >/etc/systemd/system.conf.d/99robospace.conf; systemctl enable --now serial-getty@ttyAMA0 >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\", \"{imu_baud}\"]\n",
+        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\n  - [sh, -c, \"sed -i 's/^LABEL=UEFI/# LABEL=UEFI/' /etc/fstab || true; mkdir -p /etc/systemd/system.conf.d; printf '%s\\\\n' '[Manager]' 'DefaultTimeoutStartSec=300s' 'DefaultDeviceTimeoutSec=300s' >/etc/systemd/system.conf.d/99robospace.conf; systemctl enable --now serial-getty@ttyAMA0 >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\n  - path: /var/lib/robospace/depth_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {depth_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\", \"{imu_baud}\", \"{depth_port}\"]\n",
         public = public.trim(),
         script_b64 = base64(script.as_bytes()),
         relay_b64 = base64(relay.as_bytes()),
         joy_b64 = base64(joy.as_bytes()),
+        depth_b64 = base64(depth.as_bytes()),
         can_port = can_port,
         imu_port = imu_port,
         joy_port = joy_port,
         can_bitrate = can_bitrate,
         imu_baud = imu_baud,
+        depth_port = depth_port,
     );
     if let Err(error) = crate::error::adapt_io(fs::write(&user_data, user), &user_data) {
         return Err(error);
@@ -810,12 +821,13 @@ fn ensure_key() -> Result<()> {
     }
 }
 
-fn instance_id(script: &str, can: &str, joy: &str) -> String {
+fn instance_id(script: &str, can: &str, joy: &str, depth: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(script.as_bytes());
     hasher.update(can.as_bytes());
     hasher.update(joy.as_bytes());
+    hasher.update(depth.as_bytes());
     let digest = hasher.finalize();
     let mut hex = String::from("rdk-x5-");
     for byte in digest.iter().take(6) {
@@ -1060,11 +1072,12 @@ mod tests {
         );
         assert_eq!(parse_virtual_size("{\"format\": \"qcow2\"}"), None);
         assert_eq!(parse_virtual_size("{\"virtual-size\": }"), None);
-        let first = instance_id("boot", "can", "joy");
-        let second = instance_id("boot", "can", "joy2");
+        let first = instance_id("boot", "can", "joy", "depth");
+        let second = instance_id("boot", "can", "joy2", "depth");
         assert!(first.starts_with("rdk-x5-"));
         assert_ne!(first, second);
-        assert_eq!(first, instance_id("boot", "can", "joy"));
+        assert_eq!(first, instance_id("boot", "can", "joy", "depth"));
+        assert_ne!(first, instance_id("boot", "can", "joy", "depth2"));
         assert!(which_in("anything", None).is_none());
         let _ = image_url();
         let _ = std::thread::spawn(|| {
@@ -1135,6 +1148,11 @@ mod tests {
         assert!(script.contains("jammy main"));
         let joy = include_str!("../../../configs/guest/joy_relay.py");
         assert!(joy.contains("@llHHi"));
+        let depth = include_str!("../../../configs/guest/depth_relay.py");
+        assert!(depth.contains("/camera/camera/depth/image_rect_raw"));
+        assert!(depth.contains("16UC1"));
+        assert!(script.contains("depth_relay.py"));
+        assert!(script.contains("DEPTH_PORT"));
         let can = include_str!("../../../configs/guest/can_relay.py");
         assert!(can.contains("sock.bind((name,))"));
         assert!(can.contains("except OSError"));
@@ -1161,7 +1179,7 @@ mod tests {
         assert!(missing.iter().any(|item| item.contains("qemu-img")));
         assert!(missing.iter().any(|item| item.contains("AAVMF")));
         assert!(missing.iter().any(|item| item.contains("Ubuntu image")));
-        assert!(GuestProcess::spawn(&guest(), 1, 2, 3).is_err());
+        assert!(GuestProcess::spawn(&guest(), 1, 2, 3, 4).is_err());
 
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -1331,10 +1349,12 @@ mod tests {
         let _reset = Reset;
         let (_root, bin) = install_board("guest");
         let config = guest();
-        let mut process = GuestProcess::spawn(&config, 8772, 8773, 8774).unwrap();
+        let mut process = GuestProcess::spawn(&config, 8772, 8773, 8774, 8775).unwrap();
         let user = fs::read_to_string(board_cache().join("user-data")).unwrap();
         assert!(user.contains("joy_relay.py"));
+        assert!(user.contains("depth_relay.py"));
         assert!(user.contains("\"8774\""));
+        assert!(user.contains("\"8775\""));
         assert!(user.contains("\"921600\""));
         assert!(overlay_path().is_file());
         assert!(user.contains("bootcmd:"));
@@ -1378,7 +1398,7 @@ mod tests {
         drop(process);
 
         set_kill_bin_for_test(Some(bin.join("missing-kill")));
-        let mut paused = GuestProcess::spawn(&config, 8772, 8773, 8774).unwrap();
+        let mut paused = GuestProcess::spawn(&config, 8772, 8773, 8774, 8775).unwrap();
         assert!(paused
             .pause()
             .unwrap_err()
@@ -1394,7 +1414,7 @@ mod tests {
         set_kill_bin_for_test(None);
         paused.stop();
 
-        assert!(GuestProcess::spawn(&config, 1, 2, 3).is_ok());
+        assert!(GuestProcess::spawn(&config, 1, 2, 3, 4).is_ok());
         ssh_exec(&config, "true").unwrap();
         fs::write(bin.join("ssh-code"), b"0\n").unwrap();
         resize_serial(&config, 17, 77).unwrap();
@@ -1437,12 +1457,12 @@ mod tests {
         let _reset = Reset;
         let (_root, bin) = install_board("seed");
         fs::write(bin.join("cloud-localds"), b"not a program").unwrap();
-        let error = GuestProcess::spawn(&guest(), 1, 2, 3)
+        let error = GuestProcess::spawn(&guest(), 1, 2, 3, 4)
             .err()
             .expect("cloud-localds should fail to start");
         assert!(error.to_string().contains("cloud-localds"));
         executable(&bin, "cloud-localds", "#!/bin/sh\nexit 1\n");
-        let error = GuestProcess::spawn(&guest(), 1, 2, 3)
+        let error = GuestProcess::spawn(&guest(), 1, 2, 3, 4)
             .err()
             .expect("cloud-localds should exit");
         assert!(error.to_string().contains("cloud-localds"));
@@ -1453,21 +1473,21 @@ mod tests {
             "#!/bin/sh\ncp \"$2\" \"$1\"\nexit 0\n",
         );
         fs::write(bin.join("qemu-system-aarch64"), b"not executable").unwrap();
-        let error = GuestProcess::spawn(&guest(), 1, 2, 3)
+        let error = GuestProcess::spawn(&guest(), 1, 2, 3, 4)
             .err()
             .expect("qemu should fail to start");
         assert!(error.to_string().contains("qemu"));
 
         fs::remove_file(key_path().with_extension("pub")).unwrap();
         executable(&bin, "qemu-system-aarch64", "#!/bin/sh\nexit 0\n");
-        let error = write_seed(1, 2, 3, 1_000_000, 921_600).unwrap_err();
+        let error = write_seed(1, 2, 3, 4, 1_000_000, 921_600).unwrap_err();
         assert!(error.to_string().contains("pub"));
 
         let meta = board_cache().join("meta-data");
         let _ = fs::remove_file(&meta);
         fs::create_dir_all(&meta).unwrap();
         fs::write(key_path().with_extension("pub"), b"ssh-ed25519 test\n").unwrap();
-        assert!(write_seed(1, 2, 3, 1_000_000, 921_600).is_err());
+        assert!(write_seed(1, 2, 3, 4, 1_000_000, 921_600).is_err());
 
         let blocked = temp("key-parent");
         let file = blocked.join("file");
@@ -1484,7 +1504,7 @@ mod tests {
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
         executable(&bin, "ssh-keygen", "#!/bin/sh\nexit 3\n");
         assert!(ensure_key().unwrap_err().to_string().contains("ssh-keygen"));
-        assert!(write_seed(1, 2, 3, 1_000_000, 921_600)
+        assert!(write_seed(1, 2, 3, 4, 1_000_000, 921_600)
             .unwrap_err()
             .to_string()
             .contains("ssh-keygen"));
@@ -1508,10 +1528,10 @@ mod tests {
         set_path_override_for_test(Some(bin.into()));
         set_board_root_for_test(Some(root.clone()));
         fs::create_dir_all(board_cache().join("user-data")).unwrap();
-        assert!(write_seed(1, 2, 3, 1_000_000, 921_600).is_err());
+        assert!(write_seed(1, 2, 3, 4, 1_000_000, 921_600).is_err());
         let _ = fs::remove_dir(board_cache().join("user-data"));
         skip_tool_once("cloud-localds");
-        assert!(write_seed(1, 2, 3, 1_000_000, 921_600)
+        assert!(write_seed(1, 2, 3, 4, 1_000_000, 921_600)
             .unwrap_err()
             .to_string()
             .contains("cloud-localds"));
@@ -1520,7 +1540,7 @@ mod tests {
         let file = blocked.join("file");
         fs::write(&file, b"x").unwrap();
         set_board_root_for_test(Some(file.join("child")));
-        assert!(write_seed(1, 2, 3, 1_000_000, 921_600).is_err());
+        assert!(write_seed(1, 2, 3, 4, 1_000_000, 921_600).is_err());
 
         set_board_root_for_test(Some(root.clone()));
         set_firmware_override_for_test(Some(plain(&root, "AAVMF_CODE.fd")));
@@ -1528,7 +1548,7 @@ mod tests {
         skip_tool_once("qemu-system-aarch64");
         assert!(tool("qemu-system-aarch64").is_err(), "tool skip failed");
         skip_tool_once("qemu-system-aarch64");
-        let skipped = GuestProcess::spawn(&guest(), 1, 2, 3)
+        let skipped = GuestProcess::spawn(&guest(), 1, 2, 3, 4)
             .err()
             .expect("qemu skip");
         assert!(
@@ -1554,7 +1574,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nread user\necho \"got:$user\"\nsleep 2\n",
         );
-        let mut process = GuestProcess::spawn(&config, 8774, 8775, 8784).unwrap();
+        let mut process = GuestProcess::spawn(&config, 8774, 8775, 8784, 8794).unwrap();
         wait_serial(&process, "login:");
         process.poll_console();
         wait_serial(&process, "got:ubuntu");
@@ -1566,7 +1586,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nprintf '\\033[32mlogin:\\033[0m\\n'\nread user\necho \"got:$user\"\nsleep 2\n",
         );
-        let mut coloured = GuestProcess::spawn(&config, 8784, 8785, 8789).unwrap();
+        let mut coloured = GuestProcess::spawn(&config, 8784, 8785, 8789, 8795).unwrap();
         wait_serial(&coloured, "login:");
         assert!(
             coloured.serial_tail().contains("\u{1b}[32mlogin:"),
@@ -1587,7 +1607,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nread user\necho 'Password:'\nread pass\necho ready\nsleep 0.2\necho 'login:'\nsleep 2\n",
         );
-        let mut process = GuestProcess::spawn(&config, 8776, 8777, 8785).unwrap();
+        let mut process = GuestProcess::spawn(&config, 8776, 8777, 8785, 8796).unwrap();
         for _ in 0..12 {
             thread::sleep(std::time::Duration::from_millis(50));
             process.poll_console();
@@ -1599,7 +1619,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\nexit 0\n",
         );
-        let mut dead = GuestProcess::spawn(&config, 8778, 8779, 8786).unwrap();
+        let mut dead = GuestProcess::spawn(&config, 8778, 8779, 8786, 8797).unwrap();
         thread::sleep(std::time::Duration::from_millis(80));
         assert!(dead.write_serial("x\n").is_err());
 
@@ -1608,7 +1628,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'login:'\nexit 0\n",
         );
-        let mut closed_login = GuestProcess::spawn(&config, 8780, 8781, 8787).unwrap();
+        let mut closed_login = GuestProcess::spawn(&config, 8780, 8781, 8787, 8798).unwrap();
         wait_serial(&closed_login, "login:");
         closed_login.poll_console();
         closed_login.stop();
@@ -1618,7 +1638,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'Password:'\nexit 0\n",
         );
-        let mut closed_password = GuestProcess::spawn(&config, 8782, 8783, 8788).unwrap();
+        let mut closed_password = GuestProcess::spawn(&config, 8782, 8783, 8788, 8799).unwrap();
         closed_password.login = ConsoleLogin::WaitPassword;
         wait_serial(&closed_password, "Password:");
         closed_password.poll_console();
@@ -1629,7 +1649,7 @@ mod tests {
             "qemu-system-aarch64",
             "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; chmod -x \"$0\"; exit 0; fi\nsleep 2\n",
         );
-        let error = GuestProcess::spawn(&config, 1, 2, 3)
+        let error = GuestProcess::spawn(&config, 1, 2, 3, 4)
             .err()
             .expect("qemu should fail to start")
             .to_string();
@@ -1854,7 +1874,7 @@ mod tests {
             .spawn()
             .unwrap();
         thread::sleep(std::time::Duration::from_millis(50));
-        let mut process = GuestProcess::spawn(&guest(), 8772, 8773, 8774).unwrap();
+        let mut process = GuestProcess::spawn(&guest(), 8772, 8773, 8774, 8775).unwrap();
         assert!(wait_child(&mut stale));
         process.stop();
 

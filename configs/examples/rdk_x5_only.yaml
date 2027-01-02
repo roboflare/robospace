@@ -7,4 +7,6 @@ circuit:
       port: usbc_power
       voltage_v: 5.0
       source: "ideal 5 V while the tri-in-one board is not linked"
+# Optional Intel RealSense D435i is recorded on RDK usb3_3 in the robot YAML.
+# USB3 1 is free on this deck; the shared robot YAML keeps the camera on USB3 3.
 motion: ../robots/roboto_origin.yaml

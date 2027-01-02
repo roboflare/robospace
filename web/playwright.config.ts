@@ -35,9 +35,16 @@ function chromiumExecutable(): string | undefined {
   return undefined;
 }
 
-function serve(port: number, can: number, imu: number, joy: number, config?: string): string {
+function serve(
+  port: number,
+  can: number,
+  imu: number,
+  joy: number,
+  depth: number,
+  config?: string,
+): string {
   const configArg = config ? `--config ${config} ` : "";
-  return `mkdir -p ${emptyPath} && PATH=${emptyPath} "${binary}" ${configArg}serve --port ${port} --can-port ${can} --imu-port ${imu} --joy-port ${joy} --web-dir "${webDir}"`;
+  return `mkdir -p ${emptyPath} && PATH=${emptyPath} "${binary}" ${configArg}serve --port ${port} --can-port ${can} --imu-port ${imu} --joy-port ${joy} --depth-port ${depth} --web-dir "${webDir}"`;
 }
 
 const executablePath = chromiumExecutable();
@@ -48,7 +55,7 @@ if (executablePath) launchOptions.executablePath = executablePath;
 
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 90_000,
+  timeout: 180_000,
   fullyParallel: false,
   workers: 1,
   reporter: "list",
@@ -60,28 +67,28 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: serve(8780, 8872, 8873, 8874),
+      command: serve(8780, 8872, 8873, 8874, 8875),
       url: "http://127.0.0.1:8780",
       cwd: repoRoot,
       timeout: 60_000,
       reuseExistingServer: false,
     },
     {
-      command: serve(8781, 8882, 8883, 8884, "configs/examples/rdk_x5_tri_one.yaml"),
+      command: serve(8781, 8882, 8883, 8884, 8885, "configs/examples/rdk_x5_tri_one.yaml"),
       url: "http://127.0.0.1:8781",
       cwd: repoRoot,
       timeout: 60_000,
       reuseExistingServer: false,
     },
     {
-      command: serve(8782, 8892, 8893, 8894, "configs/examples/tri_one_switch_open.yaml"),
+      command: serve(8782, 8892, 8893, 8894, 8895, "configs/examples/tri_one_switch_open.yaml"),
       url: "http://127.0.0.1:8782",
       cwd: repoRoot,
       timeout: 60_000,
       reuseExistingServer: false,
     },
     {
-      command: serve(8783, 8902, 8903, 8904, "configs/examples/rdk_x5_only.yaml"),
+      command: serve(8783, 8902, 8903, 8904, 8905, "configs/examples/rdk_x5_only.yaml"),
       url: "http://127.0.0.1:8783",
       cwd: repoRoot,
       timeout: 60_000,

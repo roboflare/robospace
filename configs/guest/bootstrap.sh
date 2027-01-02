@@ -1,6 +1,6 @@
 #!/bin/bash
-# Bring up the Kvaser PCI CAN links, the IMU pty, and a virtual Xbox pad
-# inside the simulated RDK X5.
+# Bring up the Kvaser PCI CAN links, the IMU pty, a virtual Xbox pad
+# and the host depth bridge inside the simulated RDK X5.
 set -u
 HOST="${1:-10.0.2.2}"
 CAN_PORT="${2:-8772}"
@@ -8,6 +8,7 @@ IMU_PORT="${3:-8773}"
 JOY_PORT="${4:-8774}"
 CAN_BITRATE="${5:-1000000}"
 IMU_BAUD="${6:-921600}"
+DEPTH_PORT="${7:-8775}"
 export DEBIAN_FRONTEND=noninteractive
 # Ubuntu cloud images start unattended-upgrades after boot and hold
 # /var/lib/dpkg/lock-frontend. Interactive `apt` then prints
@@ -210,6 +211,7 @@ start_relay() {
 }
 start_relay can python3 /var/lib/robospace/can_relay.py "$HOST" "$CAN_PORT"
 start_relay joy python3 /var/lib/robospace/joy_relay.py "$HOST" "$JOY_PORT"
+start_relay depth python3 /var/lib/robospace/depth_relay.py "$HOST" "$DEPTH_PORT"
 if command -v socat >/dev/null; then
   start_relay imu socat TCP:"${HOST}:${IMU_PORT}",forever,interval=2,reuseaddr \
     PTY,link=/dev/ttyUSB0,raw,echo=0,mode=666,ispeed="${IMU_BAUD}",ospeed="${IMU_BAUD}"
@@ -221,14 +223,14 @@ setup_ros_apt || true
 unit=/etc/systemd/system/robospace-guest.service
 cat >"$unit" <<EOF
 [Unit]
-Description=robospace guest CAN, IMU and gamepad bridges
+Description=robospace guest CAN, IMU, depth and gamepad bridges
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT} ${CAN_BITRATE} ${IMU_BAUD}
+ExecStart=/var/lib/robospace/bootstrap.sh ${HOST} ${CAN_PORT} ${IMU_PORT} ${JOY_PORT} ${CAN_BITRATE} ${IMU_BAUD} ${DEPTH_PORT}
 
 [Install]
 WantedBy=multi-user.target

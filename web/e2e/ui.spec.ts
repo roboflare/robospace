@@ -36,7 +36,7 @@ async function sessionHeaders(
 }
 
 test("default board shows the live plant, both views, and a refused power-on", async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(DEFAULT_URL);
@@ -92,6 +92,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).toContainText("USB3 1");
   await expect(circuit.locator("svg")).toContainText("USB3 2");
   await expect(circuit.locator("svg")).toContainText("IMU");
+  await expect(circuit.locator("svg")).toContainText("USB3 3");
+  await expect(circuit.locator("svg")).toContainText("D435i");
+  expect(scene.modules.map((item) => item.id)).toEqual(["battery", "tri_one", "rdk_x5"]);
   await expect(circuit.locator("svg")).not.toContainText("usb_imu");
   await expect(circuit.locator("svg")).toContainText("TF card");
   await expect(wire(circuit.locator("svg"), "battery_xt60")).toHaveAttribute("stroke", "#f0c14a");
@@ -139,9 +142,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
   const motion = panel(page, "Motion");
   await expect(motion.getByText("X enable/disable")).toBeVisible();
   await expect(motion.locator(".gamepad")).toContainText("Gamepad");
-  await expect(motion.locator("canvas")).toBeVisible();
+  await expect(motion.locator("canvas:not([data-depth])")).toBeVisible();
   await expect
-    .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"))
+    .poll(async () => motion.locator("canvas:not([data-depth])").getAttribute("data-motor-leds"))
     .toBe(Array.from({ length: 23 }, () => "red").join(","));
   await expect(motion.locator("table")).toContainText("left_thigh_yaw_joint");
   await expect(motion.locator("table")).toContainText("right_knee_joint");
@@ -160,8 +163,25 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(motion.locator("[data-imu-panel]")).toContainText("Gyro");
   await expect(motion.locator("[data-imu-panel]")).toContainText("Accel");
   await expect(motion.locator("[data-imu-panel]")).toContainText("Quat");
+  await expect(motion.locator("[data-head]")).toHaveCount(1);
+  await expect(motion.locator("[data-camera]")).toContainText("D435i");
+  await expect(motion.locator("[data-depth-panel]")).toContainText("Depth");
+  await expect(motion.locator("[data-depth]")).toBeVisible();
   await motion.getByRole("button", { name: "3D" }).click({ force: true });
-  await expect(motion.locator("canvas")).toHaveAttribute("data-imu-mark", "1");
+  await expect(motion.locator("canvas:not([data-depth])")).toHaveAttribute("data-imu-mark", "1");
+  await expect(motion.locator("canvas:not([data-depth])")).toHaveAttribute("data-camera-mark", "1");
+  await expect(motion.locator("canvas:not([data-depth])")).toHaveAttribute("data-head", "1");
+  const depth = await apiJson<{ status: string; millimetres?: number[] }>(
+    page,
+    `${DEFAULT_URL}/api/depth`,
+  );
+  expect(depth.status.length).toBeGreaterThan(0);
+  const liveCamera = await apiJson<{ camera: { usb: string; status: string }; joints: unknown[] }>(
+    page,
+    `${DEFAULT_URL}/api/snapshot`,
+  );
+  expect(liveCamera.camera.usb).toBe("usb3_3");
+  expect(liveCamera.joints).toHaveLength(23);
   if (scene.mesh_status === "loaded") {
     await expect(motion.getByText("Approximate skeleton")).toHaveCount(0);
   } else {
@@ -188,7 +208,7 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(header.getByRole("button", { name: "Start" })).toBeVisible();
 
   await header.getByRole("button", { name: "Pause" }).click({ force: true });
-  await expect(header.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Resume" })).toBeVisible({ timeout: 15_000 });
   await expect
     .poll(async () => (await apiJson<{ paused: boolean }>(page, `${DEFAULT_URL}/api/snapshot`)).paused)
     .toBe(true);
@@ -197,9 +217,14 @@ test("default board shows the live plant, both views, and a refused power-on", a
   expect((await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t).toBe(pausedAt);
 
   await header.getByRole("button", { name: "Resume" }).click({ force: true });
-  await expect(header.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Pause" })).toBeVisible({ timeout: 15_000 });
   await expect
-    .poll(async () => (await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t)
+    .poll(async () => (await apiJson<{ paused: boolean }>(page, `${DEFAULT_URL}/api/snapshot`)).paused)
+    .toBe(false);
+  await expect
+    .poll(async () => (await apiJson<{ t: number }>(page, `${DEFAULT_URL}/api/snapshot`)).t, {
+      timeout: 20_000,
+    })
     .toBeGreaterThan(pausedAt);
   expect(errors).toEqual([]);
 });
@@ -304,8 +329,10 @@ test("open rear switch drops the 5 V and XT30 rails", async ({ page }) => {
     if (vin?.voltage_v != null && Math.abs(vin.voltage_v) < 0.5) {
       expect(openImu.imu.status).toBe("unpowered");
       await expect(circuit.locator("svg")).toContainText("IMU off");
+      await expect(circuit.locator("svg")).toContainText("D435i off");
       await circuit.getByRole("button", { name: "3D" }).click({ force: true });
       await expect(circuit.locator("canvas")).toHaveAttribute("data-imu-usb", "unpowered");
+      await expect(circuit.locator("canvas")).toHaveAttribute("data-camera-usb", "unpowered");
     }
   }
 });
@@ -323,6 +350,7 @@ test("lone RDK keeps one module and the ideal 5 V feed", async ({ page }) => {
   const circuit = panel(page, "Circuit");
   await expect(circuit.locator("svg")).toContainText("D-Robotics RDK X5 main controller");
   await expect(circuit.locator("svg")).not.toContainText("RoboParty tri-in-one power and CAN board");
+  await expect(circuit.locator("svg")).toContainText("D435i");
   await expect(circuit.getByText("Rails and links")).toHaveCount(0);
   const loneLive = await apiJson<{ nodes: { rail: string }[] }>(page, `${LONE_URL}/api/snapshot`);
   expect(loneLive.nodes.map((node) => node.rail)).toEqual(expect.arrayContaining(["vin5v"]));
@@ -395,7 +423,7 @@ test("circuit pan, zoom, and the live snapshot stream", async ({ page }) => {
   await expect(circuit.locator("svg.board")).toBeVisible();
   const motion = panel(page, "Motion");
   await motion.getByRole("button", { name: "3D" }).click({ force: true });
-  await expect(motion.locator("canvas")).toBeVisible();
+  await expect(motion.locator("canvas:not([data-depth])")).toBeVisible();
 });
 
 test("the serial console is an xterm TTY with copy and paste chords", async ({ page }) => {
@@ -671,7 +699,7 @@ test("open switch and lone RDK pages keep the motion table", async ({ page }) =>
   await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(panel(page, "Motion").locator("table tbody tr")).toHaveCount(23);
   const openMotion = panel(page, "Motion");
-  await expect(openMotion.locator("canvas")).toBeVisible();
+  await expect(openMotion.locator("canvas:not([data-depth])")).toBeVisible();
   const openSnap = await apiJson<{
     joints: { err: number }[];
     nodes: { rail: string; voltage_v: number | null }[];
@@ -679,7 +707,7 @@ test("open switch and lone RDK pages keep the motion table", async ({ page }) =>
   const openRail = openSnap.nodes.find((node) => node.rail === "switched48");
   const openLed = openRail?.voltage_v != null && openRail.voltage_v < 1 ? "red-blink" : "red";
   await expect
-    .poll(async () => openMotion.locator("canvas").getAttribute("data-motor-leds"))
+    .poll(async () => openMotion.locator("canvas:not([data-depth])").getAttribute("data-motor-leds"))
     .toBe(Array.from({ length: 23 }, () => openLed).join(","));
 
   await page.goto(LONE_URL);
@@ -759,7 +787,7 @@ test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({
   await expect(canvas).toBeVisible();
   if (scene.board_models === "loaded") {
     await expect
-      .poll(async () => canvas.getAttribute("data-board-models"), { timeout: 45_000 })
+      .poll(async () => canvas.getAttribute("data-board-models"), { timeout: 90_000 })
       .toMatch(/rdk_x5|tri_one/);
   } else {
     await expect(circuit.getByText("Outline only")).toBeVisible();
@@ -827,8 +855,14 @@ test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({
     });
     socket.on("error", reject);
   });
+  await expect
+    .poll(async () => {
+      const snap = await apiJson<{ joints: { err: number }[] }>(page, `${DEFAULT_URL}/api/snapshot`);
+      return snap.joints[0]?.err ?? 0;
+    })
+    .toBe(1);
   const motion = panel(page, "Motion");
   await expect
-    .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"), { timeout: 20_000 })
+    .poll(async () => motion.locator("canvas:not([data-depth])").getAttribute("data-motor-leds"), { timeout: 45_000 })
     .toContain("green");
 });

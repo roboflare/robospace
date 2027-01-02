@@ -45,6 +45,8 @@ export interface SceneWire {
 export interface MeshView {
   body: string;
   url: string;
+  scale?: number;
+  kind?: string;
 }
 
 export interface SceneMotor {
@@ -109,6 +111,24 @@ export interface JoyState {
   axes: number[];
 }
 
+export interface CameraState {
+  usb: string;
+  status: "online" | "unpowered" | "unavailable" | "disconnected" | string;
+  position: [number, number, number];
+  rotation: number[];
+  width: number;
+  height: number;
+  size_mm?: [number, number, number];
+}
+
+export interface DepthFrame {
+  status: string;
+  width: number;
+  height: number;
+  seq: number;
+  millimetres: number[];
+}
+
 export interface ImuState {
   usb: string;
   status: "connected" | "unpowered" | string;
@@ -137,4 +157,5 @@ export interface Snapshot {
   wires: WireState[];
   joy?: JoyState;
   imu?: ImuState;
+  camera?: CameraState;
 }

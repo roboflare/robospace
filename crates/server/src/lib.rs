@@ -18,6 +18,7 @@ use tower_http::services::ServeDir;
 
 use robospace_core::joy::{JoyBridge, JoyFrame};
 use robospace_core::model::load_system;
+use robospace_core::protocol::DepthFrame;
 use robospace_core::{Engine, Scene, Snapshot};
 
 enum Job {
@@ -37,6 +38,7 @@ struct Hub {
     deck: Arc<String>,
     joy: Arc<JoyBridge>,
     health: Arc<Mutex<robospace_core::Health>>,
+    depth: Arc<Mutex<DepthFrame>>,
     token: String,
 }
 
@@ -81,6 +83,7 @@ pub struct ServeNet {
     pub can_port: Option<u16>,
     pub imu_port: Option<u16>,
     pub joy_port: Option<u16>,
+    pub depth_port: Option<u16>,
 }
 
 impl Default for ServeNet {
@@ -90,6 +93,7 @@ impl Default for ServeNet {
             can_port: None,
             imu_port: None,
             joy_port: None,
+            depth_port: None,
         }
     }
 }
@@ -137,6 +141,9 @@ pub async fn serve_listener_with(
     if let Some(port) = net.joy_port {
         system.motion.bridge.joy_port = port;
     }
+    if let Some(port) = net.depth_port {
+        system.motion.bridge.depth_port = port;
+    }
     let hub = spawn_engine(system, &net.bridge_host)?;
     let (tx, _) = tokio::sync::broadcast::channel::<String>(32);
     let snapshot = Arc::clone(&hub.snapshot);
@@ -164,6 +171,7 @@ pub async fn serve_listener_with(
         .route("/api/deck", get(deck))
         .route("/api/board", post(board))
         .route("/api/joy", post(joy))
+        .route("/api/depth", get(depth))
         .route("/api/assets/{*path}", get(asset))
         .route("/api/stream", get(stream))
         .with_state(state);
@@ -193,10 +201,12 @@ fn spawn_engine(
     let snapshot = Arc::new(Mutex::new(engine.snapshot()));
     let scene = Arc::new(Mutex::new(engine.scene()));
     let health = Arc::new(Mutex::new(engine.health()));
+    let depth = Arc::new(Mutex::new(engine.depth_frame()));
     let deck = Arc::new(engine.deck().to_string());
     let snap_thread = Arc::clone(&snapshot);
     let scene_thread = Arc::clone(&scene);
     let health_thread = Arc::clone(&health);
+    let depth_thread = Arc::clone(&depth);
     let period = Duration::from_secs_f64(1.0 / f64::from(rate));
     thread::spawn(move || {
         engine_loop(
@@ -205,6 +215,7 @@ fn spawn_engine(
             snap_thread,
             scene_thread,
             health_thread,
+            depth_thread,
             period,
         )
     });
@@ -215,6 +226,7 @@ fn spawn_engine(
         deck,
         joy,
         health,
+        depth,
         token: session_token(),
     }))
 }
@@ -287,12 +299,14 @@ fn engine_loop(
     snapshot: Arc<Mutex<Snapshot>>,
     scene: Arc<Mutex<Scene>>,
     health: Arc<Mutex<robospace_core::Health>>,
+    depth: Arc<Mutex<DepthFrame>>,
     period: Duration,
 ) {
     let publish = |engine: &Engine| {
         *snapshot.lock().expect("snapshot") = engine.snapshot();
         *scene.lock().expect("scene") = engine.scene();
         *health.lock().expect("health") = engine.health();
+        *depth.lock().expect("depth") = engine.depth_frame();
     };
     loop {
         if ENGINE_STOP.load(Ordering::Relaxed) {
@@ -360,6 +374,10 @@ async fn scene(State(state): State<AppState>) -> Json<Scene> {
 
 async fn snapshot_route(State(state): State<AppState>) -> Json<Snapshot> {
     Json(state.hub.snapshot.lock().expect("snapshot").clone())
+}
+
+async fn depth(State(state): State<AppState>) -> Json<DepthFrame> {
+    Json(state.hub.depth.lock().expect("depth").clone())
 }
 
 async fn deck(State(state): State<AppState>) -> impl IntoResponse {
@@ -490,7 +508,7 @@ async fn asset(Path(path): Path<String>) -> impl IntoResponse {
 fn content_type(path: &str) -> &'static str {
     if path.ends_with(".STL") || path.ends_with(".stl") {
         "model/stl"
-    } else if path.ends_with(".stp") || path.ends_with(".step") {
+    } else if path.ends_with(".stp") || path.ends_with(".step") || path.ends_with(".STEP") {
         "model/step"
     } else if path.ends_with(".xml") || path.ends_with(".urdf") {
         "application/xml"
@@ -567,6 +585,7 @@ mod tests {
     fn status_and_content_type_cover_every_arm() {
         assert_eq!(content_type("a.STL"), "model/stl");
         assert_eq!(content_type("a.stl"), "model/stl");
+        assert_eq!(content_type("hardware/head_top.STEP"), "model/step");
         assert_eq!(content_type("a.xml"), "application/xml");
         assert_eq!(content_type("a.urdf"), "application/xml");
         assert_eq!(content_type("a.png"), "application/octet-stream");
@@ -600,6 +619,7 @@ mod tests {
         set_urandom_path_for_test(None);
         assert_eq!(ServeNet::default().bridge_host, "127.0.0.1");
         assert!(!authorized(&HeaderMap::new(), "abc"));
+        assert_eq!(DepthFrame::unavailable("unavailable").status, "unavailable");
     }
 
     #[tokio::test]
@@ -650,6 +670,7 @@ mod tests {
             "urdf/rpo.urdf",
             "terrain_assets/terrain_hfield.png",
             "LICENSE",
+            "appearance/head_front.STL",
         ] {
             let path = root.join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -680,6 +701,7 @@ mod tests {
                 can_port: Some(0),
                 imu_port: Some(0),
                 joy_port: Some(0),
+                depth_port: Some(0),
             },
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -704,6 +726,14 @@ mod tests {
         );
         assert!(snapshot.contains("joints"), "{snapshot}");
         assert!(snapshot.contains("\"joy\""), "{snapshot}");
+        assert!(snapshot.contains("\"camera\""), "{snapshot}");
+        assert!(!snapshot.contains("millimetres"), "{snapshot}");
+        let depth = exchange(
+            address,
+            "GET /api/depth HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(depth.contains("200"), "{depth}");
+        assert!(depth.contains("status"), "{depth}");
         assert!(snapshot.contains("serial_tail"), "{snapshot}");
         assert!(snapshot.contains("serial_seq"), "{snapshot}");
         let session = exchange(
@@ -773,6 +803,11 @@ mod tests {
             "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         );
         assert!(paused.contains("\"paused\":true"), "{paused}");
+        let paused_depth = exchange(
+            address,
+            "GET /api/depth HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(paused_depth.contains("200"), "{paused_depth}");
         let resume = exchange(
             address,
             &format!(
@@ -815,6 +850,11 @@ mod tests {
         assert!(missing_asset.contains("404"));
         let stl = exchange(address, "GET /api/assets/meshes/base_link.STL HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         assert!(stl.contains("model/stl"), "{stl}");
+        let head = exchange(
+            address,
+            "GET /api/assets/appearance/head_front.STL HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(head.contains("model/stl"), "{head}");
         let step = exchange(
             address,
             "GET /api/assets/boards/rdk_x5.stp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -909,6 +949,14 @@ mod tests {
             ),
         );
         assert!(stopped.contains("engine stopped"), "{stopped}");
+        let stopped_depth = exchange(
+            address,
+            "GET /api/depth HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            stopped_depth.contains("unavailable") || stopped_depth.contains("200"),
+            "{stopped_depth}"
+        );
         let page = exchange(
             address,
             "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",

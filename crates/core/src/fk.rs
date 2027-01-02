@@ -15,6 +15,29 @@ pub struct BodyNode {
     pub axis: [f32; 3],
     pub local: [f32; 3],
     pub mesh: Option<String>,
+    /// Rest rotation relative to the parent, MuJoCo wxyz. Identity when omitted.
+    pub quat: [f32; 4],
+    /// Cache-relative asset path for overlay meshes. Official meshes use `mesh`.
+    pub asset: Option<String>,
+    pub scale: f32,
+    pub kind: String,
+}
+
+impl BodyNode {
+    pub fn plain(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            parent: None,
+            joint: None,
+            axis: [0.0, 0.0, 1.0],
+            local: [0.0, 0.0, 0.0],
+            mesh: None,
+            quat: [1.0, 0.0, 0.0, 0.0],
+            asset: None,
+            scale: 1.0,
+            kind: "stl".into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +54,37 @@ impl Mat3 {
             out[row] = self.0[row][0] * v[0] + self.0[row][1] * v[1] + self.0[row][2] * v[2];
         }
         out
+    }
+
+    fn from_quat(quat: [f32; 4]) -> Self {
+        let norm =
+            (quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3]).sqrt();
+        if norm < 1e-6 {
+            return Self::id();
+        }
+        let (w, x, y, z) = (
+            quat[0] / norm,
+            quat[1] / norm,
+            quat[2] / norm,
+            quat[3] / norm,
+        );
+        Self([
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y - z * w),
+                2.0 * (x * z + y * w),
+            ],
+            [
+                2.0 * (x * y + z * w),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z - x * w),
+            ],
+            [
+                2.0 * (x * z - y * w),
+                2.0 * (y * z + x * w),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
+        ])
     }
 
     fn mul(self, other: Self) -> Self {
@@ -69,14 +123,12 @@ pub fn builtin_skeleton() -> Vec<BodyNode> {
                 joint: Option<&str>,
                 axis: [f32; 3],
                 local: [f32; 3]| {
-        nodes.push(BodyNode {
-            name: name.into(),
-            parent,
-            joint: joint.and_then(joint_index),
-            axis,
-            local,
-            mesh: None,
-        });
+        let mut node = BodyNode::plain(name);
+        node.parent = parent;
+        node.joint = joint.and_then(joint_index);
+        node.axis = axis;
+        node.local = local;
+        nodes.push(node);
     };
     push(
         &mut nodes,
@@ -296,14 +348,11 @@ pub fn parse_mjcf_bodies(xml: &str) -> Vec<BodyNode> {
             let name = attr(body, "name").unwrap_or("body").to_string();
             let local = parse_vec3(attr(body, "pos").unwrap_or("0 0 0"));
             let parent = stack.last().copied();
-            nodes.push(BodyNode {
-                name,
-                parent,
-                joint: None,
-                axis: [0.0, 0.0, 1.0],
-                local,
-                mesh: None,
-            });
+            let mut node = BodyNode::plain(&name);
+            node.parent = parent;
+            node.local = local;
+            node.quat = parse_quat(attr(body, "quat").unwrap_or("1 0 0 0"));
+            nodes.push(node);
             let index = nodes.len() - 1;
             if !self_close {
                 stack.push(index);
@@ -349,6 +398,14 @@ fn parse_vec3(text: &str) -> [f32; 3] {
     values
 }
 
+fn parse_quat(text: &str) -> [f32; 4] {
+    let mut values = [1.0, 0.0, 0.0, 0.0];
+    for (index, part) in text.split_whitespace().take(4).enumerate() {
+        values[index] = part.parse().unwrap_or(values[index]);
+    }
+    values
+}
+
 fn place(nodes: &[BodyNode], q: &[f32]) -> (Vec<[f32; 3]>, Vec<Mat3>) {
     let mut origin = vec![[0.0_f32; 3]; nodes.len()];
     let mut rotation = vec![Mat3::id(); nodes.len()];
@@ -363,7 +420,9 @@ fn place(nodes: &[BodyNode], q: &[f32]) -> (Vec<[f32; 3]>, Vec<Mat3>) {
             .and_then(|joint| q.get(joint).copied())
             .unwrap_or(0.0);
         origin[index] = translated;
-        rotation[index] = parent_rot.mul(axis_angle(node.axis, angle));
+        rotation[index] = parent_rot
+            .mul(Mat3::from_quat(node.quat))
+            .mul(axis_angle(node.axis, angle));
     }
     (origin, rotation)
 }
@@ -372,6 +431,9 @@ pub fn forward(nodes: &[BodyNode], q: &[f32]) -> Vec<LinkSegment> {
     let (origin, rotation) = place(nodes, q);
     let mut segments = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
+        if visual_overlay(node) {
+            continue;
+        }
         let translated = origin[index];
         let rot = rotation[index];
         let tip = if let Some(child) = nodes.iter().position(|other| other.parent == Some(index)) {
@@ -419,6 +481,10 @@ pub fn body_poses(nodes: &[BodyNode], q: &[f32]) -> Vec<BodyPose> {
         .collect()
 }
 
+fn visual_overlay(node: &BodyNode) -> bool {
+    node.asset.is_some() || matches!(node.name.as_str(), "head_link" | "d435i_link")
+}
+
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
@@ -452,21 +518,17 @@ mod tests {
     #[test]
     fn yaw_turns_the_child_frame() {
         let nodes = vec![
-            BodyNode {
-                name: "root".into(),
-                parent: None,
-                joint: Some(0),
-                axis: [0.0, 0.0, 1.0],
-                local: [0.0, 0.0, 1.0],
-                mesh: None,
+            {
+                let mut node = BodyNode::plain("root");
+                node.joint = Some(0);
+                node.local = [0.0, 0.0, 1.0];
+                node
             },
-            BodyNode {
-                name: "child".into(),
-                parent: Some(0),
-                joint: None,
-                axis: [0.0, 0.0, 1.0],
-                local: [0.0, 0.2, 0.0],
-                mesh: None,
+            {
+                let mut node = BodyNode::plain("child");
+                node.parent = Some(0);
+                node.local = [0.0, 0.2, 0.0];
+                node
             },
         ];
         let mut q = [0.0; JOINT_COUNT];
@@ -520,5 +582,31 @@ mod tests {
         let _ = axis_angle([0.0, 1.0, 0.0], 0.0);
         let _ = attr("name=foo", "name");
         let _ = parse_vec3("nope");
+        let _ = parse_quat("nope");
+        let turned = parse_mjcf_bodies(
+            "<body name=\"cam\" pos=\"0 0 0\" quat=\"0.866 0 0.5 0\"><geom mesh=\"d435i\"/></body>",
+        );
+        assert!((turned[0].quat[0] - 0.866).abs() < 1e-6);
+        let poses = body_poses(&turned, &[0.0; JOINT_COUNT]);
+        // 60 deg pitch about Y sends body +X toward +Z? y=0.5 w=0.866 is +60 deg about Y,
+        // which maps +X to (0.5, 0, -0.866).
+        assert!((poses[0].rotation[0] - 0.5).abs() < 1e-3);
+        assert!(poses[0].rotation[6] < -0.8);
+        let _ = Mat3::from_quat([0.0, 0.0, 0.0, 0.0]);
+        let _ = BodyNode::plain("plain");
+        let mut overlay = BodyNode::plain("head_link");
+        overlay.parent = Some(0);
+        overlay.local = [0.0, 0.0, 0.2];
+        let mut nodes = vec![BodyNode::plain("torso"), overlay];
+        nodes[1].asset = None;
+        let links = forward(&nodes, &[0.0; JOINT_COUNT]);
+        assert!(links.iter().all(|link| link.name != "head_link"));
+        let mut meshed = BodyNode::plain("neck_link");
+        meshed.parent = Some(0);
+        meshed.asset = Some("appearance/neck.STL".into());
+        meshed.local = [0.0, 0.0, 0.1];
+        nodes.push(meshed);
+        let links = forward(&nodes, &[0.0; JOINT_COUNT]);
+        assert!(links.iter().all(|link| link.name != "neck_link"));
     }
 }

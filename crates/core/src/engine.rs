@@ -19,8 +19,8 @@ use crate::joy::{JoyBridge, JoyFrame};
 use crate::model::{LoadedSystem, MotionSource, Winding};
 use crate::plant::{ImuSample, Plant};
 use crate::protocol::{
-    BodyPose, GuestPhase, Health, ImuState, JointState, NodeState, Snapshot, WireState,
-    SCHEMA_VERSION,
+    BodyPose, CameraState, DepthFrame, GuestPhase, Health, ImuState, JointState, NodeState,
+    Snapshot, WireState, SCHEMA_VERSION,
 };
 
 #[derive(Clone, Copy)]
@@ -28,6 +28,12 @@ struct ImuShare {
     sample: ImuSample,
     emit: bool,
     system_time_ms: u32,
+}
+
+#[derive(Clone)]
+struct DepthShare {
+    frame: DepthFrame,
+    emit: bool,
 }
 
 pub struct Engine {
@@ -50,9 +56,12 @@ pub struct Engine {
     _imu_thread: Option<JoinHandle<()>>,
     joy: Arc<JoyBridge>,
     _joy_thread: Option<JoinHandle<()>>,
+    depth: Arc<Mutex<DepthShare>>,
+    _depth_thread: Option<JoinHandle<()>>,
     winding_current: HashMap<String, f32>,
     pending_external: Option<HashMap<String, f64>>,
     bridge_host: String,
+    last_depth_t: f64,
 }
 
 impl Engine {
@@ -61,12 +70,30 @@ impl Engine {
     }
 
     pub fn open_with(system: LoadedSystem, listen: bool, bridge_host: &str) -> Result<Self> {
-        let elaborated = elaborate::elaborate(
+        let mut elaborated = elaborate::elaborate(
             &system.boards,
             &system.circuit.feeds,
             &system.circuit.links,
             &system.circuit.windings,
         )?;
+        if let Some(camera) = &system.motion.camera {
+            for module in &mut elaborated.scene.modules {
+                for slot in &mut module.slots {
+                    if slot.layout_suffix.contains("D435i") && slot.port_id != camera.usb {
+                        slot.layout_suffix.clear();
+                    }
+                }
+            }
+            let reserved = elaborated.scene.modules.iter().any(|module| {
+                module
+                    .slots
+                    .iter()
+                    .any(|slot| slot.port_id == camera.usb && slot.layout_suffix.contains("D435i"))
+            });
+            if !reserved {
+                elaborate::mark_usb_suffix(&mut elaborated.scene, &camera.usb, " D435i no model");
+            }
+        }
         let mjcf = mjcf_path();
         let mut warning = String::new();
         if !mjcf.is_file() {
@@ -152,6 +179,29 @@ impl Engine {
         } else {
             None
         };
+        let depth = Arc::new(Mutex::new(DepthShare {
+            frame: DepthFrame::unavailable("unavailable"),
+            emit: true,
+        }));
+        let depth_thread = if listen {
+            let handle = listen_depth(
+                bridge_host,
+                system.motion.bridge.depth_port,
+                Arc::clone(&depth),
+            );
+            if handle.is_none() {
+                push_warning(
+                    &mut warning,
+                    format!(
+                        "depth bridge {bridge_host}:{} failed to bind",
+                        system.motion.bridge.depth_port
+                    ),
+                );
+            }
+            handle
+        } else {
+            None
+        };
 
         let mut engine = Self {
             system,
@@ -177,14 +227,24 @@ impl Engine {
             _imu_thread: imu_thread,
             joy,
             _joy_thread: joy_thread,
+            depth,
+            _depth_thread: depth_thread,
             winding_current: HashMap::new(),
             pending_external: None,
             bridge_host: bridge_host.to_string(),
+            last_depth_t: -1.0,
         };
         engine.solve_circuit();
         engine.sync_motor_rail();
         engine.settle_hold();
         engine.publish_imu();
+        if listen {
+            engine.capture_depth();
+            engine.last_depth_t = engine.t;
+        } else {
+            engine.refresh_depth_status();
+        }
+        engine.publish_depth();
         Ok(engine)
     }
 
@@ -243,6 +303,21 @@ impl Engine {
             );
         }
         self.publish_imu();
+        if self._depth_thread.is_some() && !self.paused {
+            let rate = self
+                .system
+                .motion
+                .camera
+                .as_ref()
+                .map(|camera| camera.rate_hz)
+                .unwrap_or(60)
+                .max(1);
+            if self.t - self.last_depth_t >= 1.0 / f64::from(rate) {
+                self.capture_depth();
+                self.last_depth_t = self.t;
+            }
+        }
+        self.publish_depth();
         self.poll_guest();
     }
 
@@ -280,6 +355,143 @@ impl Engine {
 
     fn imu_emitting(&self) -> bool {
         !matches!(self.rdk_vin5v(), Some(voltage) if voltage.abs() < 0.5)
+    }
+
+    fn camera_usb(&self) -> String {
+        self.system
+            .motion
+            .camera
+            .as_ref()
+            .map(|camera| camera.usb.clone())
+            .unwrap_or_else(|| "usb3_3".into())
+    }
+
+    fn camera_powered(&self) -> bool {
+        self.imu_emitting()
+    }
+
+    fn depth_ready(&self) -> bool {
+        self.plant.kind() == "mujoco" && assets::missing().is_empty()
+    }
+
+    fn camera_attached(&self) -> bool {
+        let usb = self.camera_usb();
+        self.elaborated
+            .scene
+            .modules
+            .iter()
+            .any(|module| module.slots.iter().any(|slot| slot.port_id == usb))
+    }
+
+    fn camera_status(&self) -> String {
+        if self.system.motion.camera.is_none() || !self.camera_attached() {
+            "disconnected".into()
+        } else if !self.camera_powered() {
+            "unpowered".into()
+        } else if !self.depth_ready() {
+            "unavailable".into()
+        } else {
+            "online".into()
+        }
+    }
+
+    fn camera_state(&self, bodies: &[BodyPose]) -> CameraState {
+        let pose = bodies
+            .iter()
+            .find(|body| body.name == "d435i_link")
+            .or_else(|| bodies.iter().find(|body| body.name == "torso_link"))
+            .or_else(|| bodies.iter().find(|body| body.name == "torso"))
+            .or_else(|| bodies.first());
+        let (width, height, size_mm) = self
+            .system
+            .motion
+            .camera
+            .as_ref()
+            .map(|camera| {
+                (
+                    camera.width,
+                    camera.height,
+                    [
+                        camera.size_mm[0] as f32,
+                        camera.size_mm[1] as f32,
+                        camera.size_mm[2] as f32,
+                    ],
+                )
+            })
+            .unwrap_or((
+                crate::depth::WIDTH,
+                crate::depth::HEIGHT,
+                [90.0, 25.0, 25.0],
+            ));
+        CameraState {
+            usb: self.camera_usb(),
+            status: self.camera_status(),
+            position: pose.map(|body| body.position).unwrap_or([0.0, 0.0, 0.0]),
+            rotation: pose
+                .map(|body| body.rotation)
+                .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            width,
+            height,
+            size_mm,
+        }
+    }
+
+    fn refresh_depth_status(&mut self) {
+        let status = self.camera_status();
+        if status != "online" {
+            *self.depth.lock().expect("depth") = DepthShare {
+                frame: DepthFrame::unavailable(&status),
+                emit: false,
+            };
+        }
+    }
+
+    pub fn capture_depth(&mut self) {
+        let status = self.camera_status();
+        if status != "online" {
+            *self.depth.lock().expect("depth") = DepthShare {
+                frame: DepthFrame::unavailable(&status),
+                emit: false,
+            };
+            return;
+        }
+        if self.paused {
+            return;
+        }
+        let bodies = fk::body_poses(&self.bodies, self.plant.positions());
+        let camera = self.camera_state(&bodies);
+        let (hfov, vfov) = self
+            .system
+            .motion
+            .camera
+            .as_ref()
+            .map(|item| (item.hfov_deg, item.vfov_deg))
+            .unwrap_or((87.0, 58.0));
+        let seq = self.depth.lock().expect("depth").frame.seq.wrapping_add(1);
+        let plant = &mut self.plant;
+        plant.prepare_rays();
+        let frame = crate::depth::cast_frame(
+            crate::depth::Cast {
+                origin: camera.position,
+                rotation: camera.rotation,
+                width: camera.width,
+                height: camera.height,
+                hfov_deg: hfov,
+                vfov_deg: vfov,
+                seq,
+            },
+            |origin, direction| plant.ray(origin, direction),
+        );
+        *self.depth.lock().expect("depth") = DepthShare { frame, emit: true };
+    }
+
+    pub fn depth_frame(&self) -> DepthFrame {
+        self.depth.lock().expect("depth").frame.clone()
+    }
+
+    fn publish_depth(&self) {
+        let mut share = self.depth.lock().expect("depth");
+        share.emit = self.camera_powered() && share.frame.status == "online" && !self.paused;
     }
 
     fn imu_state(&self, bodies: &[BodyPose]) -> ImuState {
@@ -519,6 +731,7 @@ impl Engine {
         let (guest, serial, ssh) = self.guest_view();
         let bodies = fk::body_poses(&self.bodies, self.plant.positions());
         let imu = self.imu_state(&bodies);
+        let camera = self.camera_state(&bodies);
         Snapshot {
             schema: SCHEMA_VERSION,
             t: self.t,
@@ -538,6 +751,7 @@ impl Engine {
             wires,
             joy: self.joy.state(),
             imu,
+            camera,
         }
     }
 
@@ -581,6 +795,13 @@ impl Engine {
         if !self.circuit_detail.is_empty() {
             push_warning(&mut message, self.circuit_detail.clone());
         }
+        if self.camera_status() == "unavailable" {
+            push_warning(
+                &mut message,
+                "depth camera unavailable (need MuJoCo and robospace assets fetch roboto-origin)"
+                    .into(),
+            );
+        }
         Health {
             ok: snap.circuit_backend != "ngspice-error",
             plant: snap.plant,
@@ -616,6 +837,7 @@ impl Engine {
             self.system.motion.bridge.can_port,
             self.system.motion.bridge.imu_port,
             self.system.motion.bridge.joy_port,
+            self.system.motion.bridge.depth_port,
         )?);
         self.guest_ubuntu = false;
         if self.paused {
@@ -644,6 +866,7 @@ impl Engine {
             }
         }
         self.paused = true;
+        self.publish_depth();
         Ok(())
     }
 
@@ -657,6 +880,7 @@ impl Engine {
             }
         }
         self.paused = false;
+        self.publish_depth();
         Ok(())
     }
 
@@ -716,6 +940,10 @@ impl Engine {
         self.circuit_backend = "ngspice".into();
         self.voltages.insert(node.into(), voltage);
         self.publish_imu();
+        if !self.camera_powered() {
+            self.refresh_depth_status();
+        }
+        self.publish_depth();
     }
 
     #[cfg(test)]
@@ -750,6 +978,11 @@ impl Engine {
                 "joy bridge: TCP {}:{}",
                 self.bridge_host, self.system.motion.bridge.joy_port
             ),
+            format!(
+                "depth bridge: TCP {}:{}",
+                self.bridge_host, self.system.motion.bridge.depth_port
+            ),
+            format!("depth camera: {}", self.camera_status()),
             format!("unmatched CAN frames: {}", self.bridge.unmatched()),
             {
                 let (mos, rotor) = self.bridge.peak_temps();
@@ -793,6 +1026,11 @@ impl Engine {
                 "joy",
                 self.system.motion.bridge.joy_port,
                 self._joy_thread.is_none(),
+            ),
+            (
+                "depth",
+                self.system.motion.bridge.depth_port,
+                self._depth_thread.is_none(),
             ),
         ];
         for (name, port, idle) in probes {
@@ -886,24 +1124,35 @@ fn mesh_views(bodies: &[BodyNode]) -> Vec<crate::protocol::MeshView> {
     bodies
         .iter()
         .filter_map(|body| {
-            body.mesh.as_ref().map(|mesh| crate::protocol::MeshView {
+            let mesh = body.mesh.as_ref()?;
+            let url = if let Some(asset) = &body.asset {
+                format!("/api/assets/{asset}")
+            } else {
+                format!("/api/assets/meshes/{mesh}.STL")
+            };
+            Some(crate::protocol::MeshView {
                 body: body.name.clone(),
-                url: format!("/api/assets/meshes/{mesh}.STL"),
+                url,
+                scale: body.scale,
+                kind: body.kind.clone(),
             })
         })
         .collect()
 }
 
 fn bodies_from(xml: &str, present: bool) -> Vec<BodyNode> {
-    if !present {
-        return fk::builtin_skeleton();
-    }
-    let parsed = fk::parse_mjcf_bodies(xml);
-    if parsed.iter().any(|node| node.joint.is_some()) {
-        parsed
-    } else {
+    let mut nodes = if !present {
         fk::builtin_skeleton()
-    }
+    } else {
+        let parsed = fk::parse_mjcf_bodies(xml);
+        if parsed.iter().any(|node| node.joint.is_some()) {
+            parsed
+        } else {
+            fk::builtin_skeleton()
+        }
+    };
+    crate::visual::attach(&mut nodes);
+    nodes
 }
 
 fn spice_key(name: &str) -> String {
@@ -953,6 +1202,31 @@ fn imu_period_ms(system: &LoadedSystem) -> u64 {
         .unwrap_or(500)
         .max(1);
     (1000 / u64::from(rate)).max(1)
+}
+
+fn listen_depth(host: &str, port: u16, sample: Arc<Mutex<DepthShare>>) -> Option<JoinHandle<()>> {
+    let listener = TcpListener::bind((host, port)).ok()?;
+    Some(std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let sample = Arc::clone(&sample);
+            std::thread::spawn(move || depth_client(stream, sample));
+        }
+    }))
+}
+
+fn depth_client(mut stream: TcpStream, sample: Arc<Mutex<DepthShare>>) {
+    use std::io::Write;
+    let _ = stream.set_nodelay(true);
+    loop {
+        let share = sample.lock().expect("depth").clone();
+        if share.emit {
+            let bytes = crate::depth::encode(&share.frame);
+            if stream.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn listen_imu(
@@ -1080,25 +1354,24 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(knee_index(), joint_index("left_knee_joint").unwrap());
         let views = mesh_views(&[
-            BodyNode {
-                name: "thigh".into(),
-                parent: None,
-                joint: None,
-                axis: [0.0, 0.0, 1.0],
-                local: [0.0, 0.0, 0.0],
-                mesh: Some("left_knee_link".into()),
+            {
+                let mut node = BodyNode::plain("thigh");
+                node.mesh = Some("left_knee_link".into());
+                node
             },
-            BodyNode {
-                name: "pelvis".into(),
-                parent: None,
-                joint: None,
-                axis: [0.0, 0.0, 1.0],
-                local: [0.0, 0.0, 0.0],
-                mesh: None,
+            BodyNode::plain("pelvis"),
+            {
+                let mut node = BodyNode::plain("neck_link");
+                node.mesh = Some("appearance/neck.STL".into());
+                node.asset = Some("appearance/neck.STL".into());
+                node.scale = 0.001;
+                node
             },
         ]);
-        assert_eq!(views.len(), 1);
+        assert_eq!(views.len(), 2);
         assert!(views[0].url.ends_with("left_knee_link.STL"));
+        assert!(views[1].url.ends_with("appearance/neck.STL"));
+        assert!((views[1].scale - 0.001).abs() < 1e-9);
     }
 
     #[test]
@@ -1182,14 +1455,17 @@ mod tests {
         let held_can = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let held_imu = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let held_joy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held_depth = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut busy = load_system(&config()).unwrap();
         busy.motion.bridge.can_port = held_can.local_addr().unwrap().port();
         busy.motion.bridge.imu_port = held_imu.local_addr().unwrap().port();
         busy.motion.bridge.joy_port = held_joy.local_addr().unwrap().port();
+        busy.motion.bridge.depth_port = held_depth.local_addr().unwrap().port();
         let blocked = Engine::open(busy, true).unwrap();
         assert!(blocked.warning().contains("CAN bridge"));
         assert!(blocked.warning().contains("IMU bridge"));
         assert!(blocked.warning().contains("joy bridge"));
+        assert!(blocked.warning().contains("depth bridge"));
         assert!(blocked.warning().contains("; "));
         assert!(blocked.health().message.contains("; "));
         assert!(blocked
@@ -1199,11 +1475,14 @@ mod tests {
         drop(held_can);
         drop(held_imu);
         drop(held_joy);
+        drop(held_depth);
 
         let mut idle = load_system(&config()).unwrap();
-        idle.motion.bridge.can_port = TcpListenerPort::free();
-        idle.motion.bridge.imu_port = TcpListenerPort::free();
-        idle.motion.bridge.joy_port = TcpListenerPort::free();
+        let idle_ports = TcpListenerPort::reserve(4);
+        idle.motion.bridge.can_port = idle_ports[0];
+        idle.motion.bridge.imu_port = idle_ports[1];
+        idle.motion.bridge.joy_port = idle_ports[2];
+        idle.motion.bridge.depth_port = idle_ports[3];
         let probe = Engine::open(idle, false).unwrap();
         assert!(!probe
             .doctor_lines()
@@ -1292,13 +1571,15 @@ mod tests {
         let mock = robospace_spice::compile_mock_library().unwrap();
         robospace_spice::set_library_override(Some(mock));
         std::fs::write(robospace_spice::mock_mode_path(), "ok\n").unwrap();
-        let can = TcpListenerPort::free();
-        let imu = TcpListenerPort::free();
-        let joy = TcpListenerPort::free();
+        let ports = TcpListenerPort::reserve(4);
+        let can = ports[0];
+        let imu = ports[1];
+        let joy = ports[2];
         let mut system = load_system(&config()).unwrap();
         system.motion.bridge.can_port = can;
         system.motion.bridge.imu_port = imu;
         system.motion.bridge.joy_port = joy;
+        system.motion.bridge.depth_port = ports[3];
         system.circuit.windings.push(Winding {
             joint: "left_knee_joint".into(),
             resistance_ohm: 0.4,
@@ -1396,9 +1677,13 @@ mod tests {
 
     struct TcpListenerPort;
     impl TcpListenerPort {
-        fn free() -> u16 {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
+        fn reserve(count: usize) -> Vec<u16> {
+            let held: Vec<_> = (0..count)
+                .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+                .collect();
+            held.iter()
+                .map(|listener| listener.local_addr().unwrap().port())
+                .collect()
         }
     }
 
@@ -1656,9 +1941,11 @@ mod tests {
     #[test]
     fn imu_bridge_emits_hi91_and_stops_when_rdk_five_volts_is_zero() {
         let mut system = load_system(&config()).unwrap();
-        system.motion.bridge.can_port = TcpListenerPort::free();
-        system.motion.bridge.imu_port = TcpListenerPort::free();
-        system.motion.bridge.joy_port = TcpListenerPort::free();
+        let ports = TcpListenerPort::reserve(4);
+        system.motion.bridge.can_port = ports[0];
+        system.motion.bridge.imu_port = ports[1];
+        system.motion.bridge.joy_port = ports[2];
+        system.motion.bridge.depth_port = ports[3];
         let imu_port = system.motion.bridge.imu_port;
         let mut engine = Engine::open(system, true).unwrap();
         engine.tick();
@@ -1727,14 +2014,156 @@ mod tests {
         engine.bodies.clear();
         let empty = engine.snapshot().imu;
         assert_eq!(empty.position, [0.0, 0.0, 0.0]);
-        engine.bodies.push(crate::fk::BodyNode {
-            name: "other".into(),
-            parent: None,
-            joint: None,
-            axis: [0.0, 0.0, 1.0],
-            local: [0.0, 0.0, 0.0],
-            mesh: None,
-        });
+        engine.bodies.push(crate::fk::BodyNode::plain("other"));
         assert_eq!(engine.snapshot().imu.position, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn camera_overlay_depth_and_usb_status_follow_power_pause_and_the_plant() {
+        let _reset = Reset;
+        assets::set_cache_root_for_test(Some(temp("depth-empty")));
+        let mut engine = Engine::open(load_system(&config()).unwrap(), false).unwrap();
+        let snap = engine.snapshot();
+        assert_eq!(snap.joints.len(), 23);
+        assert_eq!(snap.camera.usb, "usb3_3");
+        assert!(snap
+            .bodies
+            .iter()
+            .any(|body| body.name == "head_link" || body.name == "d435i_link"));
+        assert!(engine
+            .scene()
+            .modules
+            .iter()
+            .any(|module| module.id == "rdk_x5"
+                && module
+                    .slots
+                    .iter()
+                    .any(|slot| slot.port_id == "usb3_3" && slot.layout_suffix.contains("D435i"))));
+        assert_eq!(engine.scene().modules.len(), 3);
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("depth bridge")));
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("depth camera:")));
+        assert_eq!(snap.camera.status, "unavailable");
+        assert_eq!(engine.depth_frame().status, "unavailable");
+        assert!(engine.health().message.contains("depth camera unavailable"));
+
+        engine.system.motion.camera = None;
+        assert_eq!(engine.snapshot().camera.status, "disconnected");
+        assert_eq!(engine.camera_usb(), "usb3_3");
+        engine.capture_depth();
+        assert_eq!(engine.depth_frame().status, "disconnected");
+        engine.system.motion.camera = load_system(&config()).unwrap().motion.camera;
+        engine.bodies.clear();
+        assert_eq!(engine.snapshot().camera.position, [0.0, 0.0, 0.0]);
+        engine.bodies.push(crate::fk::BodyNode::plain("other"));
+        let _ = engine.snapshot().camera;
+
+        let node = engine.vin5v_node_for_test().expect("vin5v");
+        engine.set_voltage_for_test(&node, 5.0);
+        engine.set_voltage_for_test(&node, 0.0);
+        assert_eq!(engine.snapshot().camera.status, "unpowered");
+        assert_eq!(engine.depth_frame().status, "unpowered");
+        engine.circuit_backend = "ngspice-missing".into();
+        engine.publish_depth();
+
+        let mut bare = load_system(&config()).unwrap();
+        bare.motion.camera = None;
+        let bare = Engine::open(bare, false).unwrap();
+        assert_eq!(bare.snapshot().camera.status, "disconnected");
+
+        let root = temp("depth-loaded");
+        assets::set_cache_root_for_test(Some(root.clone()));
+        let mjcf = root.join("mjcf/rpo.xml");
+        std::fs::create_dir_all(mjcf.parent().unwrap()).unwrap();
+        std::fs::write(&mjcf, hinge_xml()).unwrap();
+        for relative in assets::missing() {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::write(&mjcf, hinge_xml()).unwrap();
+        let mut loaded_system = load_system(&config()).unwrap();
+        let camera = loaded_system.motion.camera.as_mut().unwrap();
+        camera.width = 8;
+        camera.height = 6;
+        let mut loaded = Engine::open(loaded_system, false).unwrap();
+        loaded.capture_depth();
+        #[cfg(feature = "mujoco")]
+        {
+            assert_eq!(loaded.snapshot().camera.status, "online");
+            assert_eq!(loaded.depth_frame().status, "online");
+            assert_eq!(loaded.depth_frame().width, 8);
+            assert_eq!(loaded.depth_frame().millimetres.len(), 8 * 6);
+            let seq = loaded.depth_frame().seq;
+            loaded.pause().unwrap();
+            loaded.capture_depth();
+            loaded.tick();
+            assert_eq!(loaded.depth_frame().seq, seq);
+            loaded.resume().unwrap();
+            loaded.capture_depth();
+            assert!(loaded.depth_frame().seq > seq);
+        }
+        #[cfg(not(feature = "mujoco"))]
+        {
+            assert_eq!(loaded.snapshot().camera.status, "unavailable");
+            loaded.pause().unwrap();
+            loaded.capture_depth();
+            loaded.resume().unwrap();
+        }
+
+        let mut live_system = load_system(&config()).unwrap();
+        let live_ports = TcpListenerPort::reserve(4);
+        live_system.motion.bridge.can_port = live_ports[0];
+        live_system.motion.bridge.imu_port = live_ports[1];
+        live_system.motion.bridge.joy_port = live_ports[2];
+        live_system.motion.bridge.depth_port = live_ports[3];
+        let camera = live_system.motion.camera.as_mut().unwrap();
+        camera.width = 8;
+        camera.height = 6;
+        let depth_port = live_system.motion.bridge.depth_port;
+        let mut live = Engine::open(live_system, true).unwrap();
+        live.tick();
+        live.tick();
+        let mut depth_socket = TcpStream::connect(("127.0.0.1", depth_port)).unwrap();
+        depth_socket
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        let mut header = [0u8; 12];
+        let read = std::io::Read::read(&mut depth_socket, &mut header);
+        #[cfg(feature = "mujoco")]
+        assert!(read.unwrap_or(0) > 0);
+        #[cfg(not(feature = "mujoco"))]
+        let _ = read;
+        std::thread::sleep(Duration::from_millis(40));
+        drop(depth_socket);
+        std::thread::sleep(Duration::from_millis(40));
+        let vin = live.vin5v_node_for_test().expect("vin5v");
+        live.set_voltage_for_test(&vin, 0.0);
+        assert_eq!(live.snapshot().camera.status, "unpowered");
+        let mut idle = TcpStream::connect(("127.0.0.1", depth_port)).unwrap();
+        idle.set_read_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        let mut quiet = [0u8; 12];
+        assert!(std::io::Read::read(&mut idle, &mut quiet).is_err());
+        drop(idle);
+
+        let mut moved = load_system(&config()).unwrap();
+        moved.motion.camera.as_mut().unwrap().usb = "usb3_4".into();
+        let moved = Engine::open(moved, false).unwrap();
+        assert_eq!(moved.snapshot().camera.usb, "usb3_4");
+        assert!(moved.scene().modules.iter().any(|module| module
+            .slots
+            .iter()
+            .any(|slot| slot.port_id == "usb3_4" && slot.layout_suffix.contains("D435i"))));
+        assert!(moved.scene().modules.iter().all(|module| module
+            .slots
+            .iter()
+            .all(|slot| slot.port_id != "usb3_3" || !slot.layout_suffix.contains("D435i"))));
     }
 }

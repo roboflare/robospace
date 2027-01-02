@@ -500,6 +500,12 @@ pub struct BridgeConfig {
     pub can_port: u16,
     pub imu_port: u16,
     pub joy_port: u16,
+    #[serde(default = "default_depth_port")]
+    pub depth_port: u16,
+}
+
+fn default_depth_port() -> u16 {
+    8775
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -516,7 +522,24 @@ pub struct MotionConfig {
     pub bridge: BridgeConfig,
     #[serde(default)]
     pub imu: Option<ImuPort>,
+    #[serde(default)]
+    pub camera: Option<CameraPort>,
     pub motors: MotorTable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameraPort {
+    /// USB port on the RDK X5. The circuit views mark this connector; they do
+    /// not add a camera module or a USB polyline.
+    pub usb: String,
+    pub width: u16,
+    pub height: u16,
+    pub rate_hz: u32,
+    pub size_mm: [f64; 3],
+    pub hfov_deg: f64,
+    pub vfov_deg: f64,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -579,6 +602,27 @@ impl MotionConfig {
             {
                 return Err(Error::Config(
                     "robot IMU needs usb, device and source".into(),
+                ));
+            }
+        }
+        if let Some(camera) = &self.camera {
+            if camera.usb.trim().is_empty() || camera.source.trim().is_empty() {
+                return Err(Error::Config("robot camera needs usb and source".into()));
+            }
+            if camera.width == 0
+                || camera.height == 0
+                || camera.rate_hz == 0
+                || camera.size_mm.iter().any(|value| *value <= 0.0)
+                || camera.hfov_deg <= 0.0
+                || camera.vfov_deg <= 0.0
+            {
+                return Err(Error::Config(
+                    "robot camera needs a frame size, rate, body size and field of view".into(),
+                ));
+            }
+            if self.imu.as_ref().is_some_and(|imu| imu.usb == camera.usb) {
+                return Err(Error::Config(
+                    "robot camera USB must not share the IMU USB port".into(),
                 ));
             }
         }
@@ -883,6 +927,24 @@ pub fn load_system(path: &Path) -> Result<LoadedSystem> {
                     "robot IMU USB, baud, rate and device must match the guest IMU".into(),
                 ));
             }
+        }
+    }
+    if let Some(camera) = &motion.camera {
+        let port = boards
+            .iter()
+            .find_map(|board| board.port(&camera.usb).map(|port| (board, port)));
+        if let Some((_, port)) = port {
+            if port.kind != PortKind::Usb {
+                return Err(Error::Config(format!(
+                    "robot camera USB `{}` is not a USB port",
+                    camera.usb
+                )));
+            }
+        } else if boards.iter().any(|board| board.guest.is_some()) {
+            return Err(Error::Config(format!(
+                "robot camera USB `{}` is not a port on this circuit",
+                camera.usb
+            )));
         }
     }
     Ok(LoadedSystem {
@@ -1222,6 +1284,30 @@ bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
         motion.imu.as_mut().unwrap().usb = "usb3_2".into();
         motion.imu.as_mut().unwrap().device.clear();
         assert!(motion.validate().is_err());
+        motion.imu.as_mut().unwrap().device = "/dev/ttyUSB0".into();
+        motion.camera = Some(CameraPort {
+            usb: "usb3_3".into(),
+            width: 480,
+            height: 270,
+            rate_hz: 60,
+            size_mm: [90.0, 25.0, 25.0],
+            hfov_deg: 87.0,
+            vfov_deg: 58.0,
+            source: "test".into(),
+        });
+        motion.validate().unwrap();
+        motion.camera.as_mut().unwrap().usb.clear();
+        assert!(motion.validate().is_err());
+        motion.camera.as_mut().unwrap().usb = "usb3_3".into();
+        motion.camera.as_mut().unwrap().source.clear();
+        assert!(motion.validate().is_err());
+        motion.camera.as_mut().unwrap().source = "test".into();
+        motion.camera.as_mut().unwrap().width = 0;
+        assert!(motion.validate().is_err());
+        motion.camera.as_mut().unwrap().width = 480;
+        motion.camera.as_mut().unwrap().usb = "usb3_2".into();
+        assert!(motion.validate().is_err());
+        assert_eq!(default_depth_port(), 8775);
     }
 
     #[test]
@@ -1433,6 +1519,8 @@ motion: motion.yaml
             "usb3_2"
         );
         assert_eq!(default.motion.imu.as_ref().unwrap().usb, "usb3_2");
+        assert_eq!(default.motion.camera.as_ref().unwrap().usb, "usb3_3");
+        assert_eq!(default.motion.bridge.depth_port, 8775);
         assert_eq!(default.circuit.modules.len(), 3);
         assert!(default
             .circuit
@@ -1452,6 +1540,7 @@ motion: motion.yaml
         let lone = load_system(&configs_dir().join("examples/rdk_x5_only.yaml")).unwrap();
         assert_eq!(can_path(&lone.boards, &lone.circuit.links), "rdk_x5");
         assert_eq!(lone.motors[9].can, "can1");
+        assert_eq!(lone.motion.camera.as_ref().unwrap().usb, "usb3_3");
 
         let root =
             std::env::temp_dir().join(format!("robospace-imu-mismatch-{}", std::process::id()));
@@ -1692,5 +1781,71 @@ motion: motion.yaml
         assert_eq!(can_path(std::slice::from_ref(rdk), &[]), "rdk_x5");
         let lone_board = parse(board_yaml());
         assert_eq!(can_path(&[lone_board], &[]), "rdk_x5");
+    }
+
+    #[test]
+    fn camera_usb_must_be_a_free_usb_port() {
+        let root =
+            std::env::temp_dir().join(format!("robospace-camera-usb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("boards")).unwrap();
+        fs::create_dir_all(root.join("robots")).unwrap();
+        fs::write(
+            root.join("boards/rdk_x5.yaml"),
+            fs::read_to_string(configs_dir().join("boards/rdk_x5.yaml")).unwrap(),
+        )
+        .unwrap();
+        let motion = fs::read_to_string(configs_dir().join("robots/roboto_origin.yaml")).unwrap();
+        fs::write(root.join("robots/roboto_origin.yaml"), &motion).unwrap();
+        fs::write(
+            root.join("system.yaml"),
+            "circuit:\n  modules:\n    - { id: rdk_x5, file: boards/rdk_x5.yaml }\n  feeds:\n    - { module: rdk_x5, port: usbc_power, voltage_v: 5.0, source: test }\nmotion: robots/roboto_origin.yaml\n",
+        )
+        .unwrap();
+        load_system(&root.join("system.yaml")).unwrap();
+
+        fs::write(
+            root.join("robots/roboto_origin.yaml"),
+            motion.replace("usb: usb3_3", "usb: missing"),
+        )
+        .unwrap();
+        let missing = load_system(&root.join("system.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("not a port"), "{missing}");
+
+        fs::write(
+            root.join("robots/roboto_origin.yaml"),
+            motion.replace("usb: usb3_3", "usb: hdmi"),
+        )
+        .unwrap();
+        let hdmi = load_system(&root.join("system.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(hdmi.contains("not a USB"), "{hdmi}");
+
+        fs::write(
+            root.join("robots/roboto_origin.yaml"),
+            motion.replace("usb: usb3_3", "usb: usb3_2"),
+        )
+        .unwrap();
+        let shared = load_system(&root.join("system.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(shared.contains("must not share"), "{shared}");
+
+        fs::write(
+            root.join("system.yaml"),
+            format!(
+                "circuit:\n  modules:\n    - {{ id: battery, file: {} }}\n    - {{ id: tri_one, file: {} }}\n  feeds:\n    - module: battery\n      port: xt60\n      voltage_v: 48.0\n      source: test\n  links:\n    - id: battery_xt60\n      kind: power\n      from: {{ module: battery, port: xt60 }}\n      to: {{ module: tri_one, port: xt60_in }}\n      resistance_ohm: 0.02\n      source: test\nmotion: {}\n",
+                configs_dir().join("boards/battery.yaml").display(),
+                configs_dir().join("boards/tri_one.yaml").display(),
+                configs_dir().join("robots/roboto_origin.yaml").display()
+            ),
+        )
+        .unwrap();
+        fs::write(root.join("robots/roboto_origin.yaml"), &motion).unwrap();
+        load_system(&root.join("system.yaml")).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 }

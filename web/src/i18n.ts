@@ -53,6 +53,13 @@ const en = {
   imuGyro: "Gyro (rad/s)",
   imuAccel: "Accel (m/s²)",
   imuQuat: "Quat WXYZ",
+  camera: "D435i",
+  cameraOnline: "D435i",
+  cameraUnpowered: "D435i off",
+  cameraUnavailable: "D435i no model",
+  cameraDisconnected: "D435i off",
+  depth: "Depth",
+  depthEmpty: "No depth frame.",
 } as const;
 
 const zh: { [K in keyof typeof en]: string } = {
@@ -100,6 +107,13 @@ const zh: { [K in keyof typeof en]: string } = {
   imuGyro: "角速度 (rad/s)",
   imuAccel: "加速度 (m/s²)",
   imuQuat: "四元数 WXYZ",
+  camera: "D435i",
+  cameraOnline: "D435i",
+  cameraUnpowered: "D435i 断电",
+  cameraUnavailable: "D435i 无模型",
+  cameraDisconnected: "D435i 未接",
+  depth: "深度",
+  depthEmpty: "尚无深度帧。",
 };
 
 const catalogs: Record<Locale, { [K in keyof typeof en]: string }> = { en, zh };

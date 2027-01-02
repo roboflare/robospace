@@ -46,6 +46,8 @@ enum Command {
         imu_port: Option<u16>,
         #[arg(long)]
         joy_port: Option<u16>,
+        #[arg(long)]
+        depth_port: Option<u16>,
     },
     /// Report assets, ngspice, MuJoCo and the QEMU guest.
     Doctor,
@@ -125,6 +127,7 @@ fn execute(cli: Cli) -> anyhow::Result<()> {
             can_port,
             imu_port,
             joy_port,
+            depth_port,
         } => {
             let web_dir = web_dir.unwrap_or_else(default_web);
             let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -138,6 +141,7 @@ fn execute(cli: Cli) -> anyhow::Result<()> {
                     can_port,
                     imu_port,
                     joy_port,
+                    depth_port,
                 },
             )) {
                 Ok(()) => {}
