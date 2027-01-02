@@ -56,7 +56,7 @@
 
 - 🔌 **默认电气网表** — D-Robotics RDK X5 和 ROBOTO ORIGIN 三合一板同时展示。48 V 电池进三合一板，背面开关闭合，Type-C 5 V 进 RDK X5，USB2CAN 进 RDK 的一个 USB 3 口。这个网表里没有理想 5 V 源。
 - 🤖 **ROBOTO ORIGIN 运动** — 固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
-- 🧠 **板端 CAN 到达前由 PD 保持** — 电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。
+- 🧠 **板端 CAN 到达前由 PD 保持** — 电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。打开后膝关节停在该姿态附近。失能后该关节回到保持。
 - 🚌 **四路 CAN** — CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
 - 📊 **实时面板** — 仿真运行时，电路面板列出各板轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。
 - 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可在 English 和中文之间切换，选择记在浏览器里。
@@ -213,7 +213,7 @@ cargo run -p robospace-desktop
 - 三合一板背面开关用一条闭合连线接通，5 V 和 XT30 才有输出
 - `tri_one.usbc_can` 接到 `rdk_x5.usb3_1`，于是 CAN0–CAN3 从这块板引出。三合一板的 `can` 与 RDK X5 的 `guest.can` 都关联全部电机，两份映射必须一致。
 
-同一个电源输入不能既被理想源喂、又被连线驱动。电源连线必须是 `power_out` 到 `power_in`，电压要相容。
+同一个电源输入不能既被理想源喂、又被连线驱动。已有调压器或电源输入的轨，不能再在对应 `power_out` 上加理想源。电源连线必须是 `power_out` 到 `power_in`，电压要相容。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -357,7 +357,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 �
 | CAN2 | 左臂 |
 | CAN3 | 右臂 |
 
-默认 CAN ID 为左腿 1–6、右腿 7–12、腰 13、左臂 14–18、右臂 19–23。Master ID = CAN ID + 16。同一条 CAN 上 CAN ID 与 Master ID 各自唯一。两份板卡映射必须一致；缺关节、重复关节或未知关节都拒绝启动。
+默认 CAN ID 为左腿 1–6、右腿 7–12、腰 13、左臂 14–18、右臂 19–23。Master ID = CAN ID + 16。同一条 CAN 上 CAN ID 与 Master ID 各自唯一，Master ID 不得等于同通道任一 CAN ID，范围为 1..=0x7FF。达妙反馈帧 D0 低 4 位只保留 CAN ID 的低半字节，电机 16–23 会与 0–7 重叠；接收端以帧头 Master ID 识别电机。D6/D7 为 MOS 与转子温度，单位 °C，空闲约 35，力矩增大时上升。两份板卡映射必须一致；缺关节、重复关节或未知关节都拒绝启动。
 
 电机上电默认失能（ERR 0，红灯）。使能（`0xFC`）后 ERR 为 1，绿灯。失能（`0xFD`）后回到 ERR 0 和红灯。未使能时忽略 MIT 帧。使能后，某个关节的第一条 MIT 命令把所有者设为 `board`。三合一板 `switched48` 电压已知且接近 0 V 时，全部电机报欠压（ERR 9），指示灯红灯闪烁。清错（`0xFB`）后若电压已恢复，电机保持失能。
 
@@ -365,7 +365,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 �
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后按 YAML 的 `can_bitrate` 拉起 CAN0–CAN3 接口 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后拉起 CAN0–CAN3 接口 `can0`–`can3`，比特率取 YAML 的 `can_bitrate`，并创建 `/dev/ttyUSB0` 和虚拟 Xbox 手柄，再桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch
@@ -373,7 +373,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。页面把该 TTY 设成控制台尺寸，因此 `vi` 会在可见区域里显示文件。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。客人机关闭 unattended-upgrades，因此用 `apt` 装包的步骤与真 RDK X5 相同。客人机启动时写入 ROS 2 Humble 源，`ros-humble-joy` 这类软件包可以直接用 `apt` 安装。Start 会停掉仍占着云镜像的残留 QEMU，因此 `serve` 被杀掉之后，`qemu-img info` 仍能打开该 qcow2。
+客人机是通用 aarch64 Ubuntu。它不是 D-Robotics 6.1.83 实时内核，也不是 BPU 模型。YAML 里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时，`board up` 改用 `cortex-a72`，`doctor` 会同时写出这两个名字。串口出现登录提示后，页面控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。页面把该 TTY 设成控制台尺寸，因此 `vi` 会在可见区域里显示文件。Ubuntu 云镜像自带 2.2 GiB 盘；`board up` 把该 qcow2 扩到 16 GiB，客人机再撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 的步骤与真 RDK X5 相同。Gitee 在客户端声明 HTTP/2 时会返回 400。客人机关闭 unattended-upgrades，因此用 `apt` 装包的步骤与真 RDK X5 相同。客人机启动时写入 ROS 2 Humble 源，`ros-humble-joy` 这类软件包可以直接用 `apt` 安装。Start 会停掉仍占着云镜像的残留 QEMU，因此 `serve` 被杀掉之后，`qemu-img info` 仍能打开该 qcow2。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -383,7 +383,7 @@ axum 托管界面和这些路由：
 
 | 路由 | 作用 |
 |---|---|
-| `GET /api/health` | 存活探针。电路后端为 `ngspice-error` 时 `ok` 为 false。 |
+| `GET /api/health` | 存活探针。`ok` 在电路后端为 `ngspice-error` 时为 false。后端名保持 `ngspice-error`，ngspice 日志写在 `message`。 |
 | `GET /api/session` | 改写接口使用的一次性令牌。 |
 | `GET /api/scene` | 板卡、接插件、机器人和 CAN 映射。 |
 | `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段、SSH 地址和暂停标志。 |

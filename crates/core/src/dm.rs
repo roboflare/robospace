@@ -12,10 +12,10 @@ pub const ERR_DISABLED: u8 = 0;
 pub const ERR_ENABLED: u8 = 1;
 pub const ERR_UNDERVOLTAGE: u8 = 9;
 
-/// Idle MOS / rotor temperatures reported when no thermal model is running.
-/// The RoboParty driver reads D6/D7 as °C; 35 is the placeholder those bytes carry.
+/// Ambient MOS / rotor temperatures at idle. The RoboParty driver reads D6/D7 as °C.
 pub const IDLE_MOS_TEMP_C: u8 = 35;
 pub const IDLE_ROTOR_TEMP_C: u8 = 35;
+const THERMAL_AMBIENT_C: f32 = 35.0;
 
 const POSITION_BITS_MAX: f32 = 65_535.0;
 const SMALL_BITS_MAX: f32 = 4_095.0;
@@ -161,6 +161,27 @@ pub fn encode_feedback(
     can_id: u16,
     err: u8,
 ) -> [u8; 8] {
+    encode_feedback_temps(
+        position,
+        velocity,
+        torque,
+        limits,
+        can_id,
+        err,
+        (IDLE_MOS_TEMP_C, IDLE_ROTOR_TEMP_C),
+    )
+}
+
+pub fn encode_feedback_temps(
+    position: f32,
+    velocity: f32,
+    torque: f32,
+    limits: DmLimits,
+    can_id: u16,
+    err: u8,
+    temps: (u8, u8),
+) -> [u8; 8] {
+    let (mos_c, rotor_c) = temps;
     let position = range_map(
         position.clamp(-limits.position, limits.position),
         -limits.position,
@@ -192,9 +213,21 @@ pub fn encode_feedback(
         (velocity >> 4) as u8,
         (((velocity & 0x0F) << 4) | (torque >> 8)) as u8,
         torque as u8,
-        IDLE_MOS_TEMP_C,
-        IDLE_ROTOR_TEMP_C,
+        mos_c,
+        rotor_c,
     ]
+}
+
+/// First-order MOS / rotor heating from joint torque. Idle settles at 35 °C.
+pub fn step_temps(mos_c: f32, rotor_c: f32, torque_nm: f32) -> (f32, f32) {
+    let heat = torque_nm.abs();
+    let mos = (mos_c + heat * 0.08 - (mos_c - THERMAL_AMBIENT_C) * 0.04).clamp(20.0, 125.0);
+    let rotor = (rotor_c + heat * 0.12 - (rotor_c - THERMAL_AMBIENT_C) * 0.03).clamp(20.0, 140.0);
+    (mos, rotor)
+}
+
+pub fn temp_byte(celsius: f32) -> u8 {
+    celsius.round().clamp(0.0, 255.0) as u8
 }
 
 fn range_map(x: f32, in_min: f32, in_max: f32, out_min: f32, out_max: f32) -> f32 {
@@ -253,6 +286,16 @@ mod tests {
         assert_eq!(idle[6], IDLE_MOS_TEMP_C);
         assert_eq!(idle[7], IDLE_ROTOR_TEMP_C);
         assert_eq!(idle[0] & 0x0F, 7);
+        let hot = encode_feedback_temps(0.0, 0.0, 0.0, DmLimits::LEG, 23, ERR_ENABLED, (48, 51));
+        assert_eq!(hot[6], 48);
+        assert_eq!(hot[7], 51);
+        let (mos, rotor) = step_temps(35.0, 35.0, 20.0);
+        assert!(mos > 35.0 && rotor > mos);
+        let (cool_mos, cool_rotor) = step_temps(mos, rotor, 0.0);
+        assert!(cool_mos < mos && cool_rotor < rotor);
+        assert_eq!(temp_byte(35.4), 35);
+        assert_eq!(temp_byte(-1.0), 0);
+        assert_eq!(temp_byte(300.0), 255);
         assert_eq!(
             encode_feedback(0.0, 0.0, 0.0, DmLimits::LEG, 4, ERR_DISABLED)[0],
             0x04

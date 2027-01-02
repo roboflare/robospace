@@ -43,9 +43,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # Empty keeps the engine default. Set BUILD_NETWORK=host only on
+      # Default is the engine network. Set BUILD_NETWORK=host only on
       # Compose 5.7+ when BUILD_PROXY is a host loopback URL.
-      network: ${BUILD_NETWORK:-}
+      network: ${BUILD_NETWORK:-default}
       args:
         BUILD_PROXY: ${BUILD_PROXY:-}
         CARGO_MIRROR: ${CARGO_MIRROR:-}

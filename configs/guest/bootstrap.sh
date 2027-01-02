@@ -29,6 +29,20 @@ EOF
   systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true
 }
 disable_auto_upgrades
+# Cloud images wait on LABEL=UEFI and serial-getty@ttyAMA0. Under TCG those
+# device jobs can expire and drop systemd into emergency mode, so the serial
+# console never reaches login: and SSH stays down.
+if [ -f /etc/fstab ]; then
+  sed -i 's/^LABEL=UEFI/# LABEL=UEFI/' /etc/fstab || true
+fi
+mkdir -p /etc/systemd/system.conf.d
+cat >/etc/systemd/system.conf.d/99robospace.conf <<'EOF'
+[Manager]
+DefaultTimeoutStartSec=300s
+DefaultDeviceTimeoutSec=300s
+EOF
+systemctl enable serial-getty@ttyAMA0 >/dev/null 2>&1 || true
+systemctl start serial-getty@ttyAMA0 >/dev/null 2>&1 || true
 # Serial login is a real TTY. Give it a usable size so `ls`, editors and
 # full-screen tools wrap like a normal Ubuntu console. After the page opens,
 # the host sets `/dev/ttyAMA0` to the visible console rows and columns.
@@ -66,9 +80,18 @@ case "$root_src" in
 esac
 stamp=/var/lib/robospace/packages.stamp
 kernel=$(uname -r)
+apt_get() {
+  timeout 180 apt-get -o DPkg::Lock::Timeout=1800 -o Acquire::Retries=3 "$@"
+}
+# Prefer a reachable Ubuntu ports mirror. Direct ports.ubuntu.com is often
+# too slow for the first guest boot under TCG.
+if [ -f /etc/apt/sources.list ]; then
+  sed -i 's|http://ports.ubuntu.com/ubuntu-ports|http://mirrors.aliyun.com/ubuntu-ports|g' /etc/apt/sources.list || true
+  sed -i 's|http://ports.ubuntu.com/ubuntu-ports|http://mirrors.aliyun.com/ubuntu-ports|g' /etc/apt/sources.list.d/*.list 2>/dev/null || true
+fi
 if [ ! -f "$stamp" ]; then
-  apt-get -o DPkg::Lock::Timeout=1800 update
-  apt-get -o DPkg::Lock::Timeout=1800 install -y python3 socat can-utils iproute2 kmod || true
+  apt_get update || echo "apt-get update timed out or failed" >&2
+  apt_get install -y python3 socat can-utils iproute2 kmod || true
   # Jammy cloud images ship linux-modules, which has SocketCAN core but not
   # kvaser_pci.ko. That driver lives in linux-modules-extra for the running kernel.
   if ! modinfo kvaser_pci >/dev/null 2>&1; then
@@ -86,7 +109,7 @@ if [ ! -f "$stamp" ]; then
         echo 'update_initramfs=no' >>"$conf"
       fi
     fi
-    apt-get -o DPkg::Lock::Timeout=1800 install -y "linux-modules-extra-${kernel}" || true
+    timeout 600 apt-get -o DPkg::Lock::Timeout=1800 -o Acquire::Retries=3 install -y "linux-modules-extra-${kernel}" || echo "linux-modules-extra-${kernel} install failed" >&2
     if [ -n "$backup" ]; then
       mv "$backup" "$conf"
     fi
@@ -136,7 +159,7 @@ setup_ros_apt() {
   mkdir -p /etc/apt/sources.list.d
   printf 'deb [arch=%s signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu jammy main\n' \
     "$(dpkg --print-architecture)" >/etc/apt/sources.list.d/ros2.list
-  if ! apt-get -o DPkg::Lock::Timeout=1800 update; then
+  if ! apt_get update; then
     # Keep Ubuntu apt usable if the ROS index cannot be fetched.
     rm -f /etc/apt/sources.list.d/ros2.list
     return 1
@@ -145,7 +168,9 @@ setup_ros_apt() {
 modprobe can || true
 modprobe can-dev || true
 modprobe sja1000 || true
-modprobe kvaser_pci || true
+if ! modprobe kvaser_pci; then
+  echo "kvaser_pci driver missing; can0-can3 will not appear until linux-modules-extra is installed" >&2
+fi
 modprobe uinput || true
 modprobe joydev || true
 chmod 666 /dev/uinput 2>/dev/null || true
@@ -170,6 +195,9 @@ for index in 0 1 2 3; do
   ip link set "$name" txqueuelen 1000 || true
   ip link set "$name" up || true
 done
+if ! ip -details link show type can 2>/dev/null | grep -q 'can0'; then
+  echo "can0-can3 are not kind can; kvaser_pci is not bound" >&2
+fi
 start_relay() {
   name=$1
   shift

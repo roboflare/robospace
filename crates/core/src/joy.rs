@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub const BUTTON_COUNT: usize = 11;
 pub const AXIS_COUNT: usize = 6;
 pub const FRAME_LEN: usize = 14;
-pub const IDLE_TIMEOUT: Duration = Duration::from_millis(200);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 const JS_EVENT_LEN: usize = 8;
 const JS_EVENT_BUTTON: u8 = 0x01;
 const JS_EVENT_AXIS: u8 = 0x02;
@@ -389,7 +389,10 @@ mod tests {
         assert!(bridge.state().connected);
         assert_eq!(bridge.state().source, "page");
         assert_eq!(bridge.current().buttons[2], 1);
-        thread::sleep(Duration::from_millis(220));
+        thread::sleep(Duration::from_millis(250));
+        assert!(bridge.state().connected);
+        assert_eq!(bridge.state().source, "page");
+        thread::sleep(Duration::from_millis(1900));
         assert!(!bridge.state().connected);
         assert_eq!(bridge.current(), JoyFrame::idle());
 
@@ -398,7 +401,7 @@ mod tests {
         bridge.inject(frame);
         bridge.inject_host(host);
         assert_eq!(bridge.state().source, "page");
-        thread::sleep(Duration::from_millis(220));
+        thread::sleep(Duration::from_millis(2100));
         bridge.inject_host(host);
         assert_eq!(bridge.state().source, "host");
         assert_eq!(bridge.current().buttons[0], 1);

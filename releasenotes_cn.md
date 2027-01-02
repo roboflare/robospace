@@ -14,9 +14,9 @@
 
 ## 功能
 
-**电路。** 板卡是 YAML 模块。系统文件列出模块、理想馈电和连线。电源连线从 `power_out` 到 `power_in`，中间是导线电阻。同一个电源输入不能既被理想源喂、又被连线驱动。电压不符、悬空 `power_in` 或未知端口都拒绝启动。libngspice 做工作点。没有该库时植物模型仍能走，电压是空的，`doctor` 会说明。可选绕组把关节力矩改成 `N · Kt · I`。默认网表不含绕组。
+**电路。** 板卡是 YAML 模块。系统文件列出模块、理想馈电和连线。电源连线从 `power_out` 到 `power_in`，中间是导线电阻。同一个电源输入不能既被理想源喂、又被连线驱动。已有调压器的 `power_out` 不能再加理想源。电压不符、悬空 `power_in` 或未知端口都拒绝启动。libngspice 做工作点。没有该库时植物模型仍能走，电压是空的，`doctor` 会说明。可选绕组把关节力矩改成 `N · Kt · I`。默认网表不含绕组。
 
-**运动。** ROBOTO ORIGIN 为固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。文件按 SHA-256 校验，不进 git。缓存齐全时三维视图绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。失能后该关节回到保持。三合一板开关后 48 V 电压已知且接近 0 V 时，电机报欠压。
+**运动。** ROBOTO ORIGIN 为固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。文件按 SHA-256 校验，不进 git。缓存齐全时三维视图绘制钉住的 STL 网格。缺失时仍是近似骨架，并会标明。电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。打开后膝关节停在该姿态附近。失能后该关节回到保持。三合一板开关后 48 V 电压已知且接近 0 V 时，电机报欠压。反馈帧使用 Master ID；D6/D7 为热模型温度。
 
 **客人机。** `board fetch` 下载 aarch64 Ubuntu 22.04 云镜像。`board up` 先把该 qcow2 扩到 16 GiB，再启动 QEMU `virt`。客人机撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。配置里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 安装当前内核的 `linux-modules-extra`，按 `can_bitrate` 拉起种类为 `can` 的 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。`ip -details link show type can` 和 `ip -details -statistics link show type can` 列出这四个接口。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 可以完成。客人机关闭 unattended-upgrades，客人机里的 `apt` 不会卡在 dpkg 锁上。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。Start 会停掉仍占着云镜像的残留 QEMU。客人机重启后 `robospace-guest.service` 再次拉起这些接口。串口出现登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。页面把客人机串口 TTY 设成控制台的行列数，因此 `vi` 会在可见区域里画出文件。串口区域跟随最新输出。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作。
 

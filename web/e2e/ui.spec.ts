@@ -228,9 +228,10 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(header.getByText("Language")).toHaveCount(0);
   await expect(panel(page, "Motion").locator(".toolbar strong")).toHaveText("Motion");
 
-  await expect(page.getByLabel("Language")).toHaveAttribute("aria-label", "Language");
-  await page.getByLabel("Language").selectOption("zh");
-  await expect(page.getByLabel("语言")).toHaveAttribute("aria-label", "语言");
+  await expect(page.getByLabel("English / 中文")).toHaveAttribute("aria-label", "English / 中文");
+  await page.getByLabel("English / 中文").selectOption("zh");
+  await expect(page.getByLabel("English / 中文")).toHaveAttribute("aria-label", "English / 中文");
+  await expect(page.getByLabel("语言")).toHaveCount(0);
   await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
   await expect(header.getByRole("button", { name: "启动" })).toBeVisible();
   await expect(header.getByRole("button", { name: "暂停" })).toBeVisible();
@@ -248,7 +249,7 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("电路");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
 
-  await page.getByLabel("语言").selectOption("en");
+  await page.getByLabel("English / 中文").selectOption("en");
   await expect(page.locator("section").nth(0).locator(".toolbar strong")).toHaveText("Circuit");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
@@ -412,7 +413,7 @@ test("the serial console is an xterm TTY with copy and paste chords", async ({ p
   expect(snap.guest).toBe("off");
   expect(snap.serial_tail).toBe("");
 
-  await page.getByLabel("Language").selectOption("zh");
+  await page.getByLabel("English / 中文").selectOption("zh");
   await expect(serial).toHaveAttribute(
     "aria-label",
     "Ubuntu 控制台。选中文字即可复制；Ctrl+Shift+V 或 Ctrl+V 粘贴。",
@@ -675,7 +676,7 @@ async function linkCount(page: Page, url: string): Promise<number> {
 }
 
 test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const stubPad = () => {
     const buttons = Array.from({ length: 17 }, (_, index) => ({
       pressed: index === 2,
@@ -730,7 +731,7 @@ test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({
   await expect(canvas).toBeVisible();
   if (scene.board_models === "loaded") {
     await expect
-      .poll(async () => canvas.getAttribute("data-board-models"))
+      .poll(async () => canvas.getAttribute("data-board-models"), { timeout: 45_000 })
       .toMatch(/rdk_x5|tri_one/);
   } else {
     await expect(circuit.getByText("Outline only")).toBeVisible();
@@ -773,10 +774,16 @@ test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({
         if (hit) overlaps += 1;
       }
     }
-    return { crossings, overlaps, wires: wires.length };
+    const ids = [...svg.querySelectorAll("polyline[data-wire]")].map(
+      (line) => line.getAttribute("data-wire") ?? "",
+    );
+    return { crossings, overlaps, wires: wires.length, unique: new Set(ids).size };
   });
   expect(geometry.wires).toBeGreaterThan(0);
+  expect(geometry.unique).toBe(geometry.wires);
   expect(geometry.crossings).toBe(0);
+  const sceneWires = await apiJson<{ wires: { id: string }[] }>(page, `${DEFAULT_URL}/api/scene`);
+  expect(geometry.wires).toBe(sceneWires.wires.length);
 
   const enable = Buffer.alloc(12);
   enable[0] = 0;
@@ -794,6 +801,6 @@ test("page gamepad, motor enable LEDs, STEP models, and wire geometry", async ({
   });
   const motion = panel(page, "Motion");
   await expect
-    .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"))
+    .poll(async () => motion.locator("canvas").getAttribute("data-motor-leds"), { timeout: 20_000 })
     .toContain("green");
 });

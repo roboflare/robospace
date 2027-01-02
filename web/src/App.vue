@@ -24,7 +24,6 @@ let circuitView: { update(scene: Scene, snap: Snapshot): void; dispose(): void }
 let motionView: { update(scene: Scene, snap: Snapshot): void; dispose(): void } | null = null;
 let serialTerm: SerialTerm | null = null;
 let frame = 0;
-let joyTimer = 0;
 let padWasPresent = false;
 let serialSizeTimer = 0;
 let serialSizeSent = "";
@@ -264,7 +263,10 @@ const motorRows = computed(() =>
       velocity: formatNumber(joint?.velocity, 3) || t("emptyValue"),
       torque: formatNumber(joint?.torque, 3) || t("emptyValue"),
       owner: joint?.owner || t("emptyValue"),
-      winding: formatNumber(joint?.current_a, 2) || t("emptyValue"),
+      winding:
+        joint?.current_a == null
+          ? t("emptyValue")
+          : `${formatNumber(joint.current_a, 2)} A`,
     };
   }),
 );
@@ -476,8 +478,15 @@ const gamepadStatus = computed(() => {
   return t("gamepadMissing");
 });
 
+let lastJoyPoll = 0;
+
 function loop() {
   draw();
+  const now = performance.now();
+  if (now - lastJoyPoll >= 20) {
+    lastJoyPoll = now;
+    void pollGamepad();
+  }
   frame = requestAnimationFrame(loop);
 }
 
@@ -522,14 +531,16 @@ onMounted(async () => {
     syncSerial();
   }
   frame = requestAnimationFrame(loop);
-  joyTimer = window.setInterval(() => {
-    void pollGamepad();
-  }, 20);
+  document.addEventListener("visibilitychange", onVisible);
 });
+
+function onVisible() {
+  if (document.visibilityState === "visible") void pollGamepad();
+}
 
 onUnmounted(() => {
   cancelAnimationFrame(frame);
-  window.clearInterval(joyTimer);
+  document.removeEventListener("visibilitychange", onVisible);
   window.clearTimeout(reconnect);
   window.clearTimeout(serialSizeTimer);
   if (socket) {
@@ -551,7 +562,7 @@ onUnmounted(() => {
       <h1>RoboSpace</h1>
     </div>
     <label class="lang">
-      <select :value="locale" :aria-label="t('language')" @change="chooseLocale">
+      <select :value="locale" aria-label="English / 中文" @change="chooseLocale">
         <option v-for="item in localeNames" :key="item.id" :value="item.id">{{ item.label }}</option>
       </select>
     </label>

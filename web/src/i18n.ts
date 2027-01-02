@@ -9,7 +9,7 @@ export const localeNames = [
 export type Locale = (typeof localeNames)[number]["id"];
 
 const en = {
-  language: "Language",
+  language: "English / 中文",
   circuit: "Circuit",
   motion: "Motion",
   guestBoard: "Guest board",
@@ -53,7 +53,7 @@ const en = {
 } as const;
 
 const zh: { [K in keyof typeof en]: string } = {
-  language: "语言",
+  language: "English / 中文",
   circuit: "电路",
   motion: "运动",
   guestBoard: "仿真板",

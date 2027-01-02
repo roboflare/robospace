@@ -220,6 +220,37 @@ fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Windin
                 feed.module, feed.port
             )));
         }
+        let fed = feeds
+            .iter()
+            .filter(|other| other.module == feed.module && other.port == feed.port)
+            .count();
+        if fed > 1 {
+            return Err(Error::Config(format!(
+                "port `{}.{}` is fed more than once",
+                feed.module, feed.port
+            )));
+        }
+        if port.kind == PortKind::PowerOut {
+            let rail_id = port.rail.as_deref().unwrap_or("");
+            let driven = board.rails.iter().any(|rail| {
+                rail.id == rail_id && (rail.converter.is_some() || rail.parent.is_some())
+            });
+            if driven {
+                return Err(Error::Config(format!(
+                    "feed `{}.{}` cannot drive converter rail `{rail_id}`",
+                    feed.module, feed.port
+                )));
+            }
+            let rail_has_input = board.ports.iter().any(|other| {
+                other.kind == PortKind::PowerIn && other.rail.as_deref() == Some(rail_id)
+            });
+            if rail_has_input {
+                return Err(Error::Config(format!(
+                    "feed `{}.{}` cannot drive a rail that already has a power input",
+                    feed.module, feed.port
+                )));
+            }
+        }
     }
     let mut link_ids = Vec::new();
     for link in links {
@@ -289,12 +320,6 @@ fn validate(boards: &[Board], feeds: &[Feed], links: &[Link], windings: &[Windin
                 .filter(|link| link.kind == LinkKind::Power)
                 .filter(|link| link.to.module == board.id && link.to.port == port.id)
                 .count();
-            if fed > 1 {
-                return Err(Error::Config(format!(
-                    "port `{}.{}` is fed more than once",
-                    board.id, port.id
-                )));
-            }
             if fed > 0 && linked > 0 {
                 return Err(Error::Config(format!(
                     "`{}.{}` is both ideal-fed and driven by a link",
@@ -1730,6 +1755,76 @@ mod tests {
         pack.ports[0].kind = PortKind::PowerIn;
         let packed = elaborate(&[pack], &[feed("out", 48.0)], &[], &[]).unwrap();
         assert!(!packed.deck.contains("rload_"));
+    }
+
+    #[test]
+    fn ideal_feed_on_a_converter_power_out_is_rejected() {
+        let output = board("out", BoardKind::Battery, PortKind::PowerOut);
+        let source = elaborate(
+            std::slice::from_ref(&output),
+            &[feed("out", 48.0)],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(source.deck.contains("vfeed_out_port"));
+
+        let twice = [feed("out", 48.0), feed("out", 48.0)];
+        let error = elaborate(std::slice::from_ref(&output), &twice, &[], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("fed more than once"), "{error}");
+
+        let mut hub = board("hub", BoardKind::PowerHub, PortKind::PowerOut);
+        hub.rails[0].voltage_v = 48.0;
+        hub.ports[0].voltage_v = Some(48.0);
+        hub.rails.push(crate::model::Rail {
+            id: "five".into(),
+            voltage_v: 5.0,
+            max_current_a: 1.0,
+            parent: Some("rail".into()),
+            converter: Some(crate::model::Converter {
+                efficiency: 0.9,
+                max_current_a: 1.0,
+                source: "test".into(),
+            }),
+            source: "test".into(),
+        });
+        hub.ports.push(crate::model::Port {
+            id: "five".into(),
+            kind: PortKind::PowerOut,
+            direction: crate::model::PortDirection::Out,
+            rail: Some("five".into()),
+            voltage_v: Some(5.0),
+            max_current_a: 1.0,
+            count: 1,
+            optional: false,
+            connector: "test".into(),
+            source: "test".into(),
+        });
+        let mut converter_feed = feed("hub", 5.0);
+        converter_feed.port = "five".into();
+        let error = elaborate(&[hub.clone()], &[converter_feed], &[], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("converter rail"), "{error}");
+
+        hub.ports.push(crate::model::Port {
+            id: "in".into(),
+            kind: PortKind::PowerIn,
+            direction: crate::model::PortDirection::In,
+            rail: Some("rail".into()),
+            voltage_v: Some(48.0),
+            max_current_a: 1.0,
+            count: 1,
+            optional: false,
+            connector: "test".into(),
+            source: "test".into(),
+        });
+        let error = elaborate(&[hub], &[feed("hub", 48.0)], &[], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already has a power input"), "{error}");
     }
 
     fn slot(id: &str, label: &str, x: f32, y: f32) -> SlotView {

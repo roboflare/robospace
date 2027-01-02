@@ -32,6 +32,7 @@ pub struct Engine {
     voltages: HashMap<String, f64>,
     currents: HashMap<String, f64>,
     circuit_backend: String,
+    circuit_detail: String,
     warning: String,
     guest: Option<GuestProcess>,
     guest_ubuntu: bool,
@@ -152,6 +153,7 @@ impl Engine {
             } else {
                 "ngspice-missing".into()
             },
+            circuit_detail: String::new(),
             warning,
             guest: None,
             guest_ubuntu: false,
@@ -167,6 +169,7 @@ impl Engine {
         };
         engine.solve_circuit();
         engine.sync_motor_rail();
+        engine.settle_hold();
         Ok(engine)
     }
 
@@ -233,6 +236,19 @@ impl Engine {
         self.poll_guest();
     }
 
+    fn settle_hold(&mut self) {
+        let rate = self.system.motion.rate_hz.max(1);
+        let physics = self.system.motion.physics_hz.max(rate);
+        let substeps = (physics / rate).max(1);
+        let dt = 1.0 / (physics as f32);
+        for _ in 0..rate.min(40) {
+            for _ in 0..substeps {
+                let torque = self.torques();
+                self.plant.step(&torque, dt);
+            }
+        }
+    }
+
     fn poll_guest(&mut self) {
         if self.guest.as_mut().is_some_and(|guest| !guest.running()) {
             self.board_down();
@@ -242,10 +258,7 @@ impl Engine {
             }
             guest.poll_console();
             let serial = guest.serial_plain();
-            let login = serial.contains("login:");
-            let ubuntu = serial.contains("Ubuntu");
-            let systemd = serial.contains("systemd");
-            self.guest_ubuntu |= login || ubuntu || systemd;
+            self.guest_ubuntu |= serial_at_login(&serial) || guest.console_ready();
         }
     }
 
@@ -325,6 +338,7 @@ impl Engine {
     fn solve_circuit(&mut self) {
         if !robospace_spice::available() {
             self.circuit_backend = "ngspice-missing".into();
+            self.circuit_detail.clear();
             return;
         }
         let external = self.pending_external.take().unwrap_or_default();
@@ -337,6 +351,7 @@ impl Engine {
         match robospace_spice::operating_point(&self.elaborated.lines, &external, &probes) {
             Ok(values) => {
                 self.circuit_backend = "ngspice".into();
+                self.circuit_detail.clear();
                 for probe in &self.elaborated.probes {
                     if let Some(value) = values.get(&probe.spice) {
                         if let Some(node) = &probe.node {
@@ -349,7 +364,8 @@ impl Engine {
                 }
             }
             Err(error) => {
-                self.circuit_backend = format!("ngspice-error: {error}");
+                self.circuit_backend = "ngspice-error".into();
+                self.circuit_detail = error.to_string();
             }
         }
     }
@@ -465,12 +481,10 @@ impl Engine {
         };
         let serial = guest.serial_tail();
         let plain = guest.serial_plain();
-        let login = plain.contains("login:");
-        let ubuntu = plain.contains("Ubuntu");
-        let systemd = plain.contains("systemd");
+        let ready = self.guest_ubuntu || serial_at_login(&plain) || guest.console_ready();
         let phase = if self.bridge_motion() {
             GuestPhase::Motion
-        } else if self.guest_ubuntu || login || ubuntu || systemd {
+        } else if ready {
             GuestPhase::Ubuntu
         } else {
             GuestPhase::Booting
@@ -491,14 +505,27 @@ impl Engine {
                 format!("unmatched CAN frames: {}", snap.unmatched_can),
             );
         }
+        if !self.circuit_detail.is_empty() {
+            push_warning(&mut message, self.circuit_detail.clone());
+        }
         Health {
-            ok: !snap.circuit_backend.starts_with("ngspice-error"),
+            ok: snap.circuit_backend != "ngspice-error",
             plant: snap.plant,
             circuit_backend: snap.circuit_backend,
             guest: snap.guest,
             ngspice: robospace_spice::available(),
             message,
         }
+    }
+
+    /// Full serial tail for one-shot `GET /api/snapshot`. The stream uses
+    /// [`Self::snapshot_after`] so an unchanged tail is not rebroadcast.
+    pub fn snapshot_after(&self, last_seq: Option<u64>) -> Snapshot {
+        let mut snap = self.snapshot();
+        if last_seq == Some(snap.serial_seq) {
+            snap.serial_tail.clear();
+        }
+        snap
     }
 
     pub fn board_up(&mut self) -> Result<()> {
@@ -582,6 +609,10 @@ impl Engine {
         if self.guest.is_none() {
             return Err(Error::Board("guest Ubuntu is off".into()));
         }
+        self.exec_target()
+    }
+
+    pub fn exec_target(&self) -> Result<crate::model::GuestConfig> {
         self.system
             .boards
             .iter()
@@ -629,11 +660,14 @@ impl Engine {
                 self.bridge_host, self.system.motion.bridge.joy_port
             ),
             format!("unmatched CAN frames: {}", self.bridge.unmatched()),
-            format!(
-                "feedback temperatures: idle placeholders {}/{} C; no thermal model",
-                crate::dm::IDLE_MOS_TEMP_C,
-                crate::dm::IDLE_ROTOR_TEMP_C
-            ),
+            {
+                let (mos, rotor) = self.bridge.peak_temps();
+                format!(
+                    "feedback temperatures: thermal model, ambient {}/{} C, peak {mos}/{rotor} C",
+                    crate::dm::IDLE_MOS_TEMP_C,
+                    crate::dm::IDLE_ROTOR_TEMP_C
+                )
+            },
             match self.joy.host_device() {
                 Some(path) => format!("host gamepad: {}", path.display()),
                 None => {
@@ -708,6 +742,28 @@ impl Engine {
         } else {
             lines.push(format!("rdk x5 ubuntu guest missing: {}", tools.join("; ")));
         }
+        if let Some(guest_cfg) = self
+            .system
+            .boards
+            .iter()
+            .find_map(|board| board.guest.as_ref())
+        {
+            lines.push(guest::cpu_doctor_line(&guest_cfg.cpu));
+            lines.push(
+                "guest CAN: cloud-init installs linux-modules-extra so kvaser_pci can bind can0-can3"
+                    .into(),
+            );
+            if self.guest.is_some() {
+                lines.push(
+                    "guest CAN bridge: host is listening; can0-can3 appear after the guest loads kvaser_pci"
+                        .into(),
+                );
+            }
+            lines.push(format!("guest ssh port: {}", guest_cfg.ssh_port));
+        }
+        if !self.circuit_detail.is_empty() {
+            lines.push(format!("circuit detail: {}", self.circuit_detail));
+        }
         lines
     }
 }
@@ -778,11 +834,21 @@ fn serial_seq(serial: &str) -> u64 {
     hasher.finish()
 }
 
+fn serial_at_login(plain: &str) -> bool {
+    plain
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .ends_with("login:")
+}
+
 fn push_warning(warning: &mut String, line: String) {
     if warning.is_empty() {
         *warning = line;
     } else {
-        warning.push(' ');
+        warning.push_str("; ");
         warning.push_str(&line);
     }
 }
@@ -994,7 +1060,7 @@ mod tests {
         assert!(engine
             .doctor_lines()
             .iter()
-            .any(|line| line.contains("idle placeholders")));
+            .any(|line| line.contains("thermal model")));
 
         let held_can = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let held_imu = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1007,6 +1073,8 @@ mod tests {
         assert!(blocked.warning().contains("CAN bridge"));
         assert!(blocked.warning().contains("IMU bridge"));
         assert!(blocked.warning().contains("joy bridge"));
+        assert!(blocked.warning().contains("; "));
+        assert!(blocked.health().message.contains("; "));
         assert!(blocked
             .doctor_lines()
             .iter()
@@ -1262,18 +1330,49 @@ mod tests {
         executable(
             &bin,
             "qemu-system-aarch64",
+            "#!/bin/sh\nif [ \"$1\" = \"-cpu\" ]; then echo cortex-a72; exit 0; fi\necho 'Linux version 5.15.0 (Ubuntu 5.15.0-208.218-generic)'\necho '[    1.2] systemd[1]: Starting...'\nsleep 2\n",
+        );
+        engine.board_up().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        engine.tick();
+        assert_eq!(engine.snapshot().guest, GuestPhase::Booting);
+        assert!(engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("can0-can3 appear after the guest loads kvaser_pci")));
+        engine.board_down();
+        executable(
+            &bin,
+            "qemu-system-aarch64",
             "#!/bin/sh\nprintf '\\033[32mUbuntu login:\\033[0m\\n' >&2\nwhile read -r line; do echo \"got:$line\"; done\n",
         );
         engine.board_up().unwrap();
         std::thread::sleep(Duration::from_millis(80));
         engine.tick();
-        let booted = engine.snapshot();
+        let mut booted = engine.snapshot();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(20));
+            engine.tick();
+            let next = engine.snapshot();
+            if next.serial_seq == booted.serial_seq && next.guest == GuestPhase::Ubuntu {
+                booted = next;
+                break;
+            }
+            booted = next;
+        }
         assert_eq!(booted.guest, GuestPhase::Ubuntu);
         assert!(
             booted.serial_tail.contains("\u{1b}[32mUbuntu login:"),
             "snapshot keeps raw TTY bytes: {}",
             booted.serial_tail
         );
+        let held = engine.snapshot_after(Some(booted.serial_seq));
+        assert!(
+            held.serial_tail.is_empty(),
+            "unchanged serial stays off the snapshot: {}",
+            held.serial_tail
+        );
+        assert_eq!(engine.snapshot_after(None).serial_tail, booted.serial_tail);
         engine.board_serial("pwd\n").unwrap();
         engine.board_resize(17, 77).unwrap();
         assert!(engine.board_resize(1, 77).is_err());
@@ -1362,6 +1461,10 @@ mod tests {
         for board in &mut engine.system.boards {
             board.guest = None;
         }
+        assert!(!engine
+            .doctor_lines()
+            .iter()
+            .any(|line| line.contains("guest cpu:")));
         assert!(engine.board_up().is_err());
         assert!(engine.board_exec("true").is_err());
         assert!(engine.resize_target().is_err());

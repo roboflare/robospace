@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::model::GuestConfig;
@@ -225,6 +226,22 @@ fn cpu_help(qemu: &Path) -> Result<String> {
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok(text)
+}
+
+/// Doctor text for the configured guest CPU and the model QEMU will actually run.
+pub fn cpu_doctor_line(requested: &str) -> String {
+    match tool("qemu-system-aarch64") {
+        Ok(qemu) => {
+            let help = cpu_help(&qemu).unwrap_or_default();
+            let selected = select_cpu(requested, &help);
+            if selected == requested {
+                format!("guest cpu: {requested}")
+            } else {
+                format!("guest cpu: configured {requested}, qemu uses {selected}")
+            }
+        }
+        Err(_) => format!("guest cpu: configured {requested}; qemu-system-aarch64 missing"),
+    }
 }
 
 fn image_url() -> String {
@@ -584,6 +601,11 @@ impl GuestProcess {
         sanitize_serial(&self.serial_tail())
     }
 
+    /// True after the serial console has accepted the ubuntu login.
+    pub fn console_ready(&self) -> bool {
+        matches!(self.login, ConsoleLogin::WaitPassword | ConsoleLogin::Ready)
+    }
+
     pub fn write_serial(&mut self, data: &str) -> Result<()> {
         let stdin = self
             .stdin
@@ -738,7 +760,7 @@ fn write_seed(
     )
     .map_err(|error| Error::io(&meta_data, error))?;
     let user = format!(
-        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\", \"{imu_baud}\"]\n",
+        "#cloud-config\nhostname: rdk-x5\nssh_pwauth: true\nusers:\n  - name: ubuntu\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/bash\n    lock_passwd: false\n    plain_text_passwd: ubuntu\n    ssh_authorized_keys:\n      - {public}\nbootcmd:\n  - [sh, -c, \"export TMPDIR=/dev/shm; root_src=$(findmnt -n -o SOURCE / || true); case \\\"$root_src\\\" in /dev/vd[a-z][0-9]*) disk=${{root_src%%[0-9]*}}; part=${{root_src##*[!0-9]}}; growpart \\\"$disk\\\" \\\"$part\\\" || true; resize2fs \\\"$root_src\\\" || true;; esac\"]\n  - [sh, -c, \"mkdir -p /etc/apt/apt.conf.d; printf '%s\\\\n' 'APT::Periodic::Enable \\\"0\\\";' 'APT::Periodic::Update-Package-Lists \\\"0\\\";' 'APT::Periodic::Download-Upgradeable-Packages \\\"0\\\";' 'APT::Periodic::Unattended-Upgrade \\\"0\\\";' 'DPkg::Lock::Timeout \\\"1800\\\";' >/etc/apt/apt.conf.d/99robospace-apt; systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true; systemctl mask apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1 || true; systemctl stop unattended-upgrades.service >/dev/null 2>&1 || true; systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true\"]\n  - [sh, -c, \"sed -i 's/^LABEL=UEFI/# LABEL=UEFI/' /etc/fstab || true; mkdir -p /etc/systemd/system.conf.d; printf '%s\\\\n' '[Manager]' 'DefaultTimeoutStartSec=300s' 'DefaultDeviceTimeoutSec=300s' >/etc/systemd/system.conf.d/99robospace.conf; systemctl enable --now serial-getty@ttyAMA0 >/dev/null 2>&1 || true\"]\nwrite_files:\n  - path: /var/lib/robospace/bootstrap.sh\n    permissions: \"0755\"\n    encoding: b64\n    content: {script_b64}\n  - path: /var/lib/robospace/can_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {relay_b64}\n  - path: /var/lib/robospace/joy_relay.py\n    permissions: \"0644\"\n    encoding: b64\n    content: {joy_b64}\nruncmd:\n  - [bash, /var/lib/robospace/bootstrap.sh, \"10.0.2.2\", \"{can_port}\", \"{imu_port}\", \"{joy_port}\", \"{can_bitrate}\", \"{imu_baud}\"]\n",
         public = public.trim(),
         script_b64 = base64(script.as_bytes()),
         relay_b64 = base64(relay.as_bytes()),
@@ -841,9 +863,26 @@ pub fn resize_serial(guest: &GuestConfig, rows: u16, cols: u16) -> Result<()> {
     )
 }
 
+fn ssh_wait(
+    result: std::io::Result<Option<std::process::ExitStatus>>,
+) -> Result<Option<std::process::ExitStatus>> {
+    result.map_err(|error| Error::Board(format!("ssh: {error}")))
+}
+
+fn ssh_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_millis(400)
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_secs(8)
+    }
+}
+
 pub fn ssh_exec(guest: &GuestConfig, command: &str) -> Result<()> {
     let ssh = tool("ssh")?;
-    let status = Command::new(&ssh)
+    let mut child = Command::new(&ssh)
         .args(["-i"])
         .arg(key_path())
         .args(["-p"])
@@ -853,15 +892,38 @@ pub fn ssh_exec(guest: &GuestConfig, command: &str) -> Result<()> {
             "StrictHostKeyChecking=no",
             "-o",
             "UserKnownHostsFile=/dev/null",
+            "-o",
+            "ConnectTimeout=5",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ServerAliveInterval=2",
+            "-o",
+            "ServerAliveCountMax=2",
             "ubuntu@127.0.0.1",
             command,
         ])
-        .status()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|error| Error::Board(format!("ssh: {error}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Error::Board(format!("ssh exited with {status}")))
+    let started = Instant::now();
+    loop {
+        match ssh_wait(child.try_wait())? {
+            Some(status) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(Error::Board(format!("ssh exited with {status}")));
+            }
+            None if started.elapsed() > ssh_timeout() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Board("ssh timed out".into()));
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
     }
 }
 
@@ -1030,6 +1092,11 @@ mod tests {
         assert_eq!(sanitize_serial("keep\nline\rXXXX"), "keep\nXXXX");
         assert_eq!(sanitize_serial("\u{1b}OK"), "OK");
         assert_eq!(sanitize_serial("ab\u{7f}c"), "ac");
+        assert!(ssh_wait(Err(std::io::Error::other("ssh")))
+            .unwrap_err()
+            .to_string()
+            .contains("ssh"));
+        assert!(ssh_wait(Ok(None)).unwrap().is_none());
         assert_eq!(sanitize_serial("\u{1b}[31"), "");
         assert!(
             sanitize_serial("\u{1b}[32mUbuntu login:\u{1b}[0m").contains("login:"),
@@ -1052,6 +1119,12 @@ mod tests {
         assert!(script.contains("99robospace-apt"));
         assert!(script.contains("unattended-upgrades"));
         assert!(script.contains("DPkg::Lock::Timeout"));
+        assert!(script.contains("mirrors.aliyun.com"));
+        assert!(script.contains("timeout 180 apt-get"));
+        assert!(script.contains("timeout 600 apt-get"));
+        assert!(script.contains("LABEL=UEFI"));
+        assert!(script.contains("serial-getty@ttyAMA0"));
+        assert!(script.contains("kvaser_pci driver missing"));
         assert!(script.contains("apt-daily-upgrade.timer"));
         assert!(script.contains("ros-humble-joy"));
         assert!(script.contains("packages.ros.org/ros2/ubuntu"));
@@ -1262,6 +1335,8 @@ mod tests {
         assert!(user.contains("\"921600\""));
         assert!(overlay_path().is_file());
         assert!(user.contains("bootcmd:"));
+        assert!(user.contains("LABEL=UEFI"));
+        assert!(user.contains("serial-getty@ttyAMA0"));
         assert!(user.contains("growpart"));
         assert!(user.contains("TMPDIR=/dev/shm"));
         assert!(user.contains("99robospace-apt"));
@@ -1333,6 +1408,18 @@ mod tests {
         fs::write(bin.join("ssh-code"), b"1\n").unwrap();
         assert!(ssh_exec(&config, "false").is_err());
         assert!(resize_serial(&config, 17, 77).is_err());
+        executable(&bin, "ssh", "#!/bin/sh\nsleep 5\n");
+        assert!(ssh_exec(&config, "true")
+            .unwrap_err()
+            .to_string()
+            .contains("timed out"));
+        executable(
+            &bin,
+            "ssh",
+            "#!/bin/sh\ncode=$(cat \"$(dirname \"$0\")/ssh-code\" 2>/dev/null || echo 0)\nexit \"$code\"\n",
+        );
+        assert!(cpu_doctor_line("cortex-a55").contains("qemu uses cortex-a72"));
+        assert!(cpu_doctor_line("cortex-a72").contains("guest cpu: cortex-a72"));
 
         let ssh = bin.join("ssh");
         fs::write(&ssh, b"not a program").unwrap();
@@ -1451,6 +1538,7 @@ mod tests {
         let _ = fs::remove_file(key_path().with_extension("pub"));
         assert!(ensure_key().unwrap_err().to_string().contains("missing"));
         assert!(ssh_exec(&guest(), "true").is_err());
+        assert!(cpu_doctor_line("cortex-a55").contains("qemu-system-aarch64 missing"));
     }
 
     #[test]

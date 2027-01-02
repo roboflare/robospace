@@ -324,7 +324,10 @@ mod system_tests {
             "hold pose should stay near zero, got {held}"
         );
         #[cfg(feature = "mujoco")]
-        assert!(held.is_finite());
+        assert!(
+            held > -0.15,
+            "startup knee should stay off the -0.2 rad stop, got {held}"
+        );
         let limits = DmLimits::for_joint(knee);
         let frame = encode_mit(
             &MitCommand {
@@ -477,8 +480,10 @@ mod system_tests {
         robospace_spice::set_library_override(Some(mock));
         std::fs::write(robospace_spice::mock_mode_path(), "vecnull\n").unwrap();
         let blank = load("default.yaml");
-        assert!(blank.snapshot().circuit_backend.contains("ngspice-error"));
+        assert_eq!(blank.snapshot().circuit_backend, "ngspice-error");
         assert!(!blank.health().ok);
+        assert!(!blank.health().message.is_empty());
+        assert!(blank.health().circuit_backend.len() < 32);
         assert!(blank.snapshot().joints.iter().all(|joint| joint.err == 0));
         let _ = std::fs::remove_file(robospace_spice::mock_mode_path());
         robospace_spice::set_library_override(None);

@@ -106,11 +106,7 @@ impl MujocoPlant {
 
         let source =
             std::fs::read_to_string(path).map_err(|error| crate::error::Error::io(path, error))?;
-        let source = if fixed_base {
-            remove_free_joint(&source).unwrap_or(source)
-        } else {
-            source
-        };
+        let source = prepare_mjcf(&source, fixed_base);
         let model = if source_was_rewritten(path, &source) {
             compile_sibling(path, &source)?
         } else {
@@ -197,6 +193,24 @@ fn compile_sibling(path: &std::path::Path, source: &str) -> Result<mujoco_rs::pr
     let model = mujoco_rs::prelude::MjModel::from_xml(&temporary);
     let _ = std::fs::remove_file(&temporary);
     model.map_err(|error| Error::Physics(format!("{}: {error}", path.display())))
+}
+
+#[cfg(feature = "mujoco")]
+fn prepare_mjcf(source: &str, fixed_base: bool) -> String {
+    let mut text = source.to_string();
+    if fixed_base {
+        if let Some(rewritten) = remove_free_joint(&text) {
+            text = rewritten;
+        }
+        // Mesh self-hits and the ground plane drive the knees onto the -0.2 rad
+        // stops at the default pose. Drop those contacts for the fixed base.
+        text = text.replace(
+            "contype=\"1\" conaffinity=\"1\"",
+            "contype=\"1\" conaffinity=\"0\"",
+        );
+        text = text.replace("conaffinity=\"15\"", "conaffinity=\"0\"");
+    }
+    text
 }
 
 #[cfg(feature = "mujoco")]
@@ -304,6 +318,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("robospace-mj2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(remove_free_joint("nothing").is_none());
+        let prepared = prepare_mjcf(
+            "<mujoco><default><geom contype=\"1\" conaffinity=\"1\"/></default><geom conaffinity=\"15\"/><joint name=\"floating_base_joint\"/></mujoco>",
+            true,
+        );
+        assert!(prepared.contains("conaffinity=\"0\""));
+        assert!(!prepared.contains("conaffinity=\"15\""));
+        assert!(!prepared.contains("floating_base_joint"));
+        assert_eq!(
+            prepare_mjcf("<geom contype=\"1\" conaffinity=\"1\"/>", false),
+            "<geom contype=\"1\" conaffinity=\"1\"/>"
+        );
         assert!(remove_free_joint("<joint name=\"floating_base_joint\"").is_none());
         let leading = remove_free_joint("<joint name=\"floating_base_joint\"/>\n").unwrap();
         assert!(!leading.contains("floating_base_joint"));

@@ -39,6 +39,7 @@ pub struct CanBridge {
     lookup: HashMap<(u8, u16), usize>,
     commands: Mutex<HashMap<usize, JointCommand>>,
     err: Mutex<Vec<u8>>,
+    temps: Mutex<Vec<(f32, f32)>>,
     rail_down: AtomicBool,
     feedback: Mutex<Vec<u8>>,
     generation: AtomicU64,
@@ -63,6 +64,13 @@ impl CanBridge {
             lookup,
             commands: Mutex::new(HashMap::new()),
             err: Mutex::new(vec![dm::ERR_DISABLED; JOINT_COUNT]),
+            temps: Mutex::new(vec![
+                (
+                    f32::from(dm::IDLE_MOS_TEMP_C),
+                    f32::from(dm::IDLE_ROTOR_TEMP_C)
+                );
+                JOINT_COUNT
+            ]),
             rail_down: AtomicBool::new(false),
             feedback: Mutex::new(Vec::new()),
             generation: AtomicU64::new(0),
@@ -171,24 +179,42 @@ impl CanBridge {
 
     pub fn publish_feedback(&self, positions: &[f32], velocities: &[f32], torques: &[f32]) {
         let mut bytes = Vec::with_capacity(self.bindings.len() * FRAME_LEN);
+        let mut temps = self.temps.lock().expect("can temps");
         for binding in &self.bindings {
             let index = binding.index;
             let limits = DmLimits::for_joint(index);
-            let data = dm::encode_feedback(
+            let torque = torques.get(index).copied().unwrap_or(0.0);
+            let slot = &mut temps[index];
+            *slot = dm::step_temps(slot.0, slot.1, torque);
+            let (mos, rotor) = *slot;
+            let data = dm::encode_feedback_temps(
                 positions.get(index).copied().unwrap_or(0.0),
                 velocities.get(index).copied().unwrap_or(0.0),
-                torques.get(index).copied().unwrap_or(0.0),
+                torque,
                 limits,
                 binding.can_id,
                 self.err(index),
+                (dm::temp_byte(mos), dm::temp_byte(rotor)),
             );
             bytes.push(binding.channel);
             bytes.push(0);
             bytes.extend_from_slice(&binding.master_id.to_le_bytes());
             bytes.extend_from_slice(&data);
         }
+        drop(temps);
         *self.feedback.lock().expect("can feedback") = bytes;
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn peak_temps(&self) -> (u8, u8) {
+        let temps = self.temps.lock().expect("can temps");
+        let mut mos = f32::from(dm::IDLE_MOS_TEMP_C);
+        let mut rotor = f32::from(dm::IDLE_ROTOR_TEMP_C);
+        for (joint_mos, joint_rotor) in temps.iter() {
+            mos = mos.max(*joint_mos);
+            rotor = rotor.max(*joint_rotor);
+        }
+        (dm::temp_byte(mos), dm::temp_byte(rotor))
     }
 
     pub fn unmatched(&self) -> u64 {
@@ -394,6 +420,25 @@ mod tests {
             u16::from_le_bytes([frames[right_knee + 2], frames[right_knee + 3]]),
             26
         );
+        let right_elbow = 22 * FRAME_LEN;
+        assert_eq!(frames[right_elbow], 3);
+        assert_eq!(
+            u16::from_le_bytes([frames[right_elbow + 2], frames[right_elbow + 3]]),
+            39
+        );
+        assert_eq!(frames[right_elbow + 4] & 0x0F, 7);
+        assert_eq!(frames[10], dm::IDLE_MOS_TEMP_C);
+        assert_eq!(frames[11], dm::IDLE_ROTOR_TEMP_C);
+        bridge.publish_feedback(
+            &[0.2; JOINT_COUNT],
+            &[0.0; JOINT_COUNT],
+            &[40.0; JOINT_COUNT],
+        );
+        let hot = bridge.feedback_bytes();
+        assert!(hot[10] > dm::IDLE_MOS_TEMP_C, "mos {}", hot[10]);
+        assert!(hot[11] > dm::IDLE_ROTOR_TEMP_C, "rotor {}", hot[11]);
+        let peak = bridge.peak_temps();
+        assert!(peak.0 > dm::IDLE_MOS_TEMP_C && peak.1 > dm::IDLE_ROTOR_TEMP_C);
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_millis(200)))

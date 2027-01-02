@@ -320,9 +320,11 @@ fn engine_loop(
                 let _ = reply.send(result);
             }
             Ok(Job::Exec(command, reply)) => {
-                let result = job_status(engine.board_exec(&command));
-                publish(&engine);
-                let _ = reply.send(result);
+                // SSH can take seconds; keep the plant clock off that wait.
+                let target = engine.exec_target().map_err(|error| error.to_string());
+                thread::spawn(move || {
+                    let _ = reply.send(exec_reply(target, &command));
+                });
             }
             Ok(Job::Serial(data, reply)) => {
                 let result = job_status(engine.board_serial(&data));
@@ -452,6 +454,16 @@ fn resize_reply(
     }
 }
 
+fn exec_reply(
+    target: std::result::Result<robospace_core::model::GuestConfig, String>,
+    command: &str,
+) -> std::result::Result<(), String> {
+    match target {
+        Ok(guest) => job_status(robospace_core::guest::ssh_exec(&guest, command)),
+        Err(error) => Err(error),
+    }
+}
+
 fn board_status(
     result: std::result::Result<std::result::Result<(), String>, mpsc::RecvError>,
 ) -> (StatusCode, String) {
@@ -564,12 +576,14 @@ mod tests {
         assert_eq!(board_status(Ok(Err("bad".into()))).1, "bad");
         assert_eq!(board_status(Err(mpsc::RecvError)).1, "no reply");
         assert_eq!(resize_reply(Err("off".into()), 17, 77).unwrap_err(), "off");
+        assert_eq!(exec_reply(Err("off".into()), "true").unwrap_err(), "off");
         let guest = robospace_core::model::load_system(&config())
             .unwrap()
             .boards
             .iter()
             .find_map(|board| board.guest.clone())
             .expect("default system has a guest");
+        assert!(exec_reply(Ok(guest.clone()), "true").is_err());
         assert!(resize_reply(Ok(guest), 1, 77)
             .unwrap_err()
             .contains("serial size"));
@@ -906,5 +920,86 @@ mod tests {
         robospace_core::assets::set_board_cache_root_global_for_test(None);
         robospace_core::guest::set_path_override_global_for_test(None);
         reset_stops_for_test();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_without_a_guest_board_fails_before_ssh() {
+        reset_stops_for_test();
+        let root = temp("no-guest");
+        let configs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs");
+        let yaml = root.join("system.yaml");
+        std::fs::write(
+            &yaml,
+            format!(
+                "circuit:\n  modules:\n    - {{ id: battery, file: {} }}\n    - {{ id: tri_one, file: {} }}\n  feeds:\n    - module: battery\n      port: xt60\n      voltage_v: 48.0\n      source: \"ideal pack for the no-guest exec probe\"\n  links:\n    - id: battery_xt60\n      kind: power\n      from: {{ module: battery, port: xt60 }}\n      to: {{ module: tri_one, port: xt60_in }}\n      resistance_ohm: 0.02\n      source: \"lumped XT60 battery lead, 20 mOhm\"\nmotion: {}\n",
+                configs.join("boards/battery.yaml").display(),
+                configs.join("boards/tri_one.yaml").display(),
+                configs.join("robots/roboto_origin.yaml").display()
+            ),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_listener(
+            listener,
+            yaml,
+            temp("no-guest-web"),
+            wait_shutdown(shutdown_rx),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !server.is_finished(),
+            "server stopped before the no-guest probe"
+        );
+        let session = exchange(
+            address,
+            "GET /api/session HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let token = session
+            .split("\"token\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .to_string();
+        assert!(!token.is_empty(), "{session}");
+        let before = exchange(
+            address,
+            "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let exec = exchange(
+            address,
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{{\"action\":\"exec\",\"command\":\"true\"}}"
+            ),
+        );
+        assert!(exec.contains("400"), "{exec}");
+        assert!(exec.contains("no board defines a guest Ubuntu"), "{exec}");
+        let resize = exchange(
+            address,
+            &format!(
+                "POST /api/board HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Robospace-Token: {token}\r\nContent-Length: 39\r\nConnection: close\r\n\r\n{{\"action\":\"resize\",\"rows\":17,\"cols\":77}}"
+            ),
+        );
+        assert!(resize.contains("400"), "{resize}");
+        assert!(resize.contains("guest Ubuntu is off"), "{resize}");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let after = exchange(
+            address,
+            "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(after.contains("\"t\":"), "{after}");
+        assert_ne!(
+            before.split("\"t\":").nth(1),
+            after.split("\"t\":").nth(1),
+            "plant clock kept moving during the failed exec: {before} -> {after}"
+        );
+        let _ = shutdown_tx.send(());
+        server.await.unwrap().unwrap();
+        reset_stops_for_test();
+
+        async fn wait_shutdown(rx: tokio::sync::oneshot::Receiver<()>) {
+            let _ = rx.await;
+        }
     }
 }

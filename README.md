@@ -56,7 +56,7 @@ The host process runs an ngspice netlist and a MuJoCo plant. The motion program 
 
 - 🔌 **Default electrical deck** — D-Robotics RDK X5 and the ROBOTO ORIGIN tri-in-one board together. A 48 V pack feeds the tri-in-one board. The rear switch is closed, Type-C 5 V feeds the RDK X5, and USB2CAN lands on one RDK USB 3 port. The ideal 5 V source is not in this deck.
 - 🤖 **ROBOTO ORIGIN motion** — fixed base, 23 hinges from `rpo_description` `mjcf/rpo.xml` at commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`.
-- 🧠 **PD hold until board CAN** — motors power up disabled. Until a joint is enabled and the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. Disable returns that joint to hold.
+- 🧠 **PD hold until board CAN** — motors power up disabled. Until a joint is enabled and the guest sends a Damiao MIT frame, a joint PD hold keeps the default pose. After open, the knees stay near that pose. Disable returns that joint to hold.
 - 🚌 **Four CAN buses** — CAN0 is the left leg, CAN1 the right leg and waist, CAN2 the left arm, CAN3 the right arm. [`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) lists each motor CAN ID; Master ID = CAN ID + 16. Commands are matched by bus and CAN ID. Feedback returns on that motor's bus; the frame ID is the Master ID.
 - 📊 **Live panels** — while the plant is running, the circuit panel lists each board rail voltage and each link current. The motion panel lists every motor with its bus, CAN ID, Master ID, live position, velocity, torque, owner (`hold` or `board`), and winding current when a winding is bound. It also shows whether a gamepad is connected, where the frames come from, and the official button map. The ROBOTO ORIGIN 3D view draws a status LED on each motor: red when disabled, green when enabled, blinking red on a fault.
 - 🖥️ **Web and desktop** — Vue 3 + Three.js in `web/`, served by axum. The desktop app is a Tauri window around that same UI on `127.0.0.1`. The page opens in English; a language menu switches between English and 中文 and the browser keeps that choice.
@@ -213,7 +213,7 @@ Boards are YAML modules. A system file lists modules, ideal feeds, and links. Th
 - a closed rear-switch link on the tri-in-one board, so the 5 V rail and the XT30 plugs are live
 - `tri_one.usbc_can` to `rdk_x5.usb3_1`, so CAN0–CAN3 leave through that board. The tri-in-one `can` map and the RDK X5 `guest.can` map both assign every motor; they must match.
 
-A power input cannot be ideal-fed and linked at the same time. Power links must be `power_out` to `power_in` at compatible voltages.
+A power input cannot be ideal-fed and linked at the same time. An ideal feed cannot sit on a `power_out` whose rail already has a converter or a power input. Power links must be `power_out` to `power_in` at compatible voltages.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -357,7 +357,7 @@ CAN is the standard abbreviation of the bus protocol. The full name is Controlle
 | CAN2 | left arm |
 | CAN3 | right arm |
 
-Default CAN IDs are left leg 1–6, right leg 7–12, waist 13, left arm 14–18, right arm 19–23. Master ID = CAN ID + 16. On one CAN bus, CAN IDs and Master IDs are each unique. The two board maps must match; a missing joint, a duplicate joint or an unknown joint refuses to start.
+Default CAN IDs are left leg 1–6, right leg 7–12, waist 13, left arm 14–18, right arm 19–23. Master ID = CAN ID + 16. On one CAN bus, CAN IDs and Master IDs are each unique, a Master ID cannot equal a CAN ID on the same bus, and Master ID stays in 1..=0x7FF. Damiao feedback D0 carries only the low 4 bits of the CAN ID, so motors 16–23 alias 0–7 in that nibble; the receiver identifies the motor by the Master ID in the frame header. D6 and D7 are MOS and rotor temperatures in °C: about 35 at idle, rising with joint torque. The two board maps must match; a missing joint, a duplicate joint or an unknown joint refuses to start.
 
 Motors power up disabled (ERR 0, red LED). Enable (`0xFC`) sets ERR 1 and the green LED. Disable (`0xFD`) returns ERR 0 and the red LED. MIT frames are ignored until that motor is enabled. After enable, the first MIT command for a joint sets owner to `board`. If the tri-in-one `switched48` rail is known and near 0 V, every motor reports undervoltage (ERR 9) and the LED blinks red. Clear-error (`0xFB`) leaves the motor disabled when the rail is live again.
 
@@ -373,7 +373,7 @@ robospace board up
 robospace board exec -- ./tools/start_robot.sh rpo default
 ```
 
-The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. After the serial login prompt, the page console is an Ubuntu TTY: it accepts ordinary commands, Tab completion, arrow keys, Ctrl+C, copy, and paste. The page sets that TTY to the console size, so `vi` shows the file in the visible pane. Ubuntu cloud images ship a 2.2 GiB disk; `board up` grows that qcow2 to 16 GiB and the guest expands `/`, so ROS 2 Humble and `roboparty_deploy` fit. Guest git uses HTTP/1.1, so `git clone https://gitee.com/bangeek/roboparty_deploy.git` follows the same steps as a real RDK X5. Gitee returns 400 when the client advertises HTTP/2. The guest turns off unattended-upgrades, so installing packages with `apt` follows the same commands as a real RDK X5. Boot adds the ROS 2 Humble apt source, so packages such as `ros-humble-joy` install with `apt`. Start stops a leftover QEMU that still holds the cloud image, so a killed `serve` does not leave `qemu-img info` unable to open the qcow2.
+The guest is generic aarch64 Ubuntu. It is not the D-Robotics 6.1.83 realtime kernel and not a BPU model. The YAML CPU is `cortex-a55`; if this QEMU build has no such model, `board up` uses `cortex-a72` and `doctor` prints both names. After the serial login prompt, the page console is an Ubuntu TTY: it accepts ordinary commands, Tab completion, arrow keys, Ctrl+C, copy, and paste. The page sets that TTY to the console size, so `vi` shows the file in the visible pane. Ubuntu cloud images ship a 2.2 GiB disk; `board up` grows that qcow2 to 16 GiB and the guest expands `/`, so ROS 2 Humble and `roboparty_deploy` fit. Guest git uses HTTP/1.1, so `git clone https://gitee.com/bangeek/roboparty_deploy.git` follows the same steps as a real RDK X5. Gitee returns 400 when the client advertises HTTP/2. The guest turns off unattended-upgrades, so installing packages with `apt` follows the same commands as a real RDK X5. Boot adds the ROS 2 Humble apt source, so packages such as `ros-humble-joy` install with `apt`. Start stops a leftover QEMU that still holds the cloud image, so a killed `serve` does not leave `qemu-img info` unable to open the qcow2.
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -383,7 +383,7 @@ axum serves the UI and these routes:
 
 | Route | Role |
 |---|---|
-| `GET /api/health` | Liveness. `ok` is false when the circuit backend is `ngspice-error`. |
+| `GET /api/health` | Liveness. `ok` is false when the circuit backend is `ngspice-error`. The backend name stays `ngspice-error`; the ngspice log goes in `message`. |
 | `GET /api/session` | One-time token for mutating routes. |
 | `GET /api/scene` | Boards, connectors, robot and CAN map. |
 | `GET /api/snapshot` | Latest joints, rails, currents, guest phase, SSH address and pause flag. |
