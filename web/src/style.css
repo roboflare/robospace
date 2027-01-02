@@ -181,32 +181,24 @@ section {
 
 .gamepad p { margin: 0.15rem 0; }
 
-.circuit-status, .motors {
+.ssh {
+  margin-top: 0.5rem;
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.motors {
   margin-top: 0.5rem;
   max-height: 9.5rem;
   overflow: auto;
   min-width: 0;
 }
 
-.circuit-status { max-height: 7.2rem; }
-
-.circuit-status strong, .motors strong {
+.motors strong {
   display: block;
   margin-bottom: 0.3rem;
   font-size: 0.85rem;
-}
-
-.circuit-status .rails, .circuit-status .links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem 0.8rem;
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.circuit-status .mod {
-  color: #9eb0c8;
-  font-weight: 600;
 }
 
 .motors table {

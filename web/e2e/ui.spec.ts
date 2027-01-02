@@ -99,18 +99,19 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await expect(circuit.locator("svg")).not.toContainText("usb_can");
   await expect(circuit.locator("svg")).not.toContainText("battery_xt60");
   await expect(circuit.locator("svg")).not.toContainText("rear_switch");
-  const circuitStatus = circuit.locator(".circuit-status");
-  await expect(circuitStatus).toContainText("vin5v");
-  await expect(circuitStatus).toContainText("rail5v");
-  await expect(circuitStatus).toContainText("bat48");
-  await expect(circuitStatus).toContainText("typec_5v");
-  await expect(circuitStatus).toContainText("usb_can");
-  await expect(circuitStatus).toContainText("battery_xt60");
-  await expect(circuitStatus).toContainText("rear_switch");
-  await expect(circuitStatus.locator("[data-ssh]")).toContainText("ubuntu@127.0.0.1:2222");
+  await expect(circuit.getByText("Rails and links")).toHaveCount(0);
+  await expect(circuit.locator("[data-ssh]")).toContainText("ubuntu@127.0.0.1:2222");
+  const live = await apiJson<{
+    nodes: { rail: string }[];
+    wires: { id: string }[];
+  }>(page, `${DEFAULT_URL}/api/snapshot`);
+  expect(live.nodes.map((node) => node.rail)).toEqual(
+    expect.arrayContaining(["vin5v", "rail5v", "bat48"]),
+  );
+  expect(live.wires.map((wire) => wire.id)).toEqual(
+    expect.arrayContaining(["typec_5v", "usb_can", "battery_xt60", "rear_switch"]),
+  );
   if (body.circuit_backend === "ngspice") {
-    await expect(circuitStatus).toContainText("V");
-    await expect(circuitStatus).toContainText("A");
     await expect(circuit.locator("svg")).toContainText("Power Type-C");
     await expect(circuit.locator("svg")).toContainText(" V");
   }
@@ -238,7 +239,8 @@ test("the header switches between English and Chinese", async ({ page }) => {
   await expect(header.getByText("语言")).toHaveCount(0);
   await expect(page.locator("section").nth(1).locator(".toolbar strong")).toHaveText("运动");
   await expect(page.locator(".serial")).toContainText("串口尚无输出");
-  await expect(page.locator(".circuit-status")).toContainText("轨与连线");
+  await expect(page.getByText("轨与连线")).toHaveCount(0);
+  await expect(page.getByText("Rails and links")).toHaveCount(0);
   await expect(page.locator(".motors thead")).toContainText("位置");
   await expect(page.locator(".motors thead")).toContainText("绕组电流 (A)");
   await expect(page.locator("[data-ssh]")).toContainText("SSH");
@@ -265,9 +267,12 @@ test("open rear switch drops the 5 V and XT30 rails", async ({ page }) => {
   );
   expect(health.ok).toBeTruthy();
   const circuit = panel(page, "Circuit");
-  await expect(circuit.locator(".circuit-status")).toContainText("rail5v");
-  await expect(circuit.locator(".circuit-status")).toContainText("bat48");
+  await expect(circuit.getByText("Rails and links")).toHaveCount(0);
   await expect(circuit.locator("svg")).toContainText("RoboParty tri-in-one power and CAN board");
+  const openLive = await apiJson<{ nodes: { rail: string }[] }>(page, `${OPEN_URL}/api/snapshot`);
+  expect(openLive.nodes.map((node) => node.rail)).toEqual(
+    expect.arrayContaining(["rail5v", "bat48"]),
+  );
   if (health.circuit_backend === "ngspice") {
     await expect
       .poll(async () =>
@@ -297,7 +302,9 @@ test("lone RDK keeps one module and the ideal 5 V feed", async ({ page }) => {
   const circuit = panel(page, "Circuit");
   await expect(circuit.locator("svg")).toContainText("D-Robotics RDK X5 main controller");
   await expect(circuit.locator("svg")).not.toContainText("RoboParty tri-in-one power and CAN board");
-  await expect(circuit.locator(".circuit-status")).toContainText("vin5v");
+  await expect(circuit.getByText("Rails and links")).toHaveCount(0);
+  const loneLive = await apiJson<{ nodes: { rail: string }[] }>(page, `${LONE_URL}/api/snapshot`);
+  expect(loneLive.nodes.map((node) => node.rail)).toEqual(expect.arrayContaining(["vin5v"]));
   const health = await apiJson<{ guest: string }>(page, `${LONE_URL}/api/health`);
   expect(health.guest).toBe("off");
 });

@@ -20,9 +20,9 @@
 
 **客人机。** `board fetch` 下载 aarch64 Ubuntu 22.04 云镜像。`board up` 先把该 qcow2 扩到 16 GiB，再启动 QEMU `virt`。客人机撑开 `/`，以便安装 ROS 2 Humble 和 `roboparty_deploy`。配置里的 CPU 是 `cortex-a55`；本机 QEMU 没有这个型号时改用 `cortex-a72`。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 安装当前内核的 `linux-modules-extra`，按 `can_bitrate` 拉起种类为 `can` 的 `can0`–`can3`、`/dev/ttyUSB0` 和虚拟 Xbox 手柄，并桥到主机。`ip -details link show type can` 和 `ip -details -statistics link show type can` 列出这四个接口。客人机 git 使用 HTTP/1.1，因此 `git clone https://gitee.com/bangeek/roboparty_deploy.git` 可以完成。客人机关闭 unattended-upgrades，客人机里的 `apt` 不会卡在 dpkg 锁上。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。Start 会停掉仍占着云镜像的残留 QEMU。客人机重启后 `robospace-guest.service` 再次拉起这些接口。串口出现登录提示后，页面以 `ubuntu` 登录，电路面板里的控制台是 Ubuntu TTY，可输入常规命令，支持 Tab 补全、方向键、Ctrl+C、复制和粘贴。页面把客人机串口 TTY 设成控制台的行列数，因此 `vi` 会在可见区域里画出文件。串口区域跟随最新输出。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作。
 
-**网页与桌面。** 页面打开时是英文。页头是 RoboFlare 标志和 RoboSpace；语言菜单可换成中文，选择记在浏览器里。页头用一个按钮切换仿真板启动和关闭。暂停和继续会停住并恢复植物模型和客人机。电路二维是板面俯视，三维是工作室光。两种视图用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线沿折线绕过板框，各走各的通道，图上不标注导线。接插件名称紧邻各自插座，间距均匀。`assets fetch boards` 之后，三维画出官方 PCB 模型。电路面板列出轨电压和连线电流。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。`robospace-desktop` 在本机 axum 上打开同一套界面。
+**网页与桌面。** 页面打开时是英文。页头是 RoboFlare 标志和 RoboSpace；语言菜单可换成中文，选择记在浏览器里。页头用一个按钮切换仿真板启动和关闭。暂停和继续会停住并恢复植物模型和客人机。电路二维是板面俯视，三维是工作室光。两种视图用同一组板面坐标画接插件。RDK X5 与三合一板之间的连线沿折线绕过板框，各走各的通道，图上不标注导线。接插件名称紧邻各自插座，间距均匀。`assets fetch boards` 之后，三维画出官方 PCB 模型。电路二维视图的电源接插件旁显示该口所在轨的电压。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。`robospace-desktop` 在本机 axum 上打开同一套界面。
 
-**命令行与 HTTP。** `run`、`serve`、`doctor`、`elaborate`、`assets fetch`、`board fetch|up|exec`。`serve` 默认听 `127.0.0.1:8770`。CAN、IMU 和手柄桥默认绑回环，可用 `--bridge-host` 改地址。服务提供 `/api/health`、`/api/session`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/joy`、`/api/assets/{*path}`，以及 WebSocket `/api/stream`。改写接口需要 `X-Robospace-Token`。电路状态行列出客人机 SSH 地址。`board exec` 返回远端退出码。
+**命令行与 HTTP。** `run`、`serve`、`doctor`、`elaborate`、`assets fetch`、`board fetch|up|exec`。`serve` 默认听 `127.0.0.1:8770`。CAN、IMU 和手柄桥默认绑回环，可用 `--bridge-host` 改地址。服务提供 `/api/health`、`/api/session`、`/api/scene`、`/api/snapshot`、`/api/deck`、`/api/board`、`/api/joy`、`/api/assets/{*path}`，以及 WebSocket `/api/stream`。改写接口需要 `X-Robospace-Token`。电路面板列出客人机 SSH 地址。`board exec` 返回远端退出码。
 
 **容器。** 镜像构建 Vue 界面和 `robospace`，运行时带 libngspice、QEMU 和客人机固件。网格、PCB STEP 和 Ubuntu 镜像留在缓存卷。compose 默认把界面和客人机 SSH 发布在回环地址。
 
@@ -92,6 +92,7 @@ docker compose up --build
 - 暂停和继续会停住并恢复植物模型和客人机。页头启动按钮改为「启动」。
 - 在 `screenshots/` 增加网页截图。
 - compose 镜像改走引擎默认网络，使 Compose 5.1 搭配要求 `network.host` 授权的 Buildx 时，`docker compose up --build` 仍能完成。宿主机回环代理仍走 `docker build --network=host`。
+- 去掉电路面板里的轨电压和连线电流列表。电源接插件旁仍显示轨电压，快照仍携带轨电压和电流。
 
 ### v0.5.0 — 2026-12-25
 

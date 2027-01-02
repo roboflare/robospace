@@ -200,11 +200,6 @@ function formatVoltage(value: number | null | undefined): string {
   return `${value.toFixed(2)} V`;
 }
 
-function formatCurrent(value: number | null | undefined): string {
-  if (value == null) return "";
-  return `${value.toFixed(2)} A`;
-}
-
 function formatNumber(value: number | null | undefined, digits: number): string {
   if (value == null) return "";
   return value.toFixed(digits);
@@ -229,30 +224,6 @@ function slotLines(module: string, slot: SlotView): string[] {
 function slotLineDy(slot: SlotView): number {
   return -(slot.label_step_mm ?? -2.6);
 }
-
-const circuitBoards = computed(() => {
-  const modules = scene.value?.modules ?? [];
-  const nodes = snap.value?.nodes ?? [];
-  return modules.map((board) => ({
-    id: board.id,
-    name: board.name,
-    rails: nodes
-      .filter((node) => node.module === board.id)
-      .map((node) => ({
-        rail: node.rail,
-        voltage: formatVoltage(node.voltage_v) || t("emptyValue"),
-      })),
-  }));
-});
-
-const circuitWires = computed(() =>
-  (scene.value?.wires ?? []).map((wire) => ({
-    id: wire.id,
-    current:
-      formatCurrent(snap.value?.wires.find((item) => item.id === wire.id)?.current_a) ||
-      t("emptyValue"),
-  })),
-);
 
 const motorRows = computed(() =>
   (scene.value?.motors ?? []).map((motor) => {
@@ -667,23 +638,9 @@ onUnmounted(() => {
           {{ t("boardModels") }}
         </div>
       </div>
-      <div class="circuit-status">
-        <strong>{{ t("circuitStatus") }}</strong>
-        <div v-for="board in circuitBoards" :key="board.id" class="rails">
-          <span class="mod">{{ board.name }}</span>
-          <span v-for="rail in board.rails" :key="rail.rail">
-            {{ rail.rail }} {{ t("voltage") }} {{ rail.voltage }}
-          </span>
-        </div>
-        <div class="links">
-          <span v-for="wire in circuitWires" :key="wire.id">
-            {{ wire.id }} {{ t("current") }} {{ wire.current }}
-          </span>
-        </div>
-        <div class="ssh" data-ssh>
-          {{ t("ssh") }} {{ snap?.ssh ?? t("emptyValue") }}
-          · {{ t("guestBoard") }} {{ guestLabel }}
-        </div>
+      <div class="ssh" data-ssh>
+        {{ t("ssh") }} {{ snap?.ssh ?? t("emptyValue") }}
+        · {{ t("guestBoard") }} {{ guestLabel }}
       </div>
       <div
         ref="serialPane"
