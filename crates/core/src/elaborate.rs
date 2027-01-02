@@ -450,6 +450,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
                     label_anchor: "middle".into(),
                     label_lines: vec![slot.label.clone()],
                     label_step_mm: -2.6,
+                    layout_suffix: String::new(),
                 });
                 centers.push((
                     board.id.clone(),
@@ -550,6 +551,7 @@ fn build_scene(boards: &[Board], links: &[Link]) -> Scene {
             }
         })
         .collect();
+    reserve_imu_usb_labels(boards, &mut modules);
     layout_scene_labels(&mut modules, &mut wires);
     align_can_row_labels(&mut modules);
 
@@ -994,7 +996,30 @@ fn slot_display_lines(slot: &SlotView) -> Vec<String> {
     if slot.rail.is_some() {
         let _ = lines.last_mut().map(|last| last.push_str(" 00.00 V"));
     }
+    if !slot.layout_suffix.is_empty() {
+        let _ = lines
+            .last_mut()
+            .map(|last| last.push_str(&slot.layout_suffix));
+    }
     lines
+}
+
+fn reserve_imu_usb_labels(boards: &[Board], modules: &mut [ModuleView]) {
+    for board in boards {
+        let Some(guest) = &board.guest else {
+            continue;
+        };
+        let Some(module) = modules.iter_mut().find(|module| module.id == board.id) else {
+            continue;
+        };
+        if let Some(slot) = module
+            .slots
+            .iter_mut()
+            .find(|slot| slot.port_id == guest.imu.usb)
+        {
+            slot.layout_suffix = " IMU unpowered".into();
+        }
+    }
 }
 
 fn line_width(text: &str) -> f32 {
@@ -1843,6 +1868,7 @@ mod tests {
             label_anchor: "middle".into(),
             label_lines: vec![label.into()],
             label_step_mm: 2.6,
+            layout_suffix: String::new(),
         }
     }
 
@@ -2042,6 +2068,9 @@ mod tests {
         bare.label_step_mm = -2.6;
         let lines = slot_display_lines(&bare);
         assert!(lines[0].contains("00.00 V"));
+        bare.layout_suffix = " IMU unpowered".into();
+        let lines = slot_display_lines(&bare);
+        assert!(lines[0].contains("IMU unpowered"));
         let _ = slot_label_box(&bare);
         assert!(ortho_hits_label(
             [0.0, 0.0],
@@ -2208,5 +2237,68 @@ mod tests {
             });
         }
         assert!(rail_powered(&pack, "r8", &[], &[]));
+    }
+
+    #[test]
+    fn imu_usb_label_reserves_status_width_when_the_slot_exists() {
+        let system =
+            crate::model::load_system(&crate::model::configs_dir().join("default.yaml")).unwrap();
+        let elaborated = elaborate(
+            &system.boards,
+            &system.circuit.feeds,
+            &system.circuit.links,
+            &system.circuit.windings,
+        )
+        .unwrap();
+        let usb = elaborated
+            .scene
+            .modules
+            .iter()
+            .find(|module| module.id == "rdk_x5")
+            .unwrap()
+            .slots
+            .iter()
+            .find(|slot| slot.port_id == "usb3_2")
+            .unwrap();
+        assert!(usb.layout_suffix.contains("IMU"));
+
+        let mut boards = system.boards.clone();
+        let rdk = boards
+            .iter_mut()
+            .find(|board| board.id == "rdk_x5")
+            .unwrap();
+        rdk.visual
+            .as_mut()
+            .unwrap()
+            .slots
+            .retain(|slot| slot.port_id != "usb3_2");
+        let missing = elaborate(
+            &boards,
+            &system.circuit.feeds,
+            &system.circuit.links,
+            &system.circuit.windings,
+        )
+        .unwrap();
+        assert!(missing
+            .scene
+            .modules
+            .iter()
+            .find(|module| module.id == "rdk_x5")
+            .unwrap()
+            .slots
+            .iter()
+            .all(|slot| slot.layout_suffix.is_empty()));
+
+        let mut modules = elaborated.scene.modules.clone();
+        let mut orphan = system.boards[0].clone();
+        orphan.id = "ghost".into();
+        orphan.guest = system
+            .boards
+            .iter()
+            .find(|board| board.id == "rdk_x5")
+            .unwrap()
+            .guest
+            .clone();
+        reserve_imu_usb_labels(&[orphan], &mut modules);
     }
 }

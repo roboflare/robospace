@@ -13,6 +13,7 @@ export interface SlotView {
   label_anchor: "start" | "middle" | "end" | string;
   label_lines?: string[];
   label_step_mm?: number;
+  layout_suffix?: string;
 }
 
 export interface ModuleView {
@@ -108,6 +109,16 @@ export interface JoyState {
   axes: number[];
 }
 
+export interface ImuState {
+  usb: string;
+  status: "connected" | "unpowered" | string;
+  position: [number, number, number];
+  rotation: number[];
+  gyro: [number, number, number];
+  accel: [number, number, number];
+  quat: [number, number, number, number];
+}
+
 export interface Snapshot {
   t: number;
   plant: string;
@@ -125,4 +136,5 @@ export interface Snapshot {
   nodes: NodeState[];
   wires: WireState[];
   joy?: JoyState;
+  imu?: ImuState;
 }

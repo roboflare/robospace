@@ -17,10 +17,18 @@ use crate::imu;
 use crate::joints::{joint_index, JOINT_COUNT, JOINT_NAMES};
 use crate::joy::{JoyBridge, JoyFrame};
 use crate::model::{LoadedSystem, MotionSource, Winding};
-use crate::plant::Plant;
+use crate::plant::{ImuSample, Plant};
 use crate::protocol::{
-    GuestPhase, Health, JointState, NodeState, Snapshot, WireState, SCHEMA_VERSION,
+    BodyPose, GuestPhase, Health, ImuState, JointState, NodeState, Snapshot, WireState,
+    SCHEMA_VERSION,
 };
+
+#[derive(Clone, Copy)]
+struct ImuShare {
+    sample: ImuSample,
+    emit: bool,
+    system_time_ms: u32,
+}
 
 pub struct Engine {
     pub system: LoadedSystem,
@@ -38,7 +46,7 @@ pub struct Engine {
     guest_ubuntu: bool,
     paused: bool,
     _can_thread: Option<JoinHandle<()>>,
-    imu: Arc<Mutex<([f32; 3], [f32; 3])>>,
+    imu: Arc<Mutex<ImuShare>>,
     _imu_thread: Option<JoinHandle<()>>,
     joy: Arc<JoyBridge>,
     _joy_thread: Option<JoinHandle<()>>,
@@ -101,13 +109,19 @@ impl Engine {
         } else {
             None
         };
-        let imu = Arc::new(Mutex::new(([0.0; 3], [0.0, 0.0, 9.81])));
+        let imu = Arc::new(Mutex::new(ImuShare {
+            sample: ImuSample::rest(),
+            emit: true,
+            system_time_ms: 0,
+        }));
+        let imu_period = imu_period_ms(&system);
         let imu_thread = if listen {
             let handle = listen_imu(
                 bridge_host,
                 system.motion.bridge.imu_port,
                 Arc::clone(&imu),
                 Arc::clone(&bridge),
+                imu_period,
             );
             if handle.is_none() {
                 push_warning(
@@ -170,6 +184,7 @@ impl Engine {
         engine.solve_circuit();
         engine.sync_motor_rail();
         engine.settle_hold();
+        engine.publish_imu();
         Ok(engine)
     }
 
@@ -226,14 +241,69 @@ impl Engine {
                 self.plant.velocities(),
                 self.plant.torques(),
             );
-            let gyro = [
-                0.0,
-                self.plant.velocities().first().copied().unwrap_or(0.0),
-                0.0,
-            ];
-            *self.imu.lock().expect("imu") = (gyro, [0.0, 0.0, 9.81]);
         }
+        self.publish_imu();
         self.poll_guest();
+    }
+
+    fn publish_imu(&self) {
+        let sample = self.plant.imu();
+        *self.imu.lock().expect("imu") = ImuShare {
+            sample,
+            emit: self.imu_emitting(),
+            system_time_ms: (self.t * 1000.0).max(0.0) as u32,
+        };
+    }
+
+    fn imu_usb(&self) -> String {
+        self.system
+            .boards
+            .iter()
+            .find_map(|board| board.guest.as_ref().map(|guest| guest.imu.usb.clone()))
+            .or_else(|| self.system.motion.imu.as_ref().map(|imu| imu.usb.clone()))
+            .unwrap_or_else(|| "usb3_2".into())
+    }
+
+    fn rdk_vin5v(&self) -> Option<f64> {
+        if self.circuit_backend != "ngspice" {
+            return None;
+        }
+        let node = self.elaborated.probes.iter().find_map(|probe| {
+            if probe.module.as_deref() == Some("rdk_x5") && probe.rail.as_deref() == Some("vin5v") {
+                probe.node.clone()
+            } else {
+                None
+            }
+        })?;
+        self.voltages.get(&node).copied()
+    }
+
+    fn imu_emitting(&self) -> bool {
+        !matches!(self.rdk_vin5v(), Some(voltage) if voltage.abs() < 0.5)
+    }
+
+    fn imu_state(&self, bodies: &[BodyPose]) -> ImuState {
+        let sample = self.plant.imu();
+        let pose = bodies
+            .iter()
+            .find(|body| body.name == "base_link")
+            .or_else(|| bodies.iter().find(|body| body.name == "pelvis"))
+            .or_else(|| bodies.first());
+        ImuState {
+            usb: self.imu_usb(),
+            status: if self.imu_emitting() {
+                "connected".into()
+            } else {
+                "unpowered".into()
+            },
+            position: pose.map(|body| body.position).unwrap_or([0.0, 0.0, 0.0]),
+            rotation: pose
+                .map(|body| body.rotation)
+                .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            gyro: sample.gyro,
+            accel: sample.accel,
+            quat: sample.quat,
+        }
     }
 
     fn settle_hold(&mut self) {
@@ -447,6 +517,8 @@ impl Engine {
             })
             .collect();
         let (guest, serial, ssh) = self.guest_view();
+        let bodies = fk::body_poses(&self.bodies, self.plant.positions());
+        let imu = self.imu_state(&bodies);
         Snapshot {
             schema: SCHEMA_VERSION,
             t: self.t,
@@ -461,10 +533,11 @@ impl Engine {
             ssh,
             joints,
             links: fk::forward(&self.bodies, self.plant.positions()),
-            bodies: fk::body_poses(&self.bodies, self.plant.positions()),
+            bodies,
             nodes,
             wires,
             joy: self.joy.state(),
+            imu,
         }
     }
 
@@ -636,6 +709,24 @@ impl Engine {
     #[cfg(test)]
     pub fn set_js_dir_for_test(&self, path: std::path::PathBuf) {
         self.joy.set_js_dir_for_test(path);
+    }
+
+    #[cfg(test)]
+    pub fn set_voltage_for_test(&mut self, node: &str, voltage: f64) {
+        self.circuit_backend = "ngspice".into();
+        self.voltages.insert(node.into(), voltage);
+        self.publish_imu();
+    }
+
+    #[cfg(test)]
+    pub fn vin5v_node_for_test(&self) -> Option<String> {
+        self.elaborated.probes.iter().find_map(|probe| {
+            if probe.module.as_deref() == Some("rdk_x5") && probe.rail.as_deref() == Some("vin5v") {
+                probe.node.clone()
+            } else {
+                None
+            }
+        })
     }
 
     pub fn inject_joy(&self, frame: JoyFrame) {
@@ -853,32 +944,51 @@ fn push_warning(warning: &mut String, line: String) {
     }
 }
 
+fn imu_period_ms(system: &LoadedSystem) -> u64 {
+    let rate = system
+        .boards
+        .iter()
+        .find_map(|board| board.guest.as_ref().map(|guest| guest.imu.rate_hz))
+        .or_else(|| system.motion.imu.as_ref().map(|imu| imu.rate_hz))
+        .unwrap_or(500)
+        .max(1);
+    (1000 / u64::from(rate)).max(1)
+}
+
 fn listen_imu(
     host: &str,
     port: u16,
-    sample: Arc<Mutex<([f32; 3], [f32; 3])>>,
+    sample: Arc<Mutex<ImuShare>>,
     bridge: Arc<CanBridge>,
+    period_ms: u64,
 ) -> Option<JoinHandle<()>> {
     let listener = TcpListener::bind((host, port)).ok()?;
     Some(std::thread::spawn(move || {
         while let Ok((stream, _)) = listener.accept() {
             let sample = Arc::clone(&sample);
             let _bridge = Arc::clone(&bridge);
-            std::thread::spawn(move || imu_client(stream, sample));
+            std::thread::spawn(move || imu_client(stream, sample, period_ms));
         }
     }))
 }
 
-fn imu_client(mut stream: TcpStream, sample: Arc<Mutex<([f32; 3], [f32; 3])>>) {
+fn imu_client(mut stream: TcpStream, sample: Arc<Mutex<ImuShare>>, period_ms: u64) {
     use std::io::Write;
     let _ = stream.set_nodelay(true);
     loop {
-        let (gyro, accel) = *sample.lock().expect("imu");
-        let frame = imu::encode_hi81(gyro, accel);
-        if stream.write_all(&frame).is_err() {
-            break;
+        let share = *sample.lock().expect("imu");
+        if share.emit {
+            let frame = imu::encode_hi91(imu::Hi91Sample {
+                gyro: share.sample.gyro,
+                accel: share.sample.accel,
+                quat: share.sample.quat,
+                system_time_ms: share.system_time_ms,
+            });
+            if stream.write_all(&frame).is_err() {
+                break;
+            }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(period_ms));
     }
 }
 
@@ -1026,6 +1136,13 @@ mod tests {
             module.id == "rdk_x5" && module.slots.iter().any(|slot| slot.label == "HDMI")
         }));
         assert!(!engine.warning().is_empty());
+        let snap = engine.snapshot();
+        let pelvis = snap
+            .bodies
+            .iter()
+            .find(|body| body.name == "pelvis")
+            .expect("approximate skeleton pelvis");
+        assert_eq!(snap.imu.position, pelvis.position);
         assert!(engine
             .doctor_lines()
             .iter()
@@ -1534,5 +1651,90 @@ mod tests {
         engine.tick();
         assert_eq!(engine.snapshot().guest, GuestPhase::Off);
         engine.resume().unwrap();
+    }
+
+    #[test]
+    fn imu_bridge_emits_hi91_and_stops_when_rdk_five_volts_is_zero() {
+        let mut system = load_system(&config()).unwrap();
+        system.motion.bridge.can_port = TcpListenerPort::free();
+        system.motion.bridge.imu_port = TcpListenerPort::free();
+        system.motion.bridge.joy_port = TcpListenerPort::free();
+        let imu_port = system.motion.bridge.imu_port;
+        let mut engine = Engine::open(system, true).unwrap();
+        engine.tick();
+        let snap = engine.snapshot();
+        assert_eq!(snap.imu.usb, "usb3_2");
+        assert_eq!(snap.imu.status, "connected");
+        assert!(snap.imu.quat[0].abs() > 0.5);
+        let body = snap
+            .bodies
+            .iter()
+            .find(|body| body.name == "base_link" || body.name == "pelvis")
+            .expect("imu body");
+        assert_eq!(snap.imu.position, body.position);
+
+        let mut imu_socket = TcpStream::connect(("127.0.0.1", imu_port)).unwrap();
+        imu_socket
+            .set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
+        let mut frame = [0u8; crate::imu::FRAME_SIZE];
+        std::io::Read::read_exact(&mut imu_socket, &mut frame).unwrap();
+        assert_eq!(&frame[0..2], &[0x5A, 0xA5]);
+        assert_eq!(u16::from_le_bytes([frame[2], frame[3]]), 76);
+        assert_eq!(frame[6], 0x91);
+
+        let node = engine.vin5v_node_for_test().expect("vin5v");
+        engine.set_voltage_for_test(&node, 0.0);
+        assert_eq!(engine.snapshot().imu.status, "unpowered");
+        imu_socket
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let mut leftover = [0u8; 256];
+        while std::io::Read::read(&mut imu_socket, &mut leftover).is_ok() {}
+        imu_socket
+            .set_read_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        let stalled = std::io::Read::read(&mut imu_socket, &mut leftover);
+        assert!(stalled.is_err());
+
+        engine.circuit_backend = "ngspice-missing".into();
+        engine.publish_imu();
+        assert_eq!(engine.snapshot().imu.status, "connected");
+
+        engine.circuit_backend = "ngspice".into();
+        engine.elaborated.probes.clear();
+        assert!(engine.rdk_vin5v().is_none());
+        engine.voltages.clear();
+        engine.publish_imu();
+        assert_eq!(engine.snapshot().imu.status, "connected");
+
+        for board in &mut engine.system.boards {
+            board.guest = None;
+        }
+        engine.system.motion.imu = None;
+        assert_eq!(engine.imu_usb(), "usb3_2");
+        assert_eq!(imu_period_ms(&engine.system), 2);
+        engine.system.motion.imu = Some(crate::model::ImuPort {
+            baud: 921_600,
+            device: "/dev/ttyUSB0".into(),
+            usb: "usb3_2".into(),
+            rate_hz: 250,
+            source: "test".into(),
+        });
+        assert_eq!(engine.imu_usb(), "usb3_2");
+        assert_eq!(imu_period_ms(&engine.system), 4);
+
+        engine.bodies.clear();
+        let empty = engine.snapshot().imu;
+        assert_eq!(empty.position, [0.0, 0.0, 0.0]);
+        engine.bodies.push(crate::fk::BodyNode {
+            name: "other".into(),
+            parent: None,
+            joint: None,
+            axis: [0.0, 0.0, 1.0],
+            local: [0.0, 0.0, 0.0],
+            mesh: None,
+        });
+        assert_eq!(engine.snapshot().imu.position, [0.0, 0.0, 0.0]);
     }
 }

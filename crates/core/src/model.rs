@@ -186,6 +186,10 @@ pub struct CanChannel {
 pub struct ImuPort {
     pub baud: u32,
     pub device: String,
+    /// USB port on this board that the IMU cable uses. USB2CAN stays on `usb3_1`.
+    pub usb: String,
+    pub rate_hz: u32,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,9 +364,7 @@ impl Board {
         }
         if let Some(guest) = &self.guest {
             validate_can_map(&self.id, &guest.can)?;
-            if guest.imu.baud == 0 {
-                return Err(Error::Config("IMU baud must be non-zero".into()));
-            }
+            validate_imu_port(&self.id, &guest.imu, self)?;
         }
         if !self.can.is_empty() {
             validate_can_map(&self.id, &self.can)?;
@@ -512,6 +514,8 @@ pub struct MotionConfig {
     pub source: MotionSource,
     pub hold: HoldConfig,
     pub bridge: BridgeConfig,
+    #[serde(default)]
+    pub imu: Option<ImuPort>,
     pub motors: MotorTable,
 }
 
@@ -563,12 +567,54 @@ impl MotionConfig {
             ));
         }
         self.motors.validate()?;
+        if let Some(imu) = &self.imu {
+            if imu.baud == 0 || imu.rate_hz == 0 {
+                return Err(Error::Config(
+                    "robot IMU baud and rate_hz must be non-zero".into(),
+                ));
+            }
+            if imu.usb.trim().is_empty()
+                || imu.device.trim().is_empty()
+                || imu.source.trim().is_empty()
+            {
+                return Err(Error::Config(
+                    "robot IMU needs usb, device and source".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
     pub fn pose(&self, joint: &str) -> f32 {
         self.hold.pose.get(joint).copied().unwrap_or(0.0)
     }
+}
+
+fn validate_imu_port(board_id: &str, imu: &ImuPort, board: &Board) -> Result<()> {
+    if imu.baud == 0 {
+        return Err(Error::Config("IMU baud must be non-zero".into()));
+    }
+    if imu.rate_hz == 0 {
+        return Err(Error::Config("IMU rate_hz must be non-zero".into()));
+    }
+    if imu.device.trim().is_empty() || imu.source.trim().is_empty() {
+        return Err(Error::Config(format!(
+            "board `{board_id}` IMU needs a device and a source"
+        )));
+    }
+    let port = board.port(&imu.usb).ok_or_else(|| {
+        Error::Config(format!(
+            "board `{board_id}` IMU USB `{}` is not a port on that board",
+            imu.usb
+        ))
+    })?;
+    if port.kind != PortKind::Usb {
+        return Err(Error::Config(format!(
+            "board `{board_id}` IMU USB `{}` is not a USB port",
+            imu.usb
+        )));
+    }
+    Ok(())
 }
 
 pub fn require_joint(name: &str) -> Result<()> {
@@ -826,6 +872,19 @@ pub fn load_system(path: &Path) -> Result<LoadedSystem> {
     let path_name = can_path(&boards, &file.circuit.links);
     let map = resolve_can_map(&boards, &path_name)?;
     let motors = bind_motors(map, &motion.motors)?;
+    if let Some(robot_imu) = &motion.imu {
+        if let Some(guest) = boards.iter().find_map(|board| board.guest.as_ref()) {
+            if robot_imu.usb != guest.imu.usb
+                || robot_imu.baud != guest.imu.baud
+                || robot_imu.rate_hz != guest.imu.rate_hz
+                || robot_imu.device != guest.imu.device
+            {
+                return Err(Error::Config(
+                    "robot IMU USB, baud, rate and device must match the guest IMU".into(),
+                ));
+            }
+        }
+    }
     Ok(LoadedSystem {
         path: path.to_path_buf(),
         boards,
@@ -882,6 +941,12 @@ ports:
     max_current_a: 1.0
     connector: test
     source: test
+  - id: usb3_2
+    kind: usb
+    direction: out
+    max_current_a: 1.0
+    connector: USB
+    source: test
 limits:
   power_idle_w: 1.0
   power_peak_w: 2.0
@@ -922,7 +987,7 @@ sources: [test]
         assert!(require_joint("nope").is_err());
 
         let guest: GuestConfig = serde_yaml_ng::from_str(
-            "ssh_port: 2222\ncan_bitrate: 1\ncan: []\nimu: { baud: 1, device: /dev/ttyUSB0 }\n",
+            "ssh_port: 2222\ncan_bitrate: 1\ncan: []\nimu: { baud: 1, device: /dev/ttyUSB0, usb: usb3_2, rate_hz: 500, source: test }\n",
         )
         .unwrap();
         assert_eq!(guest.cpu, "cortex-a55");
@@ -1047,10 +1112,7 @@ bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
                 name: "can0".into(),
                 joints: vec!["not-a-joint".into()],
             }],
-            imu: ImuPort {
-                baud: 1,
-                device: "/dev/ttyUSB0".into(),
-            },
+            imu: test_imu(),
         });
         assert!(board.validate().is_err());
         board.guest.as_mut().unwrap().can = default_can_map();
@@ -1067,6 +1129,20 @@ bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
         board.guest.as_mut().unwrap().imu.baud = 0;
         assert!(board.validate().is_err());
         board.guest.as_mut().unwrap().imu.baud = 921_600;
+        board.guest.as_mut().unwrap().imu.rate_hz = 0;
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().imu.rate_hz = 500;
+        board.guest.as_mut().unwrap().imu.source.clear();
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().imu.source = "test".into();
+        board.guest.as_mut().unwrap().imu.device.clear();
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().imu.device = "/dev/ttyUSB0".into();
+        board.guest.as_mut().unwrap().imu.usb = "missing".into();
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().imu.usb = "port".into();
+        assert!(board.validate().is_err());
+        board.guest.as_mut().unwrap().imu.usb = "usb3_2".into();
         board.validate().unwrap();
         assert!(board.rail("rail").is_some());
         assert!(board.port("missing").is_none());
@@ -1114,6 +1190,37 @@ bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
             .unwrap()
             .master_id = 20;
         motion.motors.joints.remove("torso_joint");
+        assert!(motion.validate().is_err());
+        motion.motors = serde_yaml_ng::from_str::<MotionConfig>(&format!(
+            r#"
+name: robot
+model: {{ repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }}
+physics_hz: 10
+rate_hz: 10
+source: board
+hold: {{ kp: 1.0, kd: 1.0 }}
+bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
+{}
+"#,
+            motors_yaml()
+        ))
+        .unwrap()
+        .motors;
+        motion.imu = Some(test_imu());
+        motion.validate().unwrap();
+        motion.imu.as_mut().unwrap().baud = 0;
+        assert!(motion.validate().is_err());
+        motion.imu.as_mut().unwrap().baud = 921_600;
+        motion.imu.as_mut().unwrap().rate_hz = 0;
+        assert!(motion.validate().is_err());
+        motion.imu.as_mut().unwrap().rate_hz = 500;
+        motion.imu.as_mut().unwrap().source.clear();
+        assert!(motion.validate().is_err());
+        motion.imu.as_mut().unwrap().source = "test".into();
+        motion.imu.as_mut().unwrap().usb.clear();
+        assert!(motion.validate().is_err());
+        motion.imu.as_mut().unwrap().usb = "usb3_2".into();
+        motion.imu.as_mut().unwrap().device.clear();
         assert!(motion.validate().is_err());
     }
 
@@ -1241,6 +1348,16 @@ motion: motion.yaml
         let _ = fs::remove_dir_all(&root);
     }
 
+    fn test_imu() -> ImuPort {
+        ImuPort {
+            baud: 921_600,
+            device: "/dev/ttyUSB0".into(),
+            usb: "usb3_2".into(),
+            rate_hz: 500,
+            source: "test".into(),
+        }
+    }
+
     fn default_can_map() -> Vec<CanChannel> {
         vec![
             CanChannel {
@@ -1302,6 +1419,26 @@ motion: motion.yaml
         let default = load_system(&configs_dir().join("default.yaml")).unwrap();
         assert_eq!(default.motors.len(), JOINT_COUNT);
         assert_eq!(can_path(&default.boards, &default.circuit.links), "tri_one");
+        assert_eq!(
+            default
+                .boards
+                .iter()
+                .find(|board| board.id == "rdk_x5")
+                .unwrap()
+                .guest
+                .as_ref()
+                .unwrap()
+                .imu
+                .usb,
+            "usb3_2"
+        );
+        assert_eq!(default.motion.imu.as_ref().unwrap().usb, "usb3_2");
+        assert_eq!(default.circuit.modules.len(), 3);
+        assert!(default
+            .circuit
+            .links
+            .iter()
+            .all(|link| link.id != "usb_imu"));
         assert_eq!(default.motors[0].can, "can0");
         assert_eq!(default.motors[0].can_id, 1);
         assert_eq!(default.motors[0].master_id, 17);
@@ -1315,6 +1452,73 @@ motion: motion.yaml
         let lone = load_system(&configs_dir().join("examples/rdk_x5_only.yaml")).unwrap();
         assert_eq!(can_path(&lone.boards, &lone.circuit.links), "rdk_x5");
         assert_eq!(lone.motors[9].can, "can1");
+
+        let root =
+            std::env::temp_dir().join(format!("robospace-imu-mismatch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("board.yaml"),
+            format!(
+                "{}\n{}\nguest:\n  ssh_port: 2222\n  can_bitrate: 1\n  imu: {{ baud: 921600, device: /dev/ttyUSB0, usb: usb3_2, rate_hz: 500, source: test }}\n  can:\n",
+                board_yaml(),
+                can_yaml()
+            ) + &default_can_map()
+                .iter()
+                .map(|channel| {
+                    let mut block = format!("    - name: {}\n      joints:\n", channel.name);
+                    for joint in &channel.joints {
+                        block.push_str(&format!("        - {joint}\n"));
+                    }
+                    block
+                })
+                .collect::<String>(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("motion.yaml"),
+            format!(
+                r#"
+name: robot
+model: {{ repo: r, commit: "12345678", mjcf: mjcf/rpo.xml }}
+physics_hz: 10
+rate_hz: 10
+source: builtin
+hold: {{ kp: 1.0, kd: 1.0 }}
+bridge: {{ can_port: 1, imu_port: 2, joy_port: 3 }}
+imu: {{ usb: usb3_1, baud: 921600, rate_hz: 500, device: /dev/ttyUSB0, source: test }}
+{}
+"#,
+                motors_yaml()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("system.yaml"),
+            r#"
+circuit:
+  modules:
+    - { id: tiny, file: board.yaml }
+  feeds:
+    - { module: tiny, port: port, voltage_v: 5.0, source: test }
+motion: motion.yaml
+"#,
+        )
+        .unwrap();
+        let mismatch = load_system(&root.join("system.yaml"))
+            .unwrap_err()
+            .to_string();
+        assert!(mismatch.contains("must match"), "{mismatch}");
+
+        fs::write(
+            root.join("board.yaml"),
+            format!("{}\n{}", board_yaml(), can_yaml()),
+        )
+        .unwrap();
+        let guestless = load_system(&root.join("system.yaml")).unwrap();
+        assert!(guestless.boards[0].guest.is_none());
+        assert_eq!(guestless.motion.imu.as_ref().unwrap().usb, "usb3_1");
+        let _ = fs::remove_dir_all(&root);
 
         let mut motors = default.motion.motors.clone();
         motors.joints.get_mut("right_knee_joint").unwrap().can_id = 7;
@@ -1373,10 +1577,7 @@ motion: motion.yaml
             memory_mb: 2048,
             can_bitrate: 1,
             can: default_can_map(),
-            imu: ImuPort {
-                baud: 921_600,
-                device: "/dev/ttyUSB0".into(),
-            },
+            imu: test_imu(),
         });
         board.can = default_can_map();
         board.can[0].joints.swap(0, 1);

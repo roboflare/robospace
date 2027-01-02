@@ -182,7 +182,12 @@ guest:
   cpu: cortex-a55
   memory_mb: 2048
   can_bitrate: 1000000
-  imu: { baud: 921600, device: "/dev/ttyUSB0" }
+  imu:
+    baud: 921600
+    device: "/dev/ttyUSB0"
+    usb: usb3_2
+    rate_hz: 500
+    source: "RoboParty wiring: the HiPNUC IMU plugs into an RDK X5 USB port. Guest serial is /dev/ttyUSB0 at 921600 baud and 500 Hz. USB2CAN stays on usb3_1. https://roboparty.com/documents/roboto-origin?doc=feishu-article-roboparty-roboto-origin-wiring-instructions"
   can:
     - name: can0
       joints:

@@ -88,6 +88,20 @@ pub struct SlotView {
     pub label_lines: Vec<String>,
     /// Board-millimetre step from one wrapped line to the next.
     pub label_step_mm: f32,
+    /// Extra text reserved on the connector label, such as IMU USB status.
+    #[serde(default)]
+    pub layout_suffix: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImuState {
+    pub usb: String,
+    pub status: String,
+    pub position: [f32; 3],
+    pub rotation: [f32; 9],
+    pub gyro: [f32; 3],
+    pub accel: [f32; 3],
+    pub quat: [f32; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +182,7 @@ pub struct Snapshot {
     pub nodes: Vec<NodeState>,
     pub wires: Vec<WireState>,
     pub joy: crate::joy::JoyState,
+    pub imu: ImuState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

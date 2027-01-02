@@ -82,6 +82,18 @@ mod system_tests {
             .bodies
             .iter()
             .any(|body| body.joint.is_none()));
+        let imu = engine.snapshot().imu;
+        assert_eq!(imu.usb, "usb3_2");
+        assert_eq!(imu.status, "connected");
+        assert!(engine
+            .scene()
+            .modules
+            .iter()
+            .any(|module| module.id == "rdk_x5"
+                && module.slots.iter().any(|slot| {
+                    slot.port_id == "usb3_2" && slot.layout_suffix.contains("IMU")
+                })));
+        assert!(!engine.scene().wires.iter().any(|wire| wire.id == "usb_imu"));
     }
 
     #[test]
@@ -814,6 +826,7 @@ mod system_tests {
             label_anchor: "middle".into(),
             label_lines: Vec::new(),
             label_step_mm: 2.6,
+            layout_suffix: String::new(),
         };
         let boxed = slot_label_box(&slot);
         assert!(boxed.1 > boxed.0);

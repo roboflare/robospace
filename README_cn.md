@@ -58,7 +58,7 @@
 - 🤖 **ROBOTO ORIGIN 运动** — 固定基座，23 个铰链来自 `rpo_description` 的 `mjcf/rpo.xml`，commit `9634c8b357255fac0e9f9ba5f0486ccb04cc7019`。
 - 🧠 **板端 CAN 到达前由 PD 保持** — 电机上电默认失能。关节使能且客人机发来达妙 MIT 帧之前，PD 保持默认姿态。打开后膝关节停在该姿态附近。失能后该关节回到保持。
 - 🚌 **四路 CAN** — CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。[`configs/robots/roboto_origin.yaml`](configs/robots/roboto_origin.yaml) 列出每台电机的 CAN ID，Master ID = CAN ID + 16。命令按总线和 CAN ID 匹配。反馈回到该电机所在总线，帧 ID 为 Master ID。
-- 📊 **实时面板** — 仿真运行时，电路二维视图的电源接插件旁显示该口所在轨的电压。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。
+- 📊 **实时面板** — 仿真运行时，电路二维视图的电源接插件旁显示该口所在轨的电压。RDK X5 的 `USB3 2` 旁标出 IMU 连接状态。运动面板列出每台电机的总线、CAN ID、Master ID，以及实时位置、速度、力矩、所有者（`hold` 或 `board`），绕组绑定时还有绕组电流。运动面板还显示仿真 IMU 读数、手柄是否连接、来源和官方按键说明。ROBOTO ORIGIN 二维/三维标出 IMU。ROBOTO ORIGIN 三维视图在每台电机上显示状态指示灯：失能红灯、使能绿灯、故障红灯闪烁。
 - 🖥️ **网页与桌面** — `web/` 里是 Vue 3 + Three.js，由 axum 托管。桌面应用是包住同一套界面的 Tauri 窗口，绑在 `127.0.0.1`。页面打开时是英文；语言菜单可在 English 和中文之间切换，选择记在浏览器里。
 - 🐋 **仿真 RDK X5** — QEMU `virt` 上的 Ubuntu 22.04，带 CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄。安装 `roboparty_deploy`、ROS 2 Humble 和策略权重的步骤与真 RDK X5 相同。运行 `./tools/start_robot.sh` 之后，操作者电脑上的 XInput 手柄按官方按键操作机器人。
 - 🎮 **手柄** — 页面读取 Gamepad API，把帧发到 `/api/joy`。本机 Linux 若有 `/dev/input/js*` 且页面未在上报，主机直接读。客人机中继创建 `Microsoft X-Box 360 pad`，Humble 的 `joy_node` 走标准映射。USB 手柄不透传进 QEMU。
@@ -86,7 +86,7 @@
 
 ![robospace 数据流](./dataflow_cn.png)
 
-YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 以 500 Hz 引擎时钟施加保持或 MIT 力矩，读取 ngspice 轨电压，按 Master ID 回传反馈，发出 HIPNUC HI81，并下发当前手柄帧。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH 和手柄状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路视图、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
+YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的 CAN ID 与 Master ID。展开网表检查电源规则，生成 SPICE 网表和场景接插件，并要求两块板的 CAN 映射必须一致。引擎以默认姿态打开，所有者为 `hold`。QEMU 客人机看到 Ubuntu、CAN0–CAN3、`/dev/ttyUSB0` 和虚拟 Xbox 手柄；ROS 2、ONNX、`joy_node` 与推理留在这里。手柄帧来自页面 Gamepad API 或本机 `/dev/input/js*`，进入主机 TCP 8774 手柄桥，再送到客人机手柄。CAN 桥在电机使能后按 `(channel, can_id)` 匹配达妙 MIT 帧，并把所有者设为 `board`。三维视图按达妙 ERR 半字节显示每台电机的指示灯。引擎 tick 以 500 Hz 引擎时钟施加保持或 MIT 力矩，读取 ngspice 轨电压，按 Master ID 回传反馈，按 500 Hz 从植物模型 IMU 发出 HIPNUC HI91，并下发当前手柄帧。IMU 的 USB 记在 RDK `usb3_2`。快照携带关节、轨电压、连线电流、客人机阶段、串口尾部、SSH、手柄状态和 IMU 状态，`/api/stream` 约 30 Hz 推送。网页/桌面显示电路视图、电机表、串口控制台和手柄状态。命令行 `run` 在指定时长后输出 JSON 摘要。CAN0 左腿，CAN1 右腿加腰，CAN2 左臂，CAN3 右臂。Master ID = CAN ID + 16。
 
 <p align="right"><a href="#readme-top"><img src="https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square" alt="Back to top"></a></p>
 
@@ -120,7 +120,7 @@ YAML 列出板卡、48 V 馈电、电源与数据连线，以及 23 台电机的
 | **`configs/default.yaml`** | RDK X5 与三合一板一起展示，运动指向 ROBOTO ORIGIN。 |
 | **`configs/examples/rdk_x5_tri_one.yaml`** | 电池、三合一板、RDK X5 的电源和 USB-CAN 互连。 |
 | **`configs/boards/`** | 板卡 YAML 模块。 |
-| **`configs/robots/roboto_origin.yaml`** | 模型指针、PD 保持、CAN/IMU/手柄端口、每台电机的 CAN ID 与 Master ID。 |
+| **`configs/robots/roboto_origin.yaml`** | 模型指针、PD 保持、CAN/IMU/手柄端口、IMU 接到 RDK `usb3_2`、每台电机的 CAN ID 与 Master ID。 |
 | **`configs/guest/`** | 客人机里的 CAN、串口中继与虚拟 Xbox 手柄。 |
 | **`crates/spice`** | libngspice。唯一允许 `unsafe` 的 crate。 |
 | **`crates/core`** | YAML、网表、MuJoCo/运动学、CAN、手柄、QEMU 计划。 |
@@ -365,7 +365,7 @@ CAN 为总线协议标准缩写，全称 Controller Area Network。CAN0–CAN3 �
 
 ## 🐋 客人机
 
-运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后拉起 CAN0–CAN3 接口 `can0`–`can3`，比特率取 YAML 的 `can_bitrate`，并创建 `/dev/ttyUSB0` 和虚拟 Xbox 手柄，再桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。主机每 20 ms 发出一帧 HI81。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
+运动程序跑在 QEMU `virt` 的 aarch64 Ubuntu 22.04 客人机里。QEMU 挂上四块 Kvaser PCI CAN 控制器。cloud-init 种子会为当前内核安装 `linux-modules-extra`，因为云镜像的 `linux-modules` 软件包没有 `kvaser_pci` 驱动，然后拉起 CAN0–CAN3 接口 `can0`–`can3`，比特率取 YAML 的 `can_bitrate`，并创建 `/dev/ttyUSB0` 和虚拟 Xbox 手柄，再桥到主机。这些接口的种类是 `can`，因此 `ip -details link show type can` 和 `ip -details -statistics link show type can` 会列出它们。客人机 git 使用 HTTP/1.1，以便从 Gitee 克隆 `roboparty_deploy`。客人机关闭 unattended-upgrades 和 apt 每日定时器，因此在客人机里执行 `sudo apt update` 和 `sudo apt install` 时不会卡在 `/var/lib/dpkg/lock-frontend`。cloud-init 写入 ROS 2 Humble 的 apt 源，因此 `sudo apt install -y ros-humble-joy` 能找到软件包。客人机重启后，`robospace-guest.service` 会再次拉起这些接口。HIPNUC YAML 波特率为 921600。IMU 的 USB 接到 RDK `usb3_2`。主机每 2 ms 从植物模型 IMU 发出一帧 HI91。RDK `vin5v` 可读且为 0 V 时停发。运行 `./tools/start_robot.sh` 之后，用操作者电脑上的 XInput 手柄：X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。
 
 ```bash
 robospace board fetch
@@ -386,7 +386,7 @@ axum 托管界面和这些路由：
 | `GET /api/health` | 存活探针。`ok` 在电路后端为 `ngspice-error` 时为 false。后端名保持 `ngspice-error`，ngspice 日志写在 `message`。 |
 | `GET /api/session` | 改写接口使用的一次性令牌。 |
 | `GET /api/scene` | 板卡、接插件、机器人和 CAN 映射。 |
-| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段、SSH 地址和暂停标志。 |
+| `GET /api/snapshot` | 最新关节、轨电压、电流、客人机阶段、SSH 地址、暂停标志和 IMU 样本。 |
 | `GET /api/deck` | 展开后的 SPICE 网表。 |
 | `GET /api/stream` | WebSocket 快照流，约 30 Hz。串口文本在变化时才发送。 |
 | `POST /api/board` | 客人机 `up` / `down` / `exec` / 串口 / resize，以及 `pause` / `resume`。需要 `X-Robospace-Token`。 |

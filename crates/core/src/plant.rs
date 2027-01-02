@@ -6,6 +6,24 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::joints::JOINT_COUNT;
 
+/// IMU reading in the plant frame. Gyro is rad/s, accel is m/s², quat is WXYZ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImuSample {
+    pub gyro: [f32; 3],
+    pub accel: [f32; 3],
+    pub quat: [f32; 4],
+}
+
+impl ImuSample {
+    pub const fn rest() -> Self {
+        Self {
+            gyro: [0.0, 0.0, 0.0],
+            accel: [0.0, 0.0, 9.8],
+            quat: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
 pub struct Plant {
     q: Vec<f32>,
     qd: Vec<f32>,
@@ -56,6 +74,14 @@ impl Plant {
         &self.tau
     }
 
+    pub fn imu(&self) -> ImuSample {
+        #[cfg(feature = "mujoco")]
+        if let Some(mujoco) = &self.mujoco {
+            return mujoco.imu();
+        }
+        ImuSample::rest()
+    }
+
     pub fn set_pose(&mut self, pose: &[f32]) {
         for (slot, value) in self.q.iter_mut().zip(pose) {
             *slot = *value;
@@ -96,6 +122,10 @@ struct MujocoPlant {
     qpos: Vec<usize>,
     qvel: Vec<usize>,
     actuator: Vec<usize>,
+    gyro: Option<usize>,
+    accel: Option<usize>,
+    quat: Option<usize>,
+    fixed_base: bool,
 }
 
 #[cfg(feature = "mujoco")]
@@ -132,13 +162,52 @@ impl MujocoPlant {
             qvel.push(model.jnt_dofadr()[joint] as usize);
             actuator.push(act);
         }
+        let gyro = model.name_to_id(MjtObjBase::mjOBJ_SENSOR, "angular-velocity");
+        let accel = model.name_to_id(MjtObjBase::mjOBJ_SENSOR, "linear-acceleration");
+        let quat = model.name_to_id(MjtObjBase::mjOBJ_SENSOR, "orientation");
         let _ = model;
         Ok(Self {
             data,
             qpos,
             qvel,
             actuator,
+            gyro,
+            accel,
+            quat,
+            fixed_base,
         })
+    }
+
+    fn imu(&self) -> ImuSample {
+        let mut sample = ImuSample::rest();
+        if let Some(id) = self.gyro {
+            let values = self.data.read_sensor_fixed::<3>(id, 0.0, 0);
+            sample.gyro = [values[0] as f32, values[1] as f32, values[2] as f32];
+        }
+        if let Some(id) = self.quat {
+            let values = self.data.read_sensor_fixed::<4>(id, 0.0, 0);
+            sample.quat = [
+                values[0] as f32,
+                values[1] as f32,
+                values[2] as f32,
+                values[3] as f32,
+            ];
+        }
+        if let Some(id) = self.accel {
+            let values = self.data.read_sensor_fixed::<3>(id, 0.0, 0);
+            sample.accel = [values[0] as f32, values[1] as f32, values[2] as f32];
+            // A welded `base_link` reports zero kinematic acceleration. A real
+            // IMU still measures gravity, so add the specific force in the site frame.
+            if self.fixed_base {
+                let gravity = self.data.model().opt().gravity;
+                let specific = [-gravity[0] as f32, -gravity[1] as f32, -gravity[2] as f32];
+                let rotated = rotate_world_to_site(sample.quat, specific);
+                sample.accel[0] += rotated[0];
+                sample.accel[1] += rotated[1];
+                sample.accel[2] += rotated[2];
+            }
+        }
+        sample
     }
 
     fn state(&self) -> (Vec<f32>, Vec<f32>) {
@@ -165,6 +234,26 @@ impl MujocoPlant {
         }
         self.data.step();
     }
+}
+
+#[cfg(feature = "mujoco")]
+fn rotate_world_to_site(quat: [f32; 4], vector: [f32; 3]) -> [f32; 3] {
+    let [w, x, y, z] = quat;
+    let uv = [
+        y * vector[2] - z * vector[1],
+        z * vector[0] - x * vector[2],
+        x * vector[1] - y * vector[0],
+    ];
+    let uuv = [
+        y * uv[2] - z * uv[1],
+        z * uv[0] - x * uv[2],
+        x * uv[1] - y * uv[0],
+    ];
+    [
+        vector[0] + 2.0 * (-w * uv[0] + uuv[0]),
+        vector[1] + 2.0 * (-w * uv[1] + uuv[1]),
+        vector[2] + 2.0 * (-w * uv[2] + uuv[2]),
+    ]
 }
 
 #[cfg(feature = "mujoco")]
@@ -241,6 +330,7 @@ mod tests {
         plant.step(&[1.0; JOINT_COUNT], 0.01);
         assert!(plant.positions()[0].abs() > 0.0);
         assert_eq!(plant.kind(), "kinematic");
+        assert_eq!(plant.imu(), ImuSample::rest());
     }
 
     #[cfg(feature = "mujoco")]
@@ -263,6 +353,7 @@ mod tests {
         std::fs::write(&path, xml).unwrap();
         let mut plant = Plant::open(Some(&path), true).unwrap();
         assert_eq!(plant.kind(), "mujoco");
+        assert_eq!(plant.imu(), ImuSample::rest());
         let mut torque = vec![0.0; JOINT_COUNT];
         torque[3] = 2.0;
         for _ in 0..40 {
@@ -393,6 +484,46 @@ mod tests {
             permissions.set_mode(0o644);
             std::fs::set_permissions(&blocked, permissions).unwrap();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "mujoco")]
+    #[test]
+    fn mujoco_imu_sensors_read_rest_acceleration() {
+        let dir = std::env::temp_dir().join(format!("robospace-mj-imu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bodies = String::new();
+        let mut actuators = String::new();
+        for name in crate::joints::JOINT_NAMES {
+            bodies.push_str(&format!(
+                "<body name=\"{name}_link\" pos=\"0 0 0.02\"><joint name=\"{name}\" type=\"hinge\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\"0.01\" mass=\"0.1\"/></body>"
+            ));
+            actuators.push_str(&format!("<motor name=\"{name}\" joint=\"{name}\"/>"));
+        }
+        let xml = format!(
+            "<mujoco><option timestep=\"0.002\" gravity=\"0 0 -9.81\"/><worldbody><body name=\"root\" pos=\"0 0 0.5\"><site name=\"imu\" pos=\"0 0 0\"/>{bodies}</body></worldbody><actuator>{actuators}</actuator><sensor><gyro name=\"angular-velocity\" site=\"imu\"/><accelerometer name=\"linear-acceleration\" site=\"imu\"/><framequat name=\"orientation\" objtype=\"site\" objname=\"imu\"/></sensor></mujoco>"
+        );
+        let path = dir.join("imu.xml");
+        std::fs::write(&path, xml).unwrap();
+        let mut plant = Plant::open(Some(&path), true).unwrap();
+        plant.set_pose(&[0.0; JOINT_COUNT]);
+        plant.step(&[0.0; JOINT_COUNT], 0.002);
+        let sample = plant.imu();
+        assert!(
+            sample.gyro.iter().all(|value| value.abs() < 0.05),
+            "{sample:?}"
+        );
+        assert!(
+            (sample.accel[2] - 9.8).abs() < 0.4,
+            "rest accel should be near 1 g, got {:?}",
+            sample.accel
+        );
+        assert!((sample.quat[0].abs() - 1.0).abs() < 0.05, "{sample:?}");
+        let turned = rotate_world_to_site([0.70710677, 0.70710677, 0.0, 0.0], [0.0, 0.0, 9.8]);
+        assert!(turned[1].abs() > 9.0, "{turned:?}");
+        let floating = Plant::open(Some(&path), false).unwrap();
+        let moving = floating.imu();
+        assert!(moving.accel.iter().all(|value| value.is_finite()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

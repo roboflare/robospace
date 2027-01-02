@@ -180,6 +180,17 @@ section {
 }
 
 .gamepad p { margin: 0.15rem 0; }
+.imu {
+  margin-top: 0.5rem;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.imu strong {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.85rem;
+}
+.imu p { margin: 0.15rem 0; }
 
 .ssh {
   margin-top: 0.5rem;

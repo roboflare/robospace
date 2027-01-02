@@ -47,6 +47,12 @@ const en = {
   gamepadHost: "Host is reading /dev/input/js*.",
   gamepadHelp:
     "X enable/disable, A reset, B inference, Y cmd_vel, LB policy, RB motion, right stick move, LT/RT turn.",
+  imu: "IMU",
+  imuConnected: "IMU",
+  imuUnpowered: "IMU off",
+  imuGyro: "Gyro (rad/s)",
+  imuAccel: "Accel (m/s²)",
+  imuQuat: "Quat WXYZ",
 } as const;
 
 const zh: { [K in keyof typeof en]: string } = {
@@ -88,6 +94,12 @@ const zh: { [K in keyof typeof en]: string } = {
   gamepadHost: "主机正在读取 /dev/input/js*。",
   gamepadHelp:
     "X 使能/失能，A 复位，B 推理，Y 切换 cmd_vel，LB 切策略，RB 切动作，右摇杆平移，LT/RT 转向。",
+  imu: "IMU",
+  imuConnected: "IMU",
+  imuUnpowered: "IMU 断电",
+  imuGyro: "角速度 (rad/s)",
+  imuAccel: "加速度 (m/s²)",
+  imuQuat: "四元数 WXYZ",
 };
 
 const catalogs: Record<Locale, { [K in keyof typeof en]: string }> = { en, zh };

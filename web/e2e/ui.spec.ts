@@ -90,6 +90,9 @@ test("default board shows the live plant, both views, and a refused power-on", a
   expect(scene.motors[9]).toMatchObject({ name: "right_knee_joint", can: "can1", can_id: 10, master_id: 26 });
   await expect(circuit.locator("svg")).toContainText("Rear switch");
   await expect(circuit.locator("svg")).toContainText("USB3 1");
+  await expect(circuit.locator("svg")).toContainText("USB3 2");
+  await expect(circuit.locator("svg")).toContainText("IMU");
+  await expect(circuit.locator("svg")).not.toContainText("usb_imu");
   await expect(circuit.locator("svg")).toContainText("TF card");
   await expect(wire(circuit.locator("svg"), "battery_xt60")).toHaveAttribute("stroke", "#f0c14a");
   await expect(wire(circuit.locator("svg"), "typec_5v")).toHaveAttribute("stroke", "#f0c14a");
@@ -153,6 +156,12 @@ test("default board shows the live plant, both views, and a refused power-on", a
   expect(await motion.locator("table tbody tr").count()).toBe(23);
   await motion.getByRole("button", { name: "2D" }).click({ force: true });
   await expect(motion.locator("svg line")).toHaveCount(await linkCount(page, DEFAULT_URL));
+  await expect(motion.locator("[data-imu]")).toContainText("IMU");
+  await expect(motion.locator("[data-imu-panel]")).toContainText("Gyro");
+  await expect(motion.locator("[data-imu-panel]")).toContainText("Accel");
+  await expect(motion.locator("[data-imu-panel]")).toContainText("Quat");
+  await motion.getByRole("button", { name: "3D" }).click({ force: true });
+  await expect(motion.locator("canvas")).toHaveAttribute("data-imu-mark", "1");
   if (scene.mesh_status === "loaded") {
     await expect(motion.getByText("Approximate skeleton")).toHaveCount(0);
   } else {
@@ -162,6 +171,7 @@ test("default board shows the live plant, both views, and a refused power-on", a
   await circuit.getByRole("button", { name: "3D" }).click({ force: true });
   const circuitCanvas = circuit.locator("canvas");
   await expect(circuitCanvas).toBeVisible();
+  await expect(circuitCanvas).toHaveAttribute("data-imu-usb", "connected");
   await expect(circuit.locator("svg")).toHaveCount(0);
   const circuitSize = await circuitCanvas.boundingBox();
   expect(circuitSize && circuitSize.width).toBeGreaterThan(200);
@@ -286,6 +296,17 @@ test("open rear switch drops the 5 V and XT30 rails", async ({ page }) => {
           expect.objectContaining({ rail: "rail5v", voltage_v: 0 }),
         ]),
       });
+    const openImu = await apiJson<{
+      imu: { usb: string; status: string };
+      nodes: { module: string; rail: string; voltage_v: number | null }[];
+    }>(page, `${OPEN_URL}/api/snapshot`);
+    const vin = openImu.nodes.find((node) => node.module === "rdk_x5" && node.rail === "vin5v");
+    if (vin?.voltage_v != null && Math.abs(vin.voltage_v) < 0.5) {
+      expect(openImu.imu.status).toBe("unpowered");
+      await expect(circuit.locator("svg")).toContainText("IMU off");
+      await circuit.getByRole("button", { name: "3D" }).click({ force: true });
+      await expect(circuit.locator("canvas")).toHaveAttribute("data-imu-usb", "unpowered");
+    }
   }
 });
 

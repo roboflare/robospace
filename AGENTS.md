@@ -11,7 +11,7 @@
 | `configs/examples/rdk_x5_only.yaml` | 单独的 RDK X5，5 V 由理想源馈电 |
 | `configs/examples/tri_one_switch_open.yaml` | 三合一板背面开关断开，5 V 和 XT30 为 0 V |
 | `configs/boards/` | 板卡模块 |
-| `configs/robots/roboto_origin.yaml` | 模型指针、PD 保持、CAN/IMU/手柄端口、每台电机的 CAN ID 与 Master ID |
+| `configs/robots/roboto_origin.yaml` | 模型指针、PD 保持、CAN/IMU/手柄端口、IMU 接到 RDK `usb3_2`、每台电机的 CAN ID 与 Master ID |
 | `configs/guest/` | 客人机里的 CAN、串口中继与虚拟 Xbox 手柄 |
 | `crates/spice` | libngspice，唯一允许 unsafe 的 crate |
 | `crates/core` | YAML、网表、MuJoCo/运动学、CAN、手柄、QEMU 计划 |

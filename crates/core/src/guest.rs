@@ -948,6 +948,9 @@ mod tests {
             imu: ImuPort {
                 baud: 921_600,
                 device: "/dev/ttyUSB0".into(),
+                usb: "usb3_2".into(),
+                rate_hz: 500,
+                source: "test".into(),
             },
         }
     }

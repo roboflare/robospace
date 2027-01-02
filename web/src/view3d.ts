@@ -102,6 +102,13 @@ function guestSprite(text: string): THREE.Sprite {
   return sprite;
 }
 
+function portSprite(text: string, name: string): THREE.Sprite {
+  const sprite = guestSprite(text);
+  sprite.name = name;
+  sprite.scale.set(0.08 * Math.max(text.length, 6) / 8, 0.02, 1);
+  return sprite;
+}
+
 function fit(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
   const canvas = renderer.domElement;
   const width = canvas.clientWidth || 640;
@@ -134,6 +141,7 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
   scene3.add(root);
   let built = "";
   let guestText = "";
+  let imuUsbText = "";
   let generation = 0;
 
   const update = (scene: Scene, snap: Snapshot) => {
@@ -212,6 +220,9 @@ export function mountCircuit(canvas: HTMLCanvasElement): View {
     if (compute) placeGuestLabel(root, compute, snap, () => guestText, (text) => {
       guestText = text;
     });
+    placeImuUsbLabel(root, scene, snap, () => imuUsbText, (text) => {
+      imuUsbText = text;
+    }, canvas);
     snap.wires.forEach((wire) => {
       const line = root.getObjectByName(`wire:${wire.id}`) as THREE.Line | undefined;
       if (!line || line.userData.kind === "data") return;
@@ -245,6 +256,42 @@ function placeGuestLabel(
   if (previous) root.remove(previous);
   const sprite = guestSprite(text);
   sprite.position.set(board.origin_m[0], board.origin_m[1], board.size_mm[2] / 1000 + 0.025);
+  root.add(sprite);
+}
+
+function imuUsbCaption(snap: Snapshot): string {
+  const status = snap.imu?.status === "unpowered" ? t("imuUnpowered") : t("imuConnected");
+  const port = snap.imu?.usb ?? "usb3_2";
+  return `${port.replace("_", " ").toUpperCase()} ${status}`;
+}
+
+function placeImuUsbLabel(
+  root: THREE.Group,
+  scene: Scene,
+  snap: Snapshot,
+  current: () => string,
+  setCurrent: (text: string) => void,
+  canvas: HTMLCanvasElement,
+) {
+  const usb = snap.imu?.usb ?? "usb3_2";
+  const board = scene.modules.find((item) => item.slots.some((slot) => slot.port_id === usb));
+  const slot = board?.slots.find((item) => item.port_id === usb);
+  const text = imuUsbCaption(snap);
+  canvas.dataset.imuUsb = snap.imu?.status ?? "connected";
+  if (!board || !slot) return;
+  if (text === current() && root.getObjectByName("imu-usb-label")) return;
+  setCurrent(text);
+  const previous = root.getObjectByName("imu-usb-label");
+  if (previous) root.remove(previous);
+  const sprite = portSprite(text, "imu-usb-label");
+  const material = sprite.material;
+  material.depthTest = false;
+  sprite.renderOrder = 4;
+  sprite.position.set(
+    board.origin_m[0] + (slot.x_mm - board.origin_mm[0]) / 1000 + 0.09,
+    board.origin_m[1] + (slot.y_mm - board.origin_mm[1]) / 1000,
+    slot.z_mm / 1000 + 0.004,
+  );
   root.add(sprite);
 }
 
@@ -323,7 +370,9 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
   const sticks = new THREE.Group();
   const meshes = new THREE.Group();
   const leds = new THREE.Group();
-  scene3.add(sticks, meshes, leds);
+  const imu = new THREE.Group();
+  imu.name = "imu-mark";
+  scene3.add(sticks, meshes, leds, imu);
   const loader = new STLLoader();
   let meshKey = "";
   let meshReady = false;
@@ -457,6 +506,7 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
     }
     if (useMeshes && !meshReady) drawSticks(snap);
     drawLeds(scene, snap);
+    drawImu(imu, snap, canvas);
     fit(gl, camera);
     controls.update();
     gl.render(scene3, camera);
@@ -479,7 +529,63 @@ export function mountMotion(canvas: HTMLCanvasElement): View {
         if (Array.isArray(material)) material.forEach((item) => item.dispose());
         else material?.dispose();
       });
+      imu.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const material = mesh.material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material?.dispose();
+      });
       gl.dispose();
     },
   };
+}
+
+function drawImu(group: THREE.Group, snap: Snapshot, canvas: HTMLCanvasElement) {
+  const sample = snap.imu;
+  canvas.dataset.imuMark = sample ? "1" : "0";
+  if (!sample) {
+    group.clear();
+    return;
+  }
+  if (group.children.length === 0) {
+    const mark = new THREE.Mesh(
+      new THREE.SphereGeometry(0.018, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xf0c14a, depthTest: false }),
+    );
+    mark.name = "imu-body";
+    mark.renderOrder = 3;
+    group.add(mark);
+    const axes: Array<[number, number]> = [
+      [0xff5a5a, 0],
+      [0x4ad07a, 1],
+      [0x4aa3df, 2],
+    ];
+    axes.forEach(([color, index]) => {
+      const geometry = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(),
+        new THREE.Vector3(),
+      ]);
+      const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color, depthTest: false }));
+      line.name = `imu-axis-${index}`;
+      line.renderOrder = 3;
+      group.add(line);
+    });
+  }
+  const origin = up(sample.position);
+  const body = group.getObjectByName("imu-body");
+  if (body) body.position.copy(origin);
+  for (let column = 0; column < 3; column += 1) {
+    const line = group.getObjectByName(`imu-axis-${column}`) as THREE.Line | undefined;
+    if (!line) continue;
+    const tip = up([
+      sample.position[0] + (sample.rotation[column] ?? 0) * 0.07,
+      sample.position[1] + (sample.rotation[3 + column] ?? 0) * 0.07,
+      sample.position[2] + (sample.rotation[6 + column] ?? 0) * 0.07,
+    ]);
+    const positions = line.geometry.getAttribute("position") as THREE.BufferAttribute;
+    positions.setXYZ(0, origin.x, origin.y, origin.z);
+    positions.setXYZ(1, tip.x, tip.y, tip.z);
+    positions.needsUpdate = true;
+  }
 }

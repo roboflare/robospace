@@ -29,6 +29,7 @@ let serialSizeTimer = 0;
 let serialSizeSent = "";
 let serialSizePending = "";
 let sessionToken = "";
+let holdPaused: boolean | null = null;
 
 async function loadSession() {
   const response = await fetch("/api/session");
@@ -60,20 +61,32 @@ function connect() {
   socket = next;
   next.onmessage = (event) => {
     if (socket !== next) return;
-    const nextSnap = JSON.parse(event.data as string) as Snapshot;
-    if (
-      snap.value &&
-      nextSnap.serial_seq === snap.value.serial_seq &&
-      !nextSnap.serial_tail
-    ) {
-      nextSnap.serial_tail = snap.value.serial_tail;
-    }
-    snap.value = nextSnap;
+    applySnapshot(JSON.parse(event.data as string) as Snapshot);
   };
   next.onclose = () => {
     if (socket !== next) return;
     reconnect = window.setTimeout(connect, 1000);
   };
+}
+
+function applySnapshot(nextSnap: Snapshot, fromBoard = false) {
+  if (!fromBoard && holdPaused !== null && nextSnap.paused !== holdPaused) return;
+  if (!fromBoard && holdPaused !== null && nextSnap.paused === holdPaused) holdPaused = null;
+  if (snap.value) {
+    if (!fromBoard && nextSnap.t < snap.value.t) return;
+    if (nextSnap.serial_seq === snap.value.serial_seq && !nextSnap.serial_tail) {
+      nextSnap.serial_tail = snap.value.serial_tail;
+    }
+  }
+  snap.value = nextSnap;
+}
+
+async function refreshSnapshot() {
+  const response = await fetch("/api/snapshot");
+  if (!response.ok) return;
+  const nextSnap = (await response.json()) as Snapshot;
+  holdPaused = nextSnap.paused;
+  applySnapshot(nextSnap, true);
 }
 
 function draw() {
@@ -211,12 +224,21 @@ function voltage(module: string, slot: SlotView): string {
   return formatVoltage(node?.voltage_v);
 }
 
+function imuUsbStatus(): string {
+  const status = snap.value?.imu?.status ?? "connected";
+  return status === "unpowered" ? t("imuUnpowered") : t("imuConnected");
+}
+
 function slotLines(module: string, slot: SlotView): string[] {
   const lines = slot.label_lines?.length ? [...slot.label_lines] : [slot.label];
   const volts = voltage(module, slot);
   if (volts) {
     const last = lines.length - 1;
     lines[last] = `${lines[last].trimEnd()} ${volts}`;
+  }
+  if (snap.value?.imu && slot.port_id === snap.value.imu.usb) {
+    const last = lines.length - 1;
+    lines[last] = `${lines[last].trimEnd()} ${imuUsbStatus()}`;
   }
   return lines;
 }
@@ -252,6 +274,33 @@ const stick = computed(() => {
     y2: 360 - link.to[2] * 170,
   }));
 });
+
+function projectMotion(point: [number, number, number]): { x: number; y: number } {
+  return {
+    x: 160 + point[0] * 70 + point[1] * 240,
+    y: 360 - point[2] * 170,
+  };
+}
+
+const imuMark = computed(() => {
+  const imu = snap.value?.imu;
+  if (!imu) return null;
+  const origin = projectMotion(imu.position);
+  const axis = (column: number) => {
+    const tip: [number, number, number] = [
+      imu.position[0] + (imu.rotation[column] ?? 0) * 0.06,
+      imu.position[1] + (imu.rotation[3 + column] ?? 0) * 0.06,
+      imu.position[2] + (imu.rotation[6 + column] ?? 0) * 0.06,
+    ];
+    return projectMotion(tip);
+  };
+  return { origin, x: axis(0), y: axis(1), z: axis(2) };
+});
+
+function formatVec(values: number[] | undefined, digits: number): string {
+  if (!values || values.length === 0) return t("emptyValue");
+  return values.map((value) => value.toFixed(digits)).join("  ");
+}
 
 function wirePath(wire: SceneWire): string {
   const path = wire.path_mm?.length ? wire.path_mm : [wire.from_mm, wire.to_mm];
@@ -363,6 +412,7 @@ async function board(action: "up" | "down" | "pause" | "resume") {
   });
   const text = await response.text();
   notice.value = response.ok ? "" : text;
+  if (response.ok) await refreshSnapshot();
 }
 
 async function toggleBoard() {
@@ -674,6 +724,30 @@ onUnmounted(() => {
             stroke-width="3"
             stroke-linecap="round"
           />
+          <g v-if="imuMark" data-imu>
+            <circle :cx="imuMark.origin.x" :cy="imuMark.origin.y" r="4.5" fill="#f0c14a" />
+            <polyline
+              :points="`${imuMark.origin.x},${imuMark.origin.y} ${imuMark.x.x},${imuMark.x.y}`"
+              fill="none"
+              stroke="#ff5a5a"
+              stroke-width="2"
+            />
+            <polyline
+              :points="`${imuMark.origin.x},${imuMark.origin.y} ${imuMark.y.x},${imuMark.y.y}`"
+              fill="none"
+              stroke="#4ad07a"
+              stroke-width="2"
+            />
+            <polyline
+              :points="`${imuMark.origin.x},${imuMark.origin.y} ${imuMark.z.x},${imuMark.z.y}`"
+              fill="none"
+              stroke="#4aa3df"
+              stroke-width="2"
+            />
+            <text :x="imuMark.origin.x + 7" :y="imuMark.origin.y - 6" fill="#f0c14a" font-size="11">
+              {{ t("imu") }}
+            </text>
+          </g>
         </svg>
         <canvas v-else ref="motionCanvas" />
         <div v-if="scene?.mesh_status !== 'loaded'" class="banner">
@@ -684,6 +758,12 @@ onUnmounted(() => {
         <strong>{{ t("gamepad") }}</strong>
         <p>{{ gamepadStatus }}</p>
         <p>{{ t("gamepadHelp") }}</p>
+      </div>
+      <div class="imu" data-imu-panel>
+        <strong>{{ t("imu") }}</strong>
+        <p>{{ t("imuGyro") }} {{ formatVec(snap?.imu?.gyro, 3) }}</p>
+        <p>{{ t("imuAccel") }} {{ formatVec(snap?.imu?.accel, 3) }}</p>
+        <p>{{ t("imuQuat") }} {{ formatVec(snap?.imu?.quat, 3) }}</p>
       </div>
       <div class="motors">
         <strong>{{ t("motors") }}</strong>
